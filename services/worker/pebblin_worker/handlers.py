@@ -8,9 +8,15 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
-from psycopg.types.json import Jsonb
 
+from pebblin_core.activity import push
 from pebblin_core.config import Settings
+from pebblin_core.dates.engine import TurnGuards
+from pebblin_core.dates.runner import run_turn
+from pebblin_core.guards.injection import InjectionClassifier
+from pebblin_core.guards.output import OutputChecker
+from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, RegexPiiDetector
+from pebblin_core.guards.toxicity import ToxicityClassifier
 from pebblin_core.jobs import Job, Priority, enqueue
 from pebblin_core.persona.build import build_date_card, current_input_hash
 from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
@@ -34,6 +40,7 @@ class Deps:
     llm: Any = None  # the pebblin_core.llm gateway
     cpu_models: CpuModels | None = None
     embedder: Embedder | None = None
+    turn_guards: TurnGuards | None = None
 
 
 # A handler commits its own writes before any NOTIFY; what it leaves open is committed
@@ -104,11 +111,7 @@ async def _store_tags(
                 "LIMIT 1), 'suggested'), 'photo')",
                 {"user": user_id, "photo": photo_id, "tag": tag_id},
             )
-        # Task 18's activity helper will also notify; until then only the row is written.
-        await cur.execute(
-            "INSERT INTO activity (user_id, kind, payload) VALUES (%s, 'tags_ready', %s)",
-            (user_id, Jsonb({"photo_id": photo_id})),
-        )
+        await push(conn, user_id, "tags_ready", {"photo_id": photo_id})
 
 
 HANDLERS["photo.tag"] = tag_photo
@@ -170,3 +173,25 @@ async def refresh_vectors(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 HANDLERS["card.build"] = build_card
 HANDLERS["vectors.refresh"] = refresh_vectors
+
+
+# date.turn
+
+
+def load_turn_guards() -> TurnGuards:
+    """The CPU models that check every date turn before it is saved. Slow: loads models."""
+    detector = CompositePiiDetector(RegexPiiDetector(), MlPiiDetector())
+    return TurnGuards(OutputChecker(detector), InjectionClassifier(), ToxicityClassifier())
+
+
+async def date_turn(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    if deps.turn_guards is None:
+        deps.turn_guards = await asyncio.to_thread(load_turn_guards)
+    payload = job.payload
+    await run_turn(
+        conn, payload["date_id"], payload["idx"], deps.llm, deps.turn_guards,
+        wait=payload.get("wait", 0),
+    )
+
+
+HANDLERS["date.turn"] = date_turn
