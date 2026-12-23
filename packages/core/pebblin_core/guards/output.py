@@ -24,12 +24,15 @@ class OutputChecker:
 
     def check(self, text: str, never_share: list[str]) -> CheckResult:
         reasons = sorted({s.kind for s in self._detector.find(text) if s.kind in CONTACT_KINDS})
-        line = normalise(text)
-        secrets = (normalise(value) for value in never_share)
-        if any(
-            len(secret) >= _MIN_SECRET_CHARS
-            and fuzz.partial_ratio(secret, line) >= self._threshold
-            for secret in secrets
-        ):
+        if mentions(text, never_share, self._threshold):
             reasons.append("never_share")
         return CheckResult(not reasons, reasons)
+
+
+def mentions(text: str, values: list[str], threshold: int = 90) -> bool:
+    """True when `text` holds one of `values`, or nearly. Very short values are not matched."""
+    line = normalise(text)
+    return any(
+        len(value) >= _MIN_SECRET_CHARS and fuzz.partial_ratio(value, line) >= threshold
+        for value in map(normalise, values)
+    )

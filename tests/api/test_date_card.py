@@ -1,0 +1,128 @@
+import json
+
+import pytest
+
+from helpers import all_
+from pebblin_core.jobs import Priority
+
+CARD = {
+    "first_name": "Asha",
+    "age_band": "25–29",
+    "region": "Mumbai",
+    "interests": [],
+    "prompts": [],
+    "quickfire": [],
+    "pet_peeves": [],
+    "hot_takes": [],
+    "dealbreakers": {},
+    "topics": {},
+    "style_summary": "Cheerful.",
+    "style_notes": [],
+    "version": 1,
+    "hash": "h",
+}
+CONSENTS = {"photo_analysis": False, "ai_mode": "off", "watch_together": False}
+
+
+def auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def uid(client, db, token) -> int:
+    (await client.put("/me/consents", json=CONSENTS, headers=auth(token))).raise_for_status()
+    [(user_id,)] = await all_(db, "SELECT id FROM users")
+    return user_id
+
+
+async def add_card(db, uid, version: int, summary: str) -> None:
+    await db.execute(
+        "INSERT INTO date_cards (user_id, version, card, hash) VALUES (%s, %s, %s, 'h')",
+        (uid, version, json.dumps({**CARD, "version": version, "style_summary": summary})),
+    )
+
+
+async def make_ready(db) -> None:
+    await db.execute(
+        "UPDATE users SET first_name = 'Asha', birth_date = '1998-07-14', gender = 'woman', "
+        "interested_in = '{man}', age_min = 24, age_max = 34, max_km = 15, h3_cell = 'x'"
+    )
+    await db.execute(
+        "INSERT INTO persona_fields (user_id, path, value, source) "
+        "SELECT id, f.path, f.value::jsonb, 'user' FROM users, "
+        "(VALUES ('prompts', '[1, 2, 3]'), ('quickfire', %s), ('dealbreakers', '{}')) "
+        "AS f(path, value)",
+        (json.dumps([1] * 15),),
+    )
+
+
+async def jobs(db) -> list:
+    return await all_(db, "SELECT kind, payload, priority, dedupe_key FROM jobs ORDER BY id")
+
+
+async def test_card_build_runs_in_worker_not_api(client, db, token, uid):
+    for _ in range(2):
+        response = await client.post(
+            "/me/date-card/build", json={"provisional": True}, headers=auth(token)
+        )
+        assert response.status_code == 202
+
+    assert await jobs(db) == [
+        ("card.build", {"user_id": uid, "provisional": True}, Priority.CARD_BUILD, f"card:{uid}")
+    ]
+    assert await all_(db, "SELECT 1 FROM date_cards") == []  # tests/api/test_no_llm_in_api.py
+
+
+async def test_latest_card_or_404_while_building(client, db, token, uid):
+    async def get():
+        return await client.get("/me/date-card", headers=auth(token))
+
+    assert (await get()).status_code == 404
+    await add_card(db, uid, 1, "Old.")
+    await add_card(db, uid, 2, "New.")
+    assert (await get()).json() == {**CARD, "version": 2, "style_summary": "New."}
+
+    await client.post("/me/date-card/build", json={"provisional": False}, headers=auth(token))
+    assert (await get()).status_code == 404  # not the card that is being replaced
+    await db.execute("UPDATE jobs SET status = 'done'")
+    assert (await get()).status_code == 200
+
+
+async def test_readiness_route(client, token):
+    response = await client.get("/me/readiness", headers=auth(token))
+
+    assert response.json() == {
+        "ready": False,
+        "missing": ["consents", "basics", "location", "prompts", "quickfire", "dealbreakers"],
+    }
+
+
+async def test_confirm_409_until_ready(client, db, token, uid):
+    response = await client.post("/me/date-card/confirm", headers=auth(token))
+
+    assert response.status_code == 409
+    assert await jobs(db) == []
+    assert await all_(db, "SELECT onboarding_complete FROM users") == [(False,)]
+
+
+async def test_confirm_completes_onboarding_and_queues_the_first_drop(client, db, token, uid):
+    await make_ready(db)
+
+    for _ in range(2):
+        response = await client.post("/me/date-card/confirm", headers=auth(token))
+        assert response.status_code == 204
+
+    assert await jobs(db) == [
+        ("vectors.refresh", {"user_id": uid}, Priority.VECTORS_REFRESH, f"vectors:{uid}"),
+        ("drop.first", {"user_id": uid}, Priority.DROP_PREP, f"first-drop:{uid}"),
+    ]
+    assert await all_(db, "SELECT onboarding_complete, onboarding_step FROM users") == [
+        (True, "date-card")
+    ]
+
+
+async def test_date_card_routes_need_a_session(client, db):
+    assert (await client.get("/me/readiness")).status_code == 401
+    assert (await client.get("/me/date-card")).status_code == 401
+    assert (await client.post("/me/date-card/build", json={"provisional": True})).status_code == 401
+    assert (await client.post("/me/date-card/confirm")).status_code == 401

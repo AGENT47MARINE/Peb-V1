@@ -16,6 +16,7 @@ from pebblin_api.limits import too_large
 from pebblin_core.config import Settings
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents
+from pebblin_core.persona.refresh import profile_changed
 from pebblin_core.photos.store import (
     ImageTooLarge,
     UnsupportedImage,
@@ -148,6 +149,7 @@ async def delete_profile_photo(photo_id: int, user: CurrentUser, conn: Conn) -> 
 @router.delete("/me/interest-photos/{photo_id}", status_code=204)
 async def delete_interest_photo(photo_id: int, user: CurrentUser, conn: Conn) -> None:
     await _delete(conn, "interest_photos", photo_id, user.id)  # its tags cascade
+    await profile_changed(conn, user.id)
 
 
 # Interest photos are for their owner. A profile photo is also for a viewer who has the
@@ -229,6 +231,7 @@ async def _on_photo_analysis_change(
     )
     for (path,) in await cur.fetchall():
         delete_photo(path)
+    await profile_changed(conn, user_id)
 
 
 CONSENT_HANDLERS.append(_on_photo_analysis_change)

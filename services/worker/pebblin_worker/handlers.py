@@ -12,6 +12,8 @@ from psycopg.types.json import Jsonb
 
 from pebblin_core.config import Settings
 from pebblin_core.jobs import Job, Priority, enqueue
+from pebblin_core.persona.build import build_date_card, current_input_hash
+from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import PhotoTagger, SiglipShortlister, TagResult
 
@@ -31,6 +33,7 @@ class Deps:
     settings: Settings
     llm: Any = None  # the pebblin_core.llm gateway
     cpu_models: CpuModels | None = None
+    embedder: Embedder | None = None
 
 
 # A handler commits its own writes before any NOTIFY; what it leaves open is committed
@@ -119,3 +122,51 @@ async def requeue_pending_photos(conn: AsyncConnection) -> None:
         await enqueue(
             conn, "photo.tag", {"photo_id": photo_id}, Priority.PHOTO, dedupe_key=f"tag:{photo_id}"
         )
+
+
+# card.build, vectors.refresh
+
+MAX_BUILDS = 3  # in one job, while the inputs keep changing
+
+
+async def _release_key(conn: AsyncConnection, job_id: int) -> bool:
+    """Let later requests queue their own job, and return this job's latest `provisional`.
+
+    Done before any input is read. It waits for a request that has joined this job to
+    commit, so what that request wrote is read too.
+    """
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "UPDATE jobs SET dedupe_key = NULL WHERE id = %s "
+            "RETURNING (payload->>'provisional')::boolean",
+            (job_id,),
+        )
+        (provisional,) = await cur.fetchone()
+    return provisional
+
+
+async def build_card(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """Build until the card matches the inputs as they are now (A32)."""
+    user_id = job.payload["user_id"]
+    provisional = await _release_key(conn, job.id)
+    for _ in range(MAX_BUILDS):
+        card = await build_date_card(conn, user_id, deps.llm, provisional=provisional)
+        if await current_input_hash(conn, user_id) == card.hash:
+            return
+    await enqueue(
+        conn,
+        "card.build",
+        {"user_id": user_id, "provisional": provisional},
+        Priority.CARD_BUILD,
+        dedupe_key=f"card:{user_id}:r{job.id}",
+    )
+
+
+async def refresh_vectors(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await _release_key(conn, job.id)
+    await refresh_user_vectors(conn, job.payload["user_id"], deps.embedder)
+
+
+HANDLERS["card.build"] = build_card
+HANDLERS["vectors.refresh"] = refresh_vectors
