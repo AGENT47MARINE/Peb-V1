@@ -10,6 +10,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core.config import Settings
+from pebblin_core.dates.runner import recover_dates
 from pebblin_core.db import get_pool
 from pebblin_core.jobs import claim_next, complete, fail
 from pebblin_core.llm.gateway import OllamaGateway
@@ -81,6 +82,7 @@ async def main() -> None:
     try:
         async with pool.connection() as conn:
             await requeue_pending_photos(conn)
+            await recover_dates(conn)  # dates resume from their persisted turns
         async with httpx.AsyncClient() as http:
             llm = OllamaGateway(settings, http)
             deps = Deps(settings, llm=llm, cpu_models=cpu_models, embedder=embedder)

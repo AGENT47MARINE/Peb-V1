@@ -174,6 +174,11 @@ async def next_turn(
     return stored(rng.choice(fresh), "", 0, False, True)
 
 
+def turn_rng(spec: DateSpec, idx: int) -> Random:
+    """The random source for turn `idx`, the same in a script run and in a worker job."""
+    return Random(f"{spec.seed}:{idx}")
+
+
 def stop_reason(
     spec: DateSpec, history: list[StoredTurn]
 ) -> Literal["max_turns", "mutual_end", "stale"] | None:
@@ -199,10 +204,11 @@ async def run_date(
     card_b: DateCard,
     ns_a: list[str],
     ns_b: list[str],
-    rng: Random,
 ) -> list[StoredTurn]:
-    """A whole date in one go, for scripts and tests. The worker runs one turn per job."""
+    """A whole date in one go, for scripts and tests. The worker runs one turn per job,
+    and both draw turn `idx`'s randomness from `turn_rng(spec, idx)`."""
     history: list[StoredTurn] = []
     while stop_reason(spec, history) is None:
+        rng = turn_rng(spec, len(history))
         history.append(await next_turn(llm, guards, spec, card_a, card_b, ns_a, ns_b, history, rng))
     return history

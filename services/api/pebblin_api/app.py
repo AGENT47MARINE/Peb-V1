@@ -6,8 +6,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from pebblin_api.entry_guards import EntryGuards
+from pebblin_api.hub import EventHub
 from pebblin_api.limits import UploadLimit
-from pebblin_api.routes import auth, me, photos
+from pebblin_api.routes import auth, dates, events, me, photos
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
 from pebblin_core.photos.cpu_models import NsfwClassifier
@@ -25,9 +26,12 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.pool = await get_pool(settings)  # applies pending migrations
+        app.state.hub = EventHub(settings.database_url)  # the one LISTEN connection
+        await app.state.hub.start()
         try:
             yield
         finally:
+            await app.state.hub.stop()
             await app.state.pool.close()
 
     app = FastAPI(title="PEBBLIN", lifespan=lifespan)
@@ -41,4 +45,6 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(me.router)
     app.include_router(me.cities_router)
     app.include_router(photos.router)
+    app.include_router(dates.router)
+    app.include_router(events.router)
     return app
