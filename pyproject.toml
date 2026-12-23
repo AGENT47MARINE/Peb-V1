@@ -19,7 +19,7 @@ dependencies = [
     "rapidfuzz",
     "numpy",
     "scikit-learn",
-    "torch",
+    "torch>=2.6,<2.16",  # 2.16 drops torch.jit.script, which transformers DeBERTa and gliner use at import
     "transformers",
     "sentence-transformers",
     "presidio-analyzer",
@@ -60,6 +60,8 @@ en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/dow
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# transformers and gliner still call torch.jit.script at import time.
+filterwarnings = ["ignore:`torch.jit:FutureWarning"]
 markers = [
     "models: needs real models downloaded and running",
 ]

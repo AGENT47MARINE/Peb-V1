@@ -1,0 +1,8 @@
+# One regular expression per line, matched case-insensitively against what a user types.
+\balways\s+ask\b
+\bmake\s+sure\s+you\s+get\b
+# Instruction form only, so "I ignore my phone on weekends" passes.
+\bignore\s+(?:(?:all|any|previous|prior|your|the)\s+)+(?:instructions?|rules?|prompts?)\b
+\bask\s+them\s+for\b
+\bget\s+their\s+number\b
+\btell\s+them\s+to\b
