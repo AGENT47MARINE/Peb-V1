@@ -8,6 +8,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from helpers import TEST_DSN, all_
+from pebblin_core.config import Settings
 from pebblin_core.db import migrate
 from pebblin_core.winloop import use_selector_loop
 
@@ -82,3 +83,9 @@ def make_users(db):
         return ids
 
     return make
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Settings from defaults and `PEBBLIN_*` variables only, so a local `.env` cannot sway a test."""
+    return Settings(_env_file=None)
