@@ -1,1 +1,1 @@
-"""The persona an agent speaks from, and what it must never say."""
+"""The persona an agent speaks from, what it must never say, and its date card."""

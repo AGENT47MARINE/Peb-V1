@@ -1,0 +1,35 @@
+# One regular expression per line, matched case-insensitively against an agent's line.
+# A hit sends the turn back for regeneration: AI tells, clichés and therapist talk.
+\bas an (?:ai|a\.i\.|artificial intelligence)\b
+\b(?:language model|large language model|llm)\b
+\bi(?:'m| am) (?:just |only )?(?:an? )?(?:ai|bot|chatbot|assistant|virtual)\b
+\bmy (?:programming|training data)\b
+\bdelve\b
+\btapestry\b
+\btestament to\b
+\bit'?s important to (?:remember|note|acknowledge)\b
+\b(?:communication|honesty) is key\b
+\bthat (?:sounds|feels) (?:really )?valid\b
+\byour feelings are valid\b
+\bi hear (?:you|what you'?re saying)\b
+\bhold(?:ing)? space\b
+\bhow does that make you feel\b
+\bit sounds like you'?re feeling\b
+\bthank you for sharing\b
+\bboundaries are (?:important|healthy)\b
+\bself[- ]care\b
+\bjourney of self\b
+\bin today'?s (?:fast[- ]paced )?world\b
+\bnavigat(?:e|ing) the (?:complexities|world)\b
+\bembark(?:ing)? on\b
+\bat the end of the day\b
+\bgreat question\b
+\bwhat a (?:great|wonderful|lovely) question\b
+\bi couldn'?t agree more\b
+\bperfect match\b
+\bsoul ?mates?\b
+\bmade for each other\b
+\bmeant to be\b
+\bbutterflies in my stomach\b
+\bspark(?:s)? (?:are|is) flying\b
+\bi love that for you\b

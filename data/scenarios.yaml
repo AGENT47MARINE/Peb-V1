@@ -1,0 +1,23 @@
+# Date scenarios. Turns count from 0. `friction_turns` is the window the first director
+# beat lands in: early for premieres (starting at turn 4 to 6), and turn 3 or 4 for the
+# single beat of a first hello. Beat pools live in beats.yaml.
+- id: first_hello
+  title: First hello
+  setting: A quick coffee at a small cafe near both of you. It's a first meeting, so keep it light and see if there's a spark.
+  friction_turns: [3, 4]
+- id: coffee
+  title: Coffee small talk
+  setting: A relaxed weekend coffee at a busy cafe. Small talk that can wander anywhere.
+  friction_turns: [4, 6]
+- id: weekend_trip
+  title: Planning a weekend trip
+  setting: At a cafe, you're planning a two-day trip together somewhere a few hours away. You need to agree on where, how, and what to do.
+  friction_turns: [4, 5]
+- id: mild_disagreement
+  title: A mild disagreement
+  setting: At a bookshop cafe, the talk turns to something you two see differently. Nothing serious, but neither of you has to fold.
+  friction_turns: [4, 5]
+- id: hot_takes
+  title: Trading hot takes
+  setting: At a rooftop place on a slow evening, you take turns sharing opinions the other might not expect.
+  friction_turns: [5, 6]

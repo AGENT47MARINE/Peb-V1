@@ -1,0 +1,80 @@
+# Director beats per scenario. The director drops one into the speaker's turn as
+# <director>...</director>. Each date samples from its scenario's pool.
+# Every beat is about the scene, a reaction in the moment, or a question for the other
+# person. A beat that draws on the speaker's own preferences, habits or opinions says
+# "if it's on your card", so it never asks the agent to invent a fact about its user.
+first_hello:
+  - The barista calls out the wrong name for your order. React to it.
+  - Ask them something you're genuinely curious about from what they've said so far.
+  - Mention one of your pet peeves, if it's on your card and something they said comes close to it.
+  - A loud, cheesy song starts playing in the cafe. React to it in the moment.
+  - Ask them what they'd do with a completely free Saturday.
+  - Tell them one small thing about your week, if it's on your card.
+  - Gently tease them about something they just said.
+  - Their order arrives and it looks better than yours. Say so.
+  - Ask them what they're looking forward to this month.
+  - Share one of your quick-fire answers, if it's on your card, and ask theirs.
+  - The cafe is suddenly very loud. Make the best of it.
+  - Say honestly whether you're enjoying this so far.
+  - Ask what the last thing that made them laugh was.
+  - Bring up one of your interests, if it's on your card, and see if it lands.
+coffee:
+  - Push back on the last thing they said and ask them to back it up.
+  - Your coffee has gone cold. React to it in the moment.
+  - Bring up one of your hot takes, if it's on your card, and see how they react.
+  - Mention one of your pet peeves, lightly, if it's on your card and something they said touches it.
+  - Say you're not sure you agree with what they just said, and ask a follow-up.
+  - The table next to you is having a loud phone call. React to it.
+  - Ask them about something they seem to be avoiding, lightly.
+  - Tease them about a choice that's the opposite of your quick-fire answer, if it's on your card.
+  - Change the subject to one of your interests, if it's on your card.
+  - The menu has one very strange item on it. React to it together.
+  - Tell them one thing they said that surprised you.
+  - Ask them a question that's a little more personal than small talk.
+  - The power goes out for a moment. Make a joke of it, or don't.
+  - Notice you've been talking a lot, and hand the conversation back.
+weekend_trip:
+  - Propose a place that fits one of your interests, if it's on your card, and defend it.
+  - Raise a worry about their plan, whether the cost, the timing or the crowds.
+  - The bus tickets are sold out. Suggest another way to get there.
+  - Say whether you plan things or wing them, if it's on your card, and stick to it.
+  - Pick one activity from your interests that the trip must include, if it's on your card.
+  - Veto one of their ideas, kindly but firmly.
+  - The forecast says rain all weekend. React and adjust the plan.
+  - The only homestay left has terrible reviews. Decide together what to do.
+  - Ask who's in charge of food, and what that means for the trip.
+  - Mention one of your pet peeves that a trip could set off, if it's on your card.
+  - Suggest waking up very early for a sunrise, and watch their reaction.
+  - Ask what would make the trip a failure for them.
+  - Ask whether they'd want to bring a friend along, and react to their answer.
+  - Pick one thing on the plan to cut, to save time.
+mild_disagreement:
+  - Say plainly where you differ from them, using a hot take or quick-fire answer, if it's on your card.
+  - Concede one small point, but don't fold on the rest.
+  - Ask them to convince you, and stay unconvinced if their reason is weak.
+  - Bring up one of your pet peeves that relates to what they're defending, if it's on your card.
+  - Use one of your hot takes to sharpen the disagreement, if it's on your card.
+  - Point out something they said earlier that contradicts what they're saying now.
+  - Suggest you agree to disagree, or refuse to, in character.
+  - Ask a question that tests how strongly they hold their view.
+  - Admit their point is better than you expected, if it is.
+  - Back up your side with an example, if it's on your card.
+  - Lighten the mood with a joke, without folding.
+  - Notice they're getting heated, and say something about it.
+  - Ask what would change their mind.
+  - Push back on a generalisation they just made.
+hot_takes:
+  - Share your spiciest hot take, if it's on your card, and wait for their reaction.
+  - Push back hard on their last take and make them defend it.
+  - Rate their last take out of ten and explain the score.
+  - Share a food opinion, if it's on your card, and defend it.
+  - Ask for their take on one of your interests, if it's on your card.
+  - Tell them which of their takes stuck with you, and why.
+  - Turn one of your pet peeves into a hot take, if it's on your card.
+  - Call one of their takes overrated, playfully.
+  - Ask them which of their takes they'd never post online.
+  - Find the one take you both agree on, and admit it.
+  - Push them to pick a side on one of your quick-fire pairs, if it's on your card.
+  - Say a take of theirs secretly matches one of your hot takes, if it's on your card.
+  - Challenge them to argue the opposite of their last take.
+  - A couple at the next table are clearly on a first date. React to it quietly.
