@@ -20,16 +20,30 @@ class PiiSpan:
     self_ref: bool
 
 
-_SELF_PHRASES = re.compile(
-    r"\b(?:i work at|i'm at|my office|my company|my name is|i'm|call me|my college|i study at)\b",
+_I_AM = r"(?:i'm|i am|im)"
+# These bind a name anywhere in the next 4 words.
+_WINDOW_PHRASES = re.compile(
+    rf"\b(?:i work (?:at|for)|i study at|{_I_AM} (?:currently )?(?:working (?:at|for)|studying at)"
+    r"|my name is|my name's|my (?:office|company|college)(?=\s*(?:is\b|'s\b|[:,])))",
     re.IGNORECASE,
 )
+# These are too common in other talk, so they bind only the word that comes right after.
+_ADJACENT_PHRASES = re.compile(
+    rf"\b(?:{_I_AM}(?: (?:currently|now))?(?: (?:at|from|with)(?: the)?)?|call me"
+    r"""|my (?:office|company|college))[\s,:"'-]*$""",
+    re.IGNORECASE,
+)
+# Dots that do not end a sentence: titles, "St." and initials.
+_ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
 
 
 def _is_self_ref(text: str, start: int) -> bool:
-    """True when the span begins within the 4 words after a self-describing phrase."""
+    """True when the words before the span say that it is about the writer."""
     before = text[:start].replace("’", "'")  # phones type a curly apostrophe
-    for phrase in _SELF_PHRASES.finditer(before):
+    before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
+    if _ADJACENT_PHRASES.search(before):
+        return True
+    for phrase in _WINDOW_PHRASES.finditer(before):
         between = before[phrase.end() :]
         if not re.search(r"[.!?\n]", between) and len(between.split()) < 4:
             return True
@@ -53,7 +67,28 @@ def _dedupe(spans: list[PiiSpan]) -> list[PiiSpan]:
 
 # An Indian PIN code: six digits, optionally spaced "560 038".
 _PIN = r"(?<!\d)[1-9]\d{2}\s?\d{3}(?!\d)"
-_STREET = r"(?:road|rd|street|nagar|layout|colony|sector|block|marg|lane|cross|main)"
+# Six digits are usually money or a count, so an address also needs a cue (a numbered
+# house or a street word) and a locality just before the PIN.
+_HOUSE = (
+    r"(?:(?i:\b(?:flat|house|plot|door))\s*(?:(?i:no)\.?\s*)?#?|\b(?i:no)\.|#)"
+    r"\s*\d{1,5}[A-Za-z]?(?:[/-]\d+)?"
+)
+_STREET = (
+    r"(?:\b[A-Z0-9][\w'.]*\s){0,3}"
+    r"\b(?i:road|rd|street|\w*nagar|layout|colony|sector|block|marg|lane|cross|main)\b"
+    r"(?:\s\d{1,3}(?!\d))?"
+)
+_CUE = rf"(?:(?<![\w/])\d{{1,5}}[A-Za-z]?(?:[/-]\d+)?\s*,\s*)?(?:{_HOUSE}|{_STREET})"
+_GAP = r"(?:[^.!?\n]|\.(?=,)){0,80}?"
+_PLACE = r"(?:[A-Z][A-Za-z]+\s){0,2}[A-Z][A-Za-z]+"
+_LOCALITY_AND_PIN = (
+    # "..., Bengaluru 560001" or "..., bengaluru - 560001"
+    rf"(?:{_GAP},\s*(?:{_PLACE}\s*[-,]?|[A-Za-z]+\s*-)"
+    # "Road, bengaluru 560001": lower case only when a comma follows the cue at once
+    rf"|\.?(?=\s*,){_GAP},\s*(?:[A-Za-z]+\s){{0,2}}[A-Za-z]+\s*[-,]?"
+    # "Cross Indiranagar Bengaluru 560038"
+    rf"|(?:\s[A-Z][a-z]+){{1,3}}\s*[-,]?)\s*{_PIN}"
+)
 
 _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ("email", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
@@ -66,25 +101,10 @@ _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
             r"(?:/\S*[\w/])?"
         ),
     ),
-    ("phone", re.compile(r"(?<!\d)(?:\+91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")),
+    ("phone", re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")),
     ("phone", re.compile(r"\+[1-9](?:[\s-]?\d){7,14}(?!\d)")),
-    # House number, at least one comma, then the PIN.
-    (
-        "address",
-        re.compile(
-            r"(?i:(?:flat|house|plot|door|no\.?)\s*|#)?(?<!\d)\d{1,5}[A-Za-z]?(?:[/-]\d+)?"
-            r"(?=[^.!?\n]{0,100}?,)[,\s][^.!?\n]{0,100}?" + _PIN
-        ),
-    ),
-    # A street word, then the PIN.
-    (
-        "address",
-        re.compile(
-            rf"(?:\b[A-Z][\w']*\s){{0,3}}\b(?i:{_STREET})\b[^.!?\n]{{0,60}}?{_PIN}"
-        ),
-    ),
-    # "Pune - 411001", "PIN: 560038".
-    ("address", re.compile(rf"\b(?:[A-Z][a-z]+|(?i:pin\s?code|pin))\s*[-,:]\s*{_PIN}")),
+    ("address", re.compile(_CUE + _LOCALITY_AND_PIN)),
+    ("address", re.compile(rf"\b(?i:pin\s?code|pin)\s*(?:is\s+)?[-,:]?\s*{_PIN}")),
 ]
 
 

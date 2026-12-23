@@ -293,3 +293,89 @@ def test_output_threshold_is_configurable():
 def test_composite_reports_the_same_find_once():
     one = det_with_ml_fake(["Zorvex"])
     assert len(CompositePiiDetector(one, one).find("I work at Zorvex")) == 1
+
+
+# --- phone prefix 91 without the plus ---
+
+
+@pytest.mark.parametrize("number", ["919876543210", "91 98765 43210", "91-9876543210"])
+def test_country_code_without_plus(number):
+    assert found(f"whatsapp {number} ok") == [("phone", number)]
+
+
+# --- addresses ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "In 2019, I earned 500000",
+        "I ran 5 km, then 10 km, and have 100000 steps",
+        "I read 2 books, watched 300000 views",
+        "Sector 5 is great, population 100000",
+        "main reason: I saved 200000",
+        "Rated: 100000",
+        "the main thing, I paid 200000",
+    ],
+)
+def test_numbers_are_not_addresses(text):
+    assert found(text) == []
+    assert check_entry(text, det(), inj(0), tox(0)).clean == text
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "Flat 3, Green Park, Pune 411001",
+        "12, indiranagar, bengaluru 560038",
+        "MG Road, Bengaluru - 560001",
+        "4th Cross Indiranagar Bengaluru 560038",
+        "PIN: 560038",
+    ],
+)
+def test_address_forms(address):
+    assert found(address) == [("address", address)]
+
+
+# --- self-phrase variants ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I am at Zorvex",
+        "I am Zorvex",
+        "Im at Zorvex",
+        "I am from Zorvex",
+        "I'm with Zorvex",
+        "I'm Zorvex",
+        "I'm at Zorvex",
+        "My name's Zorvex",
+        "I work for Zorvex",
+        "I'm working at Zorvex",
+        "I work at St. Zorvex",
+        "my name is Dr. Zorvex",
+        "call me Zorvex",
+        "my company Zorvex",
+        "my college is the famous Zorvex",
+    ],
+)
+def test_self_ref_variants(text):
+    (span,) = det_with_ml_fake(["Zorvex"]).find(text)
+    assert span.self_ref
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'm a huge Zorvex fan",
+        "I'm into Zorvex",
+        "call me if you like Zorvex",
+        "my office friends love Zorvex",
+    ],
+)
+def test_brand_mention_is_not_self_ref(text):
+    d = det_with_ml_fake(["Zorvex"])
+    (span,) = d.find(text)
+    assert not span.self_ref
+    assert check_entry(text, d, inj(0), tox(0)).clean == text
