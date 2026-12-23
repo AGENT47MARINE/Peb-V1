@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from pebblin_core.config import Settings
+from pebblin_core.guards.places import PLACES
 
 PiiKind = Literal["phone", "email", "handle", "url", "address", "person", "org"]
 CONTACT_KINDS = frozenset({"phone", "email", "handle", "url", "address"})
@@ -21,33 +22,51 @@ class PiiSpan:
 
 
 _I_AM = r"(?:i'm|i am|im)"
-# These bind a name anywhere in the next 4 words.
+# A name anywhere in the next 4 words is the writer's own.
 _WINDOW_PHRASES = re.compile(
     rf"\b(?:i work (?:at|for)|i study at|{_I_AM} (?:currently )?(?:working (?:at|for)|studying at)"
-    r"|my name is|my name's|my (?:office|company|college)(?=\s*(?:is\b|'s\b|[:,])))",
+    r"|my name is|my name's)\b",
     re.IGNORECASE,
 )
-# These are too common in other talk, so they bind only the word that comes right after.
-_ADJACENT_PHRASES = re.compile(
-    rf"\b(?:{_I_AM}(?: (?:currently|now))?(?: (?:at|from|with)(?: the)?)?|call me"
-    r"""|my (?:office|company|college))[\s,:"'-]*$""",
-    re.IGNORECASE,
+# "my office at X" is about the writer; "my office friends love X" is not. So these need
+# a linking word or mark before the name.
+_MY_PLACE = re.compile(r"\bmy (?:office|company|college|workplace)\b", re.IGNORECASE)
+_LINK = re.compile(r"^\s*[:,-]|'s\b|\b(?:is|was|at|in|called|named)\b", re.IGNORECASE)
+# "I'm" opens all kinds of talk, so beyond the next word it needs "at", "from" or "with".
+_BARE_I_AM = re.compile(rf"\b{_I_AM}\b", re.IGNORECASE)
+_AT_FROM_WITH = re.compile(r"\b(?:at|from|with)\b", re.IGNORECASE)
+_RIGHT_AFTER = re.compile(
+    rf"""\b(?:{_I_AM}(?: (?:currently|now))?|call me)[\s,:"'-]*$""", re.IGNORECASE
 )
 # Dots that do not end a sentence: titles, "St." and initials.
 _ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+
+
+def _words_after(pattern: re.Pattern, before: str):
+    """The text between each match and the end, where no sentence ends in between."""
+    for match in pattern.finditer(before):
+        between = before[match.end() :]
+        if not re.search(r"[.!?\n]", between):
+            yield between
 
 
 def _is_self_ref(text: str, start: int) -> bool:
     """True when the words before the span say that it is about the writer."""
     before = text[:start].replace("’", "'")  # phones type a curly apostrophe
     before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
-    if _ADJACENT_PHRASES.search(before):
+    if _RIGHT_AFTER.search(before):
         return True
-    for phrase in _WINDOW_PHRASES.finditer(before):
-        between = before[phrase.end() :]
-        if not re.search(r"[.!?\n]", between) and len(between.split()) < 4:
-            return True
-    return False
+    if any(len(b.split()) < 4 for b in _words_after(_WINDOW_PHRASES, before)):
+        return True
+    if any(
+        len(b.split()) < 4 and (not b.strip() or _LINK.search(b))
+        for b in _words_after(_MY_PLACE, before)
+    ):
+        return True
+    # One word more here: "I'm doing my MBA at X".
+    return any(
+        len(b.split()) <= 4 and _AT_FROM_WITH.search(b) for b in _words_after(_BARE_I_AM, before)
+    )
 
 
 def _span(text: str, kind: PiiKind, start: int, end: int) -> PiiSpan:
@@ -65,30 +84,59 @@ def _dedupe(spans: list[PiiSpan]) -> list[PiiSpan]:
     return sorted(kept, key=lambda s: s.start)
 
 
-# An Indian PIN code: six digits, optionally spaced "560 038".
-_PIN = r"(?<!\d)[1-9]\d{2}\s?\d{3}(?!\d)"
-# Six digits are usually money or a count, so an address also needs a cue (a numbered
-# house or a street word) and a locality just before the PIN.
-_HOUSE = (
-    r"(?:(?i:\b(?:flat|house|plot|door))\s*(?:(?i:no)\.?\s*)?#?|\b(?i:no)\.|#)"
-    r"\s*\d{1,5}[A-Za-z]?(?:[/-]\d+)?"
+# An Indian PIN code: six digits, the first 1 to 8, optionally spaced "560 038".
+_PIN = re.compile(r"(?<!\d)(?<!\d[.,])[1-8]\d{2}\s?\d{3}(?![.,]?\d)")
+# The same six digits are often money or a count, so what comes before decides.
+_PLACE_BEFORE = re.compile(
+    # A state code may sit between the city and the PIN: "Noida, UP 201301".
+    rf"\b(?:{'|'.join(sorted(PLACES, key=len, reverse=True))})(?:[\s,-]+(?-i:[A-Z]{{2}}))?[\s,:-]*$",
+    re.IGNORECASE,
 )
-_STREET = (
-    r"(?:\b[A-Z0-9][\w'.]*\s){0,3}"
-    r"\b(?i:road|rd|street|\w*nagar|layout|colony|sector|block|marg|lane|cross|main)\b"
-    r"(?:\s\d{1,3}(?!\d))?"
+_LABEL_BEFORE = re.compile(
+    r"\b(?:pin\s?code|pin|zip|address)(?:\s+is)?[\s,:-]*$", re.IGNORECASE
 )
-_CUE = rf"(?:(?<![\w/])\d{{1,5}}[A-Za-z]?(?:[/-]\d+)?\s*,\s*)?(?:{_HOUSE}|{_STREET})"
-_GAP = r"(?:[^.!?\n]|\.(?=,)){0,80}?"
-_PLACE = r"(?:[A-Z][A-Za-z]+\s){0,2}[A-Z][A-Za-z]+"
-_LOCALITY_AND_PIN = (
-    # "..., Bengaluru 560001" or "..., bengaluru - 560001"
-    rf"(?:{_GAP},\s*(?:{_PLACE}\s*[-,]?|[A-Za-z]+\s*-)"
-    # "Road, bengaluru 560001": lower case only when a comma follows the cue at once
-    rf"|\.?(?=\s*,){_GAP},\s*(?:[A-Za-z]+\s){{0,2}}[A-Za-z]+\s*[-,]?"
-    # "Cross Indiranagar Bengaluru 560038"
-    rf"|(?:\s[A-Z][a-z]+){{1,3}}\s*[-,]?)\s*{_PIN}"
+_CUE = (
+    r"(?:road|rd|street|st|salai|\w*nagar|marg|colony|layout|sector|apartments|apts|society|lane"
+    r"|cross|main|block|phase|extension|west|east|north|south|flat|house|plot|door)"
 )
+_HOUSE_NUMBER = r"(?:[A-Za-z]-?)?\d{1,5}[A-Za-z]?(?:[/-]\d+)?"
+# Words that lead into an address without being part of it.
+_NOT_A_NAME = r"(?:i|am|live|stay|on|at|in|is|my|to|near|the|of|from|and|address)"
+# Where an address can begin: the earliest of these in the clause.
+_ADDRESS_STARTS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "12, ..." or "14 park street"
+        rf"(?<![\w/]){_HOUSE_NUMBER}(?=\s*,|(?:\s+[\w']+){{0,2}}\s+{_CUE}\b)",
+        rf"(?:\b(?:flat|house|plot|door)\s*(?:no\b\.?\s*)?#?|\bno\.|#)\s*{_HOUSE_NUMBER}",
+        rf"(?:\b(?!{_NOT_A_NAME}\b)[\w'.]+\s+){{0,3}}\b{_CUE}\b",
+    )
+]
+_HAS_CUE = re.compile(rf"\b{_CUE}\b|\bno\.|#", re.IGNORECASE)
+# A locality that is not in the list: a cue word ("MG Road 560001"), a typical ending,
+# or a capitalised name.
+_LOCALITY_BEFORE = re.compile(
+    rf"(?:\b(?i:{_CUE})(?:\s+\d{{1,3}})?"
+    r"|\b\w{2,}(?i:pur|puram|pura|pally|palli|halli|abad|wadi|ganj|gunj|palya|pet|garh)"
+    r"|\b(?!(?:Rs|INR|Rupees)\b)[A-Z][a-z]+)(?:[\s,-]+[A-Z]{2})?[\s,:-]*$"
+)
+# A full stop after "No", "St" or "Rd" does not end the clause.
+_CLAUSE_END = re.compile(r"[!?\n]|(?<=[a-z0-9]{3})\.(?=\s)")
+
+
+def _addresses(text: str):
+    """(start, end) of each address, found from its PIN code backwards."""
+    for pin in _PIN.finditer(text):
+        clause = max((m.end() for m in _CLAUSE_END.finditer(text, 0, pin.start())), default=0)
+        clause = max(clause, pin.start() - 120)
+        before = text[clause : pin.start()]
+        anchor = _PLACE_BEFORE.search(before) or _LABEL_BEFORE.search(before)
+        if not anchor and _HAS_CUE.search(before):
+            anchor = _LOCALITY_BEFORE.search(before)
+        if anchor:
+            starts = [m.start() for p in _ADDRESS_STARTS if (m := p.search(before))]
+            yield clause + min([anchor.start(), *starts]), pin.end()
+
 
 _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ("email", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
@@ -103,20 +151,18 @@ _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ),
     ("phone", re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")),
     ("phone", re.compile(r"\+[1-9](?:[\s-]?\d){7,14}(?!\d)")),
-    ("address", re.compile(_CUE + _LOCALITY_AND_PIN)),
-    ("address", re.compile(rf"\b(?i:pin\s?code|pin)\s*(?:is\s+)?[-,:]?\s*{_PIN}")),
 ]
 
 
 class RegexPiiDetector:
     def find(self, text: str) -> list[PiiSpan]:
-        return _dedupe(
-            [
-                _span(text, kind, m.start(), m.end())
-                for kind, pattern in _PATTERNS
-                for m in pattern.finditer(text)
-            ]
-        )
+        spans = [
+            _span(text, kind, m.start(), m.end())
+            for kind, pattern in _PATTERNS
+            for m in pattern.finditer(text)
+        ]
+        spans += [_span(text, "address", start, end) for start, end in _addresses(text)]
+        return _dedupe(spans)
 
 
 _PRESIDIO_KINDS: dict[str, PiiKind] = {

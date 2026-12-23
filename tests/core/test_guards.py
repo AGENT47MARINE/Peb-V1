@@ -379,3 +379,61 @@ def test_brand_mention_is_not_self_ref(text):
     (span,) = d.find(text)
     assert not span.self_ref
     assert check_entry(text, d, inj(0), tox(0)).clean == text
+
+
+# --- addresses, anchored on the PIN code ---
+
+
+@pytest.mark.parametrize(
+    "text, address",
+    [
+        ("B-204, Sai Apartments, Andheri West, Mumbai 400053", None),
+        ("12, Anna Salai, Chennai 600002", None),
+        ("my address: 45, Lake View, Salt Lake, Kolkata 700091",
+         "45, Lake View, Salt Lake, Kolkata 700091"),
+        ("sector 21 noida 201301", None),
+        ("mg road bangalore 560001", None),
+        ("14 park street kolkata 700016", None),
+        ("Pune - 411001", None),
+        ("I stay on mg road bangalore 560001", "mg road bangalore 560001"),
+        ("Bengaluru, Karnataka 560038", "Karnataka 560038"),
+        ("12, 4th Cross, Jayanagar 560041", None),
+        ("MG Road, Smalltown 570001", None),
+        ("pin code - 560038", None),
+        ("Sector 62, Noida, UP 201301", None),
+        ("Andheri, Mumbai, MH 400053", "Mumbai, MH 400053"),
+    ],
+)
+def test_real_addresses(text, address):
+    assert found(text) == [("address", address or text)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Pune 900001", "Pune 4110011", "I moved in 2019. Then saved 500000"],
+)
+def test_not_a_pin_code_address(text):
+    assert all(kind != "address" for kind, _ in found(text))
+
+
+# --- "I'm ... at/from/with", and "my office ..." within the window ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'm an intern at Zorvex",
+        "I'm an engineer at Zorvex",
+        "I am a student from Zorvex",
+        "I'm currently interning with Zorvex",
+        "I'm doing my MBA at Zorvex",
+        "my office at Zorvex",
+        "my company called Zorvex",
+        "my college name is Zorvex",
+        "my college in Pune is Zorvex",
+        "my workplace is Zorvex",
+    ],
+)
+def test_self_ref_within_window(text):
+    spans = det_with_ml_fake(["Zorvex"]).find(text)
+    assert [s.self_ref for s in spans] == [True]
