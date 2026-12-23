@@ -93,11 +93,11 @@ WHERE c.onboarding_complete
   AND NOT EXISTS (SELECT 1 FROM blocks b
                   WHERE (b.blocker_id, b.blocked_id) IN ((me.id, c.id), (c.id, me.id)))
   AND NOT EXISTS (SELECT 1 FROM pair_intents i
-                  WHERE i.actor_id = me.id AND i.target_id = c.id AND i.intent = 'passed'
+                  WHERE (i.actor_id, i.target_id) IN ((me.id, c.id), (c.id, me.id))
+                  AND i.intent = 'passed'
                   AND i.updated_at > now() - make_interval(days => {PASS_DAYS}))
-  AND NOT EXISTS (SELECT 1 FROM matches m JOIN chats h ON h.match_id = m.id
-                  WHERE h.status = 'open'
-                  AND (m.user_a, m.user_b) IN ((me.id, c.id), (c.id, me.id)))
+  AND NOT EXISTS (SELECT 1 FROM matches m
+                  WHERE (m.user_a, m.user_b) IN ((me.id, c.id), (c.id, me.id)))
   AND NOT coalesce({_clash_sql("me.dealbreakers", f'({_DEALBREAKERS.format("c")})')}, false)
 ORDER BY v.self_vec <=> (SELECT seek_vec FROM me)
 LIMIT %(shortlist)s

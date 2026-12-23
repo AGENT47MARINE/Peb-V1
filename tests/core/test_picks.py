@@ -187,17 +187,28 @@ async def test_pass_suppressed_30_days(db, uid, person):
     assert await ids(db, uid) == {old, liked}
 
 
-async def test_open_chat_excluded(db, uid, person):
-    chatting, closed = await person(), await person()
-    for a, b, status in ((chatting, uid, "open"), (uid, closed, "closed")):
+async def test_a_pass_on_me_suppresses_the_pair_too(db, uid, person):
+    recent, old = await person(), await person()
+    await intend(db, recent, uid, "passed", days_ago=29)
+    await intend(db, old, uid, "passed", days_ago=31)
+
+    assert await ids(db, uid) == {old}
+
+
+async def test_anyone_ever_matched_excluded(db, uid, person):
+    open_match, unmatched, fine = await person(), await person(), await person()
+    for a, b, status, chat in (
+        (open_match, uid, "open", "open"),
+        (uid, unmatched, "unmatched", "closed"),
+    ):
         [(match_id,)] = await all_(
             db,
-            "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'open') RETURNING id",
-            (a, b),
+            "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, %s) RETURNING id",
+            (a, b, status),
         )
-        await db.execute("INSERT INTO chats (match_id, status) VALUES (%s, %s)", (match_id, status))
+        await db.execute("INSERT INTO chats (match_id, status) VALUES (%s, %s)", (match_id, chat))
 
-    assert await ids(db, uid) == {closed}
+    assert await ids(db, uid) == {fine}
 
 
 @pytest.mark.parametrize(
