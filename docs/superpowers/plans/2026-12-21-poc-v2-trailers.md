@@ -125,6 +125,37 @@ The plan first runs a validity gate proving whether the date carries any signal.
    *(Task 15 tests.)*
 5. **Simultaneous taps.** Both people tapping Interested at the same instant create exactly one chat and one premiere. Two Watch-together taps create one session. A repeated Like is idempotent. *(Task 21 `test_simultaneous_interest_one_chat`; Task 25 `test_double_invite_one_session`.)*
 
+## Amendments (pre-flight rulings, 2026-12-24)
+
+These override the task text below wherever they differ. Each names the tasks it touches.
+
+- **A1 (T4, T6, T5, T9; was M9/M10):** `pebblin_core/config.py` (`Settings`, with T2's full field list and defaults so tests need no `.env`) is created in **Task 4**, with a `settings` pytest fixture in `tests/conftest.py`. Add `p50_turn_seconds: float = 6.0` (Task 5 measures it). Task 2 then adds only `db.py`, migrations and schema.
+- **A2 (all; M10):** each task adds the pytest fixtures it first uses: `settings` (T4), `all_` helper and `db`/`make_users` (T2), `pool` with the same truncation as `db` (T3), `app`/`client`/`token`/`dev_client` (T11), `frozen_time` (first task that needs it), `full_loop_client` (T30). DB fixtures are never autouse. Until Docker is installed, DB fixtures skip with "database not reachable" when `127.0.0.1:5432` refuses connections.
+- **A3 (T1):** `test_torch_is_cpu_build` asserts `torch.version.cuda is None`. Create `__init__.py` stubs for every package hatch lists.
+- **A4 (T2; M3, M4, M7, M22):** the 0001 migration also has `dates.spec jsonb not null` (`min_turns`, `max_turns`, `beats`, `seed`, so per-turn jobs rebuild the same `DateSpec`), `date_turns.withheld_input boolean not null default false`, `premiere_sessions.invited_at timestamptz not null default now()`, and `drop_items.date_id uuid null references dates(id)`. Extensions use `CREATE EXTENSION IF NOT EXISTS`.
+- **A5 (T2; M11):** `test_migrate_idempotent` runs against a fresh, freshly created schema or database, not the one the `db` fixture already migrated.
+- **A6 (T3, T18; M5):** `run_once` claims a job in its own short committed transaction; the handler gets a connection and commits its own writes (e.g. the turn row), then sends `NOTIFY` after commit; marking the job done or failed is a separate short transaction. `date.turn` is idempotent via `date_turns (date_id, idx)` uniqueness. Task 18 adds the `recover_dates` call to `pebblin_worker/main.py`.
+- **A7 (T3, T18, T23; M6):** when a `date.turn` job ends `dead`, the job layer marks its date `failed`. Drop preparation treats `failed` like `aborted`.
+- **A8 (T3, T16; M12):** add priority `VECTORS_REFRESH = 23`. `drop.first` uses `DROP_PREP = 25`.
+- **A9 (T18, T19, T21, T23, T25; M1):** `start_date` never calls a model. If a side has no date card, it enqueues `card.build` (provisional) and the first `date.turn` re-enqueues itself with a short delay until both cards exist. The API stays LLM-free.
+- **A10 (T4, T11, T16, T18, T21, T24, T25; M2):** modules the API imports must not import `pebblin_core.llm` at import time. LLM-calling code lives in worker-only modules or imports lazily inside functions; LLM types go under `TYPE_CHECKING`. `test_api_never_imports_llm` runs in a subprocess: `python -c "import pebblin_api.main, sys; assert 'pebblin_core.llm' not in sys.modules"`.
+- **A11 (T11, T26; uvicorn loop risk):** start the API through a Python entrypoint that calls `use_selector_loop()` and then runs `uvicorn.Server(config).serve()` under `asyncio.run`, so the selector loop is guaranteed. `dev.ps1` uses that entrypoint.
+- **A12 (T7, T9; M14):** `make_spec(kind, rng, card_a, card_b, *, scenario: str | None = None)` forces the scenario when given.
+- **A13 (T19, T6; M13):** `derive_style_notes(llm, corrections, existing, *, check)` takes `check: Callable[[str], EntryResult]`; the worker passes `check_entry` bound to its detector and classifiers.
+- **A14 (T6):** the "ignore" entry pattern matches instruction form only (e.g. `ignore (all|any|previous|prior|your|the) (instructions|rules|prompt)`); add a test that "I ignore my phone on weekends" is accepted.
+- **A15 (T8):** name substitution for "A"/"B" replaces speaker tokens only, never the English article; the unsupported-claims noun check skips pronouns.
+- **A16 (T12, T14):** Task 12 creates `data/cities.yaml`; Task 14 creates `CREDITS.md`.
+- **A17 (T17; M20):** `SyntheticPersona` carries `record_id` (the dataset's record uuid); usernames are `synth_{record_id}`.
+- **A18 (T20):** `dealbreaker_clash` reuses the SQL fragment from the hard filter (one definition), not a copy.
+- **A19 (T21; M8):** Task 21 registers the `synthetic.decide` handler in `pebblin_worker/handlers.py`.
+- **A20 (T22, T23; M22):** the trailer done-handler updates every `drop_items` row whose `date_id` is the date. `start_date` takes no `drop_item_id`; drop prep sets `date_id` on both mirror items.
+- **A21 (T23):** `tick_deliver` at drop hour converts only items from that drop's preparation batch, never an in-flight Ask-me-first send. `drop.first` delivers when its batch's trailers finish, checked by the once-a-minute tick.
+- **A22 (T18, T24, T28; M19):** turn payloads include the turn row `id`; the trailer view model includes `trailer_id`. Reports use those ids as `target_id`.
+- **A23 (T18, T25, T27, T29; M17, M18):** date-stream and premiere-session payloads include `you: "a" | "b"` for the caller; the date stream ends with a `done` event. The session payload includes `n` (turn count) and `line_seconds`; the client uses them instead of a hard-coded 3.5. `current_line` clamps at 0 during the lead-in, in both languages.
+- **A24 (T25; M15, M16):** `compute_recap(reactions, review, turns)`; add `GET /premieres/{date_id}/recap` returning `RecapView`.
+- **A25 (T11, T19, T24; M21):** the access registry allows a per-case expectation: `scope="self"` routes (e.g. `/me/style-notes/{i}`, indexed per caller) have no other-user case, and `/users/{id}/block` is marked as open to any signed-in user.
+- **A26 (all):** tests given as a name plus `...` must get real assertions drawn from the spec; an empty test is a defect.
+
 ---
 
 ## File Structure
