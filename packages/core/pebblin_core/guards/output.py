@@ -19,11 +19,11 @@ class CheckResult:
 
 class OutputChecker:
     def __init__(self, detector, fuzzy_threshold: int = 90):
-        self._detector = detector
+        self.detector = detector
         self._threshold = fuzzy_threshold
 
     def check(self, text: str, never_share: list[str]) -> CheckResult:
-        reasons = sorted({s.kind for s in self._detector.find(text) if s.kind in CONTACT_KINDS})
+        reasons = sorted({s.kind for s in self.detector.find(text) if s.kind in CONTACT_KINDS})
         if mentions(text, never_share, self._threshold):
             reasons.append("never_share")
         return CheckResult(not reasons, reasons)

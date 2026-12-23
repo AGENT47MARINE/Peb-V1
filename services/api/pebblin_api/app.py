@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pebblin_api.entry_guards import EntryGuards
 from pebblin_api.hub import EventHub
 from pebblin_api.limits import UploadLimit
-from pebblin_api.routes import auth, dates, events, me, photos
+from pebblin_api.routes import auth, dates, events, me, photos, practice
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
 from pebblin_core.photos.cpu_models import NsfwClassifier
@@ -47,4 +47,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(photos.router)
     app.include_router(dates.router)
     app.include_router(events.router)
+    app.include_router(practice.router)
     return app

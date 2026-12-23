@@ -18,7 +18,7 @@ class AccessCase:
     # "owner": other users get `expect_other`. "self": the id indexes the caller's own
     # list, so there is no other-user case. "any_user": open to any signed-in user.
     scope: Literal["owner", "self", "any_user"] = "owner"
-    body: dict | None = None
+    body: dict | list | None = None
 
 
 @dataclass
@@ -35,6 +35,13 @@ ACCESS_CASES: list[AccessCase] = [
     AccessCase("PATCH", "/me/tags/{photo_tag_id}", "owned_tag", body={"status": "accepted"}),
     AccessCase("GET", "/dates/{date_id}/turns", "done_date"),
     AccessCase("GET", "/dates/{date_id}/stream", "done_date"),
+    AccessCase(
+        "POST",
+        "/practice/{date_id}/corrections",
+        "done_date",
+        body=[{"turn_idx": 0, "reason": "too_formal"}],
+    ),
+    AccessCase("DELETE", "/me/style-notes/{i}", "owned_style_note", scope="self"),
 ]
 
 

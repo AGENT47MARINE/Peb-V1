@@ -1,4 +1,4 @@
-"""Ask the worker to rebuild a date card or the vectors, so neither falls behind the profile.
+"""Ask the worker to rebuild a date card, the vectors or the style notes, so none falls behind.
 
 A request that lands on a live job's key updates that job's row, even when nothing changes.
 The row lock stops the worker claiming the job, or letting go of its key, until the request
@@ -46,6 +46,18 @@ async def request_vectors_refresh(conn: AsyncConnection, user_id: int) -> None:
         {"user_id": user_id},
         Priority.VECTORS_REFRESH,
         f"vectors:{user_id}",
+        "payload = payload",
+    )
+
+
+async def request_style_notes(conn: AsyncConnection, user_id: int) -> None:
+    """Call after writing an `agent_corrections` row."""
+    await _enqueue_or_join(
+        conn,
+        "style.notes",
+        {"user_id": user_id},
+        Priority.STYLE_NOTES,
+        f"style:{user_id}",
         "payload = payload",
     )
 

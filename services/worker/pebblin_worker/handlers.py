@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +14,14 @@ from pebblin_core.activity import push
 from pebblin_core.config import Settings
 from pebblin_core.dates.engine import TurnGuards
 from pebblin_core.dates.runner import run_turn
+from pebblin_core.guards.entry import check_entry
 from pebblin_core.guards.injection import InjectionClassifier
 from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, RegexPiiDetector
 from pebblin_core.guards.toxicity import ToxicityClassifier
 from pebblin_core.jobs import Job, Priority, enqueue
 from pebblin_core.persona.build import build_date_card, current_input_hash
+from pebblin_core.persona.style_notes import update_style_notes
 from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import PhotoTagger, SiglipShortlister, TagResult
@@ -184,14 +187,36 @@ def load_turn_guards() -> TurnGuards:
     return TurnGuards(OutputChecker(detector), InjectionClassifier(), ToxicityClassifier())
 
 
-async def date_turn(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+async def _turn_guards(deps: Deps) -> TurnGuards:
     if deps.turn_guards is None:
         deps.turn_guards = await asyncio.to_thread(load_turn_guards)
+    return deps.turn_guards
+
+
+async def date_turn(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    guards = await _turn_guards(deps)
     payload = job.payload
     await run_turn(
-        conn, payload["date_id"], payload["idx"], deps.llm, deps.turn_guards,
+        conn, payload["date_id"], payload["idx"], deps.llm, guards,
         wait=payload.get("wait", 0),
     )
 
 
 HANDLERS["date.turn"] = date_turn
+
+# style.notes
+
+
+async def style_notes(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await _release_key(conn, job.id)  # a correction made from here on queues its own job
+    guards = await _turn_guards(deps)  # the same CPU models as the entry checks use
+    check = partial(
+        check_entry,
+        detector=guards.checker.detector,
+        injection=guards.injection,
+        toxicity=guards.toxicity,
+    )
+    await update_style_notes(conn, job.payload["user_id"], deps.llm, check=check)
+
+
+HANDLERS["style.notes"] = style_notes

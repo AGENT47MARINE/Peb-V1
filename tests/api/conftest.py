@@ -12,6 +12,7 @@ from photo_fixtures import (  # noqa: F401  (fixtures)
     owned_tag,
     tmp_data_dir,
 )
+from practice_fixtures import make_persona, owned_style_note, tester  # noqa: F401  (fixtures)
 
 
 class FrozenClock:

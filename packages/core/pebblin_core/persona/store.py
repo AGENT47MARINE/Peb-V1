@@ -7,6 +7,7 @@ Current paths and their values:
 - `hot_takes`: `[text]`
 - `dealbreakers`: `{"kids", "smoking", "intent"}`
 - `topics`: `{"work"|"family"|"past_relationships": {"on", "line"}}`, including topics switched off
+- `style_notes`: `[text]`, at most 5; `style_notes_upto`: the last correction they cover
 """
 
 from dataclasses import dataclass
