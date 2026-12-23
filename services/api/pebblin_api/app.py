@@ -1,0 +1,28 @@
+"""The API application. It never imports `pebblin_core.llm`."""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from pebblin_api.routes import auth, me
+from pebblin_core.config import Settings
+from pebblin_core.db import get_pool
+from pebblin_core.winloop import use_selector_loop
+
+use_selector_loop()
+
+
+def create_app(settings: Settings) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.pool = await get_pool(settings)  # applies pending migrations
+        try:
+            yield
+        finally:
+            await app.state.pool.close()
+
+    app = FastAPI(title="PEBBLIN", lifespan=lifespan)
+    app.state.settings = settings
+    app.include_router(auth.router)
+    app.include_router(me.router)
+    return app

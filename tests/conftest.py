@@ -1,6 +1,8 @@
 import itertools
 import socket
+from contextlib import asynccontextmanager
 
+import httpx
 import psycopg
 import pytest
 from pgvector.psycopg import register_vector_async
@@ -93,3 +95,56 @@ async def pool(db):
         yield pool
     finally:
         await pool.close()
+
+
+@asynccontextmanager
+async def _running_app(**overrides):
+    """The API on the test database. httpx does not run lifespan, so it is run here."""
+    from pebblin_api.app import create_app
+
+    app = create_app(Settings(_env_file=None, database_url=TEST_DSN, **overrides))
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+async def _fail_on_private_keys(response) -> None:
+    """Every JSON response an API test receives must pass the privacy check."""
+    from pebblin_api.privacy import assert_no_private
+
+    if response.headers.get("content-type", "").startswith("application/json"):
+        if await response.aread():  # a 204 has the content type but no body
+            assert_no_private(response.json())
+
+
+def _client_for(app):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        event_hooks={"response": [_fail_on_private_keys]},
+    )
+
+
+@pytest.fixture
+async def app(db):
+    async with _running_app(dev_mode=False) as app:
+        yield app
+
+
+@pytest.fixture
+async def client(app):
+    async with _client_for(app) as client:
+        yield client
+
+
+@pytest.fixture
+async def token(client):
+    """The session token of a signed-up user."""
+    response = await client.post("/auth/signup", json={"username": "tester", "pin": "4321"})
+    return response.raise_for_status().json()["token"]
+
+
+@pytest.fixture
+async def dev_client(db):
+    """A client of an API running with `dev_mode` on."""
+    async with _running_app(dev_mode=True) as app, _client_for(app) as client:
+        yield client
