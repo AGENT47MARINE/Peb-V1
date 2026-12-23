@@ -9,20 +9,27 @@ output checks as a date turn."""
 import re
 from dataclasses import dataclass
 from functools import cache
-from typing import Annotated
 
 import spacy
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
+# The output models live in a light module the API may import (A33); re-exported here.
+from pebblin_core.dates.editor_models import (
+    ICEBREAKER_MAX,
+    InventedFact,
+    PremiereReview,
+    Quote,
+    Signals,
+    Trailer,
+    TrailerResult,
+)
 from pebblin_core.dates.engine import StoredTurn, TurnGuards
-from pebblin_core.dates.scenarios import Speaker
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
 from pebblin_core.guards.similarity import normalise
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 from pebblin_core.llm.types import LLM, Message, Role
 from pebblin_core.persona.card import DateCard
 
-ICEBREAKER_MAX = 140
 WITHHELD = "[message withheld]"
 FALLBACK_ICEBREAKER = "Hi! What did you make of our agents' date?"
 FALLBACK_ASK = "What would you like to ask each other that your agents didn't?"
@@ -31,51 +38,8 @@ _MIN_QUOTE_WORDS = 2
 """A one-word "quote" is a substring of almost any line, so it proves nothing."""
 _BANNED = re.compile(r"compatible|perfect|soulmate|%|\d", re.IGNORECASE)
 
-Rating = Annotated[int, Field(ge=1, le=5)]
 
-
-# --- output models ---
-
-
-class Quote(BaseModel):
-    turn: int
-    speaker: Speaker
-    text: str
-
-
-class Signals(BaseModel):
-    """Hidden ratings for the validity tests. Stored, never sent to the app."""
-
-    reciprocity: Rating
-    shared_ground: Rating
-    humour_fit: Rating
-    friction_handled: Rating
-
-
-class InventedFact(BaseModel):
-    turn: int
-    speaker: Speaker
-    claim: str
-
-
-class Trailer(BaseModel):
-    best_lines: list[Quote] = Field(max_length=3)
-    why_click: str
-    worth_knowing: str | None
-    icebreaker: str = Field(max_length=ICEBREAKER_MAX)
-
-
-class TrailerResult(BaseModel):
-    trailer: Trailer
-    flags: list[InventedFact]
-    signals: Signals
-
-
-class PremiereReview(BaseModel):
-    default_moments: list[int] = Field(max_length=3)
-    ask_in_person: str
-    flags: list[InventedFact]
-    signals: Signals
+# --- model output ---
 
 
 class TrailerDraft(BaseModel):
@@ -126,9 +90,11 @@ Write the trailer that A and B will both read, and rate the date. Reply in JSON 
 number, the speaker, and text copied word for word from that line; part of a line is fine. \
 Never quote a line you flagged.
 - why_click: 1 or 2 short sentences on why A and B might click, such as an interest on both \
-cards or a moment from the transcript. Every noun you use must appear on both cards or in the \
-transcript, so don't describe their personalities, values, humour or differences. No \
-superlatives, no numbers and no percentages; never say "compatible", "perfect" or "soulmate".
+cards or a moment from the transcript. Every noun, activity and describing word you use must \
+be on both cards or in the transcript, and whatever you say they both share must show up for \
+each of them, on their own card or in their own lines. So don't describe their personalities, \
+values, humour or differences. No superlatives, no numbers and no percentages; never say \
+"compatible", "perfect" or "soulmate".
 - worth_knowing: one honest sentence about a real difference or a flat moment, or null if \
 nothing stood out. Never a judgement of a person.
 - icebreaker: a first message either of them could send the other, tied to a moment in the \
@@ -152,12 +118,13 @@ You are the editor of a dating app. Call the two people A and B, and nothing els
 their cards alone, rate how A and B might get on. Reply in JSON with:
 {_SIGNALS}"""
 
-# Sent with the one regeneration. They name the problem, never the offending text.
+# Sent with the one regeneration. They name the problem, never the offending text; only
+# why_click adds its unsupported words, each one checked first.
 _NOTES = {
     "quotes": "Some best_lines were not copied word for word from the line of their turn, "
     "or came from a withheld or flagged line. Copy each one exactly.",
     "why_click": "why_click named things that are not on both cards and were not said on "
-    "the date, or broke a rule. Use only nouns that appear on both cards or in the transcript.",
+    "the date, or broke a rule. Use only words that appear on both cards or in the transcript.",
     "worth_knowing": "worth_knowing broke a rule: no contact details, private details or "
     "unkind words. Write it again, or use null.",
     "icebreaker": "The icebreaker broke a rule: no contact details, private details or "
@@ -261,15 +228,25 @@ def _with_names(text: str, name_a: str, name_b: str) -> str:
 
 # --- unsupported claims ---
 
-_GENERIC = frozenset(
+_NOT_CLAIMS = frozenset(
+    # About the date, a liking or a person in general. The fact is in what they're about,
+    # which is checked on its own: in "a soft spot for chai", only "chai" is a claim.
     "thing lot bit kind sort way time day moment date conversation chat talk banter story "
-    "laugh joke question fan lover love taste spot interest sense ground vibe".split()
+    "laugh joke question fan lover love taste spot interest sense ground vibe rhythm "
+    "person people guy pair couple type "
+    # Evaluative words, not facts about a person.
+    "same similar shared common mutual different other own good great nice fun lovely easy "
+    "real genuine interesting little big whole first next last new".split()
 )
-"""Nouns about the date or a liking itself. The fact is in what they're about, which is
-checked on its own: in "a soft spot for chai", only "chai" is a claim."""
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
+_EACH_SIDE = re.compile(r"\b(?:both|you two|each of you|neither)\b", re.IGNORECASE)
+"""A sentence about the pair: each claim must hold for each side on its own."""
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
 
 
 @cache
@@ -289,66 +266,80 @@ def _card_facts(card: DateCard) -> str:
     return ".\n".join(facts)
 
 
-def _lemmas(tokens) -> str:
-    return " ".join(t.lemma_.lower() for t in tokens if t.is_alpha)
-
-
 class _Evidence:
-    def __init__(self, text: str):
-        self._words = f" {normalise(text)} "
-        self._lemmas = f" {_lemmas(_nlp()(text))} "
+    """The words of some texts, and their lemmas, so a plural matches its singular."""
 
-    def has(self, phrase) -> bool:
-        return (
-            f" {normalise(phrase.text)} " in self._words
-            or f" {_lemmas(phrase)} " in self._lemmas
-        )
+    def __init__(self, *texts: str):
+        text = "\n".join(texts)
+        self._words = set(normalise(text).split())
+        self._lemmas = {t.lemma_.lower() for t in _nlp()(text) if t.is_alpha}
+
+    def has(self, token) -> bool:
+        return token.lower_ in self._words or token.lemma_.lower() in self._lemmas
+
+
+def _is_gerund(token) -> bool:
+    """An -ing word used as a thing ("enjoy hiking"), not a verb in progress ("was singing")."""
+    return token.tag_ == "VBG" and not any(c.dep_ in ("aux", "auxpass") for c in token.children)
+
+
+def _describes(token) -> bool:
+    """A describing adjective: a predicate or a modifier, or joined to one ("vegetarian
+    and adventurous")."""
+    while token.dep_ == "conj" and token.head is not token:
+        token = token.head
+    return token.dep_ in ("acomp", "amod")
 
 
 def _claims(doc, skip: set[str]) -> list:
-    """Nouns and noun compounds: runs of nouns, without pronouns, names or generic nouns."""
+    """Every word that states a fact: nouns and proper nouns (each word of a compound on
+    its own), gerunds, and describing adjectives. Not pronouns (A15), names or stop words."""
 
     def is_claim(token) -> bool:
-        if not token.is_alpha or token.lower_ in skip or token.lemma_.lower() in _GENERIC:
+        if not token.is_alpha or token.lower_ in skip:
             return False
-        if token.pos_ in ("NOUN", "PROPN"):
+        if token.lower_ in _NOT_CLAIMS or token.lemma_.lower() in _NOT_CLAIMS:
+            return False
+        if token.pos_ in ("NOUN", "PROPN") or _is_gerund(token):
             return True
+        if token.pos_ == "ADJ":
+            return _describes(token)
         # The small model sometimes tags a place name as a verb.
         return token.is_title and not token.is_sent_start and token.pos_ not in _CLOSED_CLASS
 
-    runs, start = [], None
-    for token in [*doc, None]:
-        if token is not None and is_claim(token):
-            start = token.i if start is None else start
-        elif start is not None:
-            runs.append(doc[start : token.i if token is not None else len(doc)])
-            start = None
-    return runs
+    return [token for token in doc if is_claim(token)]
 
 
 def unsupported_claims(
     why_click: str, card_a: DateCard, card_b: DateCard, turns: list[StoredTurn]
 ) -> list[str]:
-    """The nouns and noun phrases of `why_click` found, case-insensitively, neither on both
-    cards nor in the transcript. Plurals match their singular."""
+    """The claim words of `why_click` (nouns, gerunds, describing adjectives) without
+    support, case-insensitively and singular or plural. A word is supported when it is on
+    both cards or in the transcript; in a sentence about the pair ("both", "you two", "each
+    of you", "neither"), it must be on each side's own card or in its own lines. Whether
+    the word is meant the same way ("you both hate chai") is not checked."""
     skip = {"a", "b"} | {
         w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)
     }
-    on_a, on_b = _Evidence(_card_facts(card_a)), _Evidence(_card_facts(card_b))
-    said = _Evidence("\n".join(t.response for t in turns))
+    card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}
+    said = {s: _Evidence(*(t.response for t in turns if t.speaker == s)) for s in ("a", "b")}
+
+    def supported(token, each_side: bool) -> bool:
+        if each_side:
+            return all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
+        both_cards = card["a"].has(token) and card["b"].has(token)
+        return both_cards or said["a"].has(token) or said["b"].has(token)
+
     found: list[str] = []
-    for phrase in _claims(_nlp()(why_click), skip):
-        if not ((on_a.has(phrase) and on_b.has(phrase)) or said.has(phrase)):
-            if phrase.text not in found:
-                found.append(phrase.text)
+    for sentence in _sentences(why_click):
+        each_side = bool(_EACH_SIDE.search(sentence))
+        for token in _claims(_nlp()(sentence), skip):
+            if not supported(token, each_side) and token.text not in found:
+                found.append(token.text)
     return found
 
 
 # --- the date as the editor handles it ---
-
-
-def _sentences(text: str) -> list[str]:
-    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
 
 
 @dataclass(frozen=True)
@@ -432,17 +423,23 @@ class _Date:
             return None
         return Quote(turn=drafted.turn, speaker=line.turn.speaker, text=said)
 
-    def why_click(self, drafted: str, allowed: list[int]) -> tuple[str | None, bool]:
-        """The supported sentences, at most two, or None; and whether any were cut."""
+    def why_click(self, drafted: str, allowed: list[int]) -> tuple[str | None, str | None]:
+        """The supported sentences, at most two, or None; and a retry note if any were cut."""
         evidence = [self.turns[i] for i in allowed]
         sentences = _sentences(self.named(drafted))
-        kept = [
-            s for s in sentences
-            if not _BANNED.search(s)
-            and self.text_ok(s)
-            and not unsupported_claims(s, self.card_a, self.card_b, evidence)
-        ]
-        return (" ".join(kept[:2]) or None), len(kept) < len(sentences) or not sentences
+        kept: list[str] = []
+        unsupported: list[str] = []
+        for sentence in sentences:
+            words = unsupported_claims(sentence, self.card_a, self.card_b, evidence)
+            unsupported += [w for w in words if w not in unsupported]
+            if not words and not _BANNED.search(sentence) and self.text_ok(sentence):
+                kept.append(sentence)
+        if sentences and len(kept) == len(sentences):
+            return " ".join(kept[:2]), None
+        # The words give the model something to change; each passes the checks first.
+        listed = [w for w in unsupported if self.text_ok(w)]
+        note = _NOTES["why_click"] + (f" Not supported: {', '.join(listed)}." if listed else "")
+        return " ".join(kept[:2]) or None, note
 
     def fallback_why_click(self) -> str:
         theirs = {i.casefold() for i in self.card_b.interests}
@@ -462,20 +459,20 @@ class _Date:
         return text
 
 
-def _retry(messages: list[Message], problems: list[str]) -> list[Message]:
-    """The same prompt with a note on what to fix. The draft is not sent back: the prompt
-    holds only what the editor built, never text the model wrote."""
-    notes = "\n".join(_NOTES[p] for p in problems)
+def _retry(messages: list[Message], notes: list[str]) -> list[Message]:
+    """The same prompt with notes on what to fix. The draft is not sent back: the prompt
+    holds only what the editor built, and the checked words of a why_click note."""
     last = messages[-1]
-    return [*messages[:-1], {**last, "content": f"{last['content']}\n\nLast time: {notes}"}]
+    added = "\n".join(notes)
+    return [*messages[:-1], {**last, "content": f"{last['content']}\n\nLast time: {added}"}]
 
 
 # --- trailer ---
 
 
 def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list[str]]:
-    """The draft repaired, and the problems that a regeneration should fix."""
-    problems: list[str] = []
+    """The draft repaired, and notes on what a regeneration should fix."""
+    problems: dict[str, str] = {}
     flags = date.flags(draft.flags)
     allowed = date.allowed(flags)
 
@@ -483,19 +480,19 @@ def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list
     for drafted in draft.best_lines:
         quote = date.quote(drafted, allowed)
         if quote is None:
-            problems.append("quotes")
+            problems["quotes"] = _NOTES["quotes"]
         elif quote not in quotes:
             quotes.append(quote)
 
-    why_click, cut = date.why_click(draft.why_click, allowed)
-    if cut:
-        problems.append("why_click")
+    why_click, note = date.why_click(draft.why_click, allowed)
+    if note:
+        problems["why_click"] = note
     worth_knowing = date.written(draft.worth_knowing)
     if worth_knowing is None and (draft.worth_knowing or "").strip():
-        problems.append("worth_knowing")
+        problems["worth_knowing"] = _NOTES["worth_knowing"]
     icebreaker = date.written(draft.icebreaker, ICEBREAKER_MAX)
     if icebreaker is None:
-        problems.append("icebreaker")
+        problems["icebreaker"] = _NOTES["icebreaker"]
 
     trailer = Trailer(
         best_lines=quotes[:3],
@@ -504,7 +501,7 @@ def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list
         icebreaker=icebreaker or FALLBACK_ICEBREAKER,
     )
     return TrailerResult(trailer=trailer, flags=flags, signals=draft.signals), list(
-        dict.fromkeys(problems)
+        problems.values()
     )
 
 
@@ -534,7 +531,7 @@ async def write_trailer(
 
 
 def _edit_review(date: _Date, draft: ReviewDraft) -> tuple[PremiereReview, list[str]]:
-    problems: list[str] = []
+    problems: dict[str, str] = {}
     flags = date.flags(draft.flags)
     allowed = date.allowed(flags)
 
@@ -543,14 +540,14 @@ def _edit_review(date: _Date, draft: ReviewDraft) -> tuple[PremiereReview, list[
         if turn in allowed and turn not in moments:
             moments.append(turn)
         else:
-            problems.append("moments")
+            problems["moments"] = _NOTES["moments"]
     if len(moments) < min(3, len(allowed)):
-        problems.append("moments")
+        problems["moments"] = _NOTES["moments"]
     moments = (moments + [i for i in allowed if i not in moments])[:3]
 
     ask = date.written(draft.ask_in_person)
     if ask is None:
-        problems.append("ask_in_person")
+        problems["ask_in_person"] = _NOTES["ask_in_person"]
 
     review = PremiereReview(
         default_moments=moments,
@@ -558,7 +555,7 @@ def _edit_review(date: _Date, draft: ReviewDraft) -> tuple[PremiereReview, list[
         flags=flags,
         signals=draft.signals,
     )
-    return review, list(dict.fromkeys(problems))
+    return review, list(problems.values())
 
 
 async def review_premiere(

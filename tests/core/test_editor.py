@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 from pydantic import ValidationError
 
@@ -60,7 +63,7 @@ B_tea = B_chai.model_copy(update={"interests": ["cricket"]})
 LINES = [
     "Hey, I'm Asha! I got here early and already ordered a masala chai.",
     "Ravi. Good call, chai is the only reason I leave the house before ten.",
-    "Ha, same. Do you trek at all, or is cricket more your thing?",
+    "Ha, same. Do you trek at all, or are you more of a sports person?",
     "Cricket, always. Mountains I like, but I'd rather watch the sunrise than climb to it.",
     "That's fair. My Sunday plan is a slow breakfast and then Sinhagad.",
     "Honestly, pineapple belongs on pizza, and I'll die on that hill.",
@@ -282,8 +285,20 @@ async def test_unsupported_claim_trimmed():
 async def test_unsupported_claim_fixed_on_retry():
     llm = fake([trailer(why="You both love scuba diving."), trailer(why="Chai came up straight away.")])
     r = await make_trailer(llm)
-    assert "named things" in llm.calls[1].messages[-1]["content"]
+    note = llm.calls[1].messages[-1]["content"]
+    # The unsupported words give the model something to change.
+    assert "named things" in note and "Not supported: scuba, diving." in note
     assert r.trailer.why_click == "Chai came up straight away."
+
+
+async def test_retry_note_lists_only_words_that_pass_the_checks():
+    why = "You both love scuba diving. B's office is at Quillon Systems."
+    llm = fake([trailer(why=why)] * 2)
+    r = await make_trailer(llm, ns_b=["Quillon Systems"])
+    added = llm.calls[1].messages[-1]["content"][len(llm.calls[0].messages[-1]["content"]) :]
+    assert "scuba" in added and "diving" in added
+    assert "quillon" not in added.lower() and "systems" not in added.lower()
+    assert r.trailer.why_click == "You both mentioned chai."
 
 
 async def test_why_click_falls_back_to_first_shared_interest():
@@ -335,19 +350,61 @@ def test_unsupported_claims_unit():
     assert unsupported_claims("You both like chai.", A_chai, B_chai, []) == []
     assert unsupported_claims("You both love cricket.", A_chai, B_chai, []) == ["cricket"]
     # Said on the date counts, case-insensitively, and plurals match their singular.
-    assert unsupported_claims("You both love CRICKET.", A_chai, B_chai, T) == []
+    assert unsupported_claims("Ravi loves CRICKET.", A_chai, B_chai, T) == []
     assert unsupported_claims("Pizzas came up.", A_chai, B_chai, T) == []
-    # Neither card nor the transcript: unsupported, as one noun phrase.
-    assert unsupported_claims("You both love scuba diving.", A_chai, B_chai, T) == ["scuba diving"]
-    # A compound is checked whole: chai is supported, a chai stall is not.
-    assert unsupported_claims("They share the same chai stall.", A_chai, B_chai, T) == ["chai stall"]
-    # Pronouns (A15), the speaker letters and the first names are not claims.
+    # Each word of a compound is checked on its own.
+    assert unsupported_claims("You both love scuba diving.", A_chai, B_chai, T) == ["scuba", "diving"]
+    assert unsupported_claims("They share the same chai stall.", A_chai, B_chai, T) == ["stall"]
+    assert unsupported_claims("Mountain treks came up.", A_chai, B_chai, T) == []
+    # Pronouns (A15), the speaker letters, the first names and evaluative words are not claims.
     assert unsupported_claims("They both told each other everything.", A_chai, B_chai, T) == []
     assert unsupported_claims("Asha and Ravi like chai, and A asked B.", A_chai, B_chai, T) == []
-    # The cards' labels and prompt questions are not card facts.
-    assert unsupported_claims("Both love a lazy Sunday.", A_chai, B_chai, []) == ["Sunday"]
+    assert unsupported_claims("They had a fun, easy chat about chai.", A_chai, B_chai, T) == []
+    # The cards' labels and prompt questions are not card facts; describing words are claims.
+    assert unsupported_claims("Both love a lazy Sunday.", A_chai, B_chai, []) == ["lazy", "Sunday"]
     # Only the chosen side of a quick-fire counts: b picked mountains over the beach.
     assert unsupported_claims("Ravi likes the beach.", A_chai, B_chai, []) == ["beach"]
+    # A gerund is a claim; a verb in progress is not.
+    assert unsupported_claims("Ravi loves singing.", A_chai, B_chai, T) == ["singing"]
+    assert unsupported_claims("Ravi was singing.", A_chai, B_chai, T) == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "unsupported"),
+    [
+        # The review's four: describing words, gerunds, and one-sided support.
+        ("You're both vegetarian and adventurous.", ["vegetarian", "adventurous"]),
+        ("You both enjoy hiking and painting.", ["hiking", "painting"]),
+        ("Both of you are funny and outdoorsy.", ["funny", "outdoorsy"]),
+        # Only b's card lists cricket and only b says it.
+        ("You both love CRICKET.", ["CRICKET"]),
+    ],
+)
+def test_unsupported_claims_review_sentences(sentence, unsupported):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == unsupported
+
+
+def test_pair_sentences_need_each_side():
+    # Sinhagad is on a's card and in b's last line, so it holds for each of them.
+    assert unsupported_claims("You both mentioned Sinhagad.", A_chai, B_chai, T) == []
+    only_a = [t for t in T if t.speaker == "a"]
+    for pair in ("You both", "You two", "Each of you", "Neither of you"):
+        sentence = f"{pair} mentioned Sinhagad."
+        assert unsupported_claims(sentence, A_chai, B_chai, only_a) == ["Sinhagad"], pair
+    # Without a pair word, the transcript is enough.
+    assert unsupported_claims("Sinhagad came up.", A_chai, B_chai, only_a) == []
+
+
+def test_output_models_are_light():
+    # The API's views may import them (A10, A33): no language-model package, no spaCy.
+    code = (
+        "import sys, pebblin_core.dates.editor_models; "
+        "assert 'pebblin_core.llm' not in sys.modules and 'spacy' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+    from pebblin_core.dates import editor_models
+
+    assert Trailer is editor_models.Trailer and Signals is editor_models.Signals
 
 
 # --- names (A15) ---

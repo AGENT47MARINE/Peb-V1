@@ -536,6 +536,7 @@ def test_card_scenarios_and_prompts_do_not_import_llm():
     # The API may show cards and scenario titles; it must never load the LLM package (A10).
     code = (
         "import sys, pebblin_core.persona.card, pebblin_core.dates.scenarios, "
-        "pebblin_core.dates.prompts; assert 'pebblin_core.llm' not in sys.modules"
+        "pebblin_core.dates.prompts, pebblin_core.dates.editor_models; "
+        "assert 'pebblin_core.llm' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
