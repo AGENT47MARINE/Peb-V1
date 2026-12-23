@@ -55,10 +55,20 @@ async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
 
 
 async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:
-    """Add the values not already listed. They are for the output checker only, and never logged."""
+    """Add the values not already listed. They are for the output checker only, and never logged.
+
+    The user's own stored first name is left out, so that their agent can say it.
+    """
     async with conn.transaction():
-        await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT first_name FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,)
+        )
+        (first_name,) = await cur.fetchone()
+        own = first_name.casefold() if first_name else None
         for span in spans:
+            if span.kind == "person" and span.self_ref and span.text.casefold() == own:
+                continue
             await conn.execute(
                 "INSERT INTO never_share (user_id, value, kind) SELECT %(user)s, %(value)s, %(kind)s "
                 "WHERE NOT EXISTS (SELECT 1 FROM never_share "

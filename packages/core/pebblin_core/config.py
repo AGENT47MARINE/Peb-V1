@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     drop_hour: int = 21
     drop_prep_hours: int = 2
     synthetic_mode: Literal["demo", "realistic"] = "demo"
-    city_center: tuple[float, float] = (12.9716, 77.5946)  # (lat, lon), Bengaluru
+    city_center: tuple[float, float] = (19.0760, 72.8777)  # (lat, lon), Mumbai
     city_radius_km: float = 15
     premiere_line_seconds: float = 3.5
     invite_seconds: int = 60

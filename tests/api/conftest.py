@@ -28,13 +28,15 @@ class NoAnalyzer:
         return []
 
 
-class OrgWords:
-    """Stands in for GLiNER: labels these words as organisations."""
+class KnownWords:
+    """Stands in for GLiNER: labels these words."""
+
+    LABELS = {"Infosys": "organization", "Netflix": "organization", "Asha": "person"}
 
     def predict_entities(self, text, labels):
         return [
-            {"start": text.index(w), "end": text.index(w) + len(w), "label": "organization"}
-            for w in ("Infosys", "Netflix")
+            {"start": text.index(w), "end": text.index(w) + len(w), "label": label}
+            for w, label in self.LABELS.items()
             if w in text
         ]
 
@@ -51,7 +53,7 @@ class WordScore:
 
 def stub_models():
     """(detector, injection, toxicity) with the real regexes and no model files."""
-    ml = MlPiiDetector(analyzer=NoAnalyzer(), gliner=OrgWords())
+    ml = MlPiiDetector(analyzer=NoAnalyzer(), gliner=KnownWords())
     return CompositePiiDetector(RegexPiiDetector(), ml), WordScore("jailbreak"), WordScore("idiot")
 
 

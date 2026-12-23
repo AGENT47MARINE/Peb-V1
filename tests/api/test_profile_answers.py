@@ -110,6 +110,20 @@ async def test_own_workplace_removed_but_brand_kept(client, db, consented, uid):
     assert answers == ["I work at", "I love Netflix", "Someone curious"]
 
 
+@pytest.mark.parametrize(
+    "first_name,listed", [("asha", []), ("Priya", ["Asha"]), (None, ["Asha"])]
+)
+async def test_own_first_name_is_cut_but_never_listed(
+    client, db, consented, uid, first_name, listed
+):
+    """An agent must be able to say its own user's name (A31)."""
+    await db.execute("UPDATE users SET first_name = %s", (first_name,))
+    r = await put(client, consented, "prompts", p3("my name is Asha"))
+    assert r.json() == {"removed_notice": ["We removed a name from what your agent knows"]}
+    assert (await current_fields(db, uid))["prompts"][0]["answer"] == "my name is"
+    assert await never_share_for(db, uid) == listed
+
+
 async def test_one_notice_per_kind_across_answers(client, consented):
     body = prompts("9876543210 ok", "or 9123456780 ok", "mail a@b.co ok")
     r = await put(client, consented, "prompts", body)

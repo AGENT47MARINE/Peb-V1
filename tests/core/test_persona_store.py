@@ -67,6 +67,14 @@ async def test_never_share_keeps_each_value_once(db, make_users):
     assert await all_(db, "SELECT DISTINCT kind FROM never_share") == [("phone",)]
 
 
+async def test_never_share_skips_only_a_person_span_of_the_first_name(db, make_users):
+    [uid] = await make_users(first_name="Asha")
+    spans = [PiiSpan(text, kind, 0, len(text), True) for text, kind in
+             [("ASHA", "person"), ("Asha Rao", "person"), ("Asha", "org")]]
+    await add_never_share(db, uid, spans)
+    assert await never_share_for(db, uid) == ["Asha Rao", "Asha"]
+
+
 def test_prompt_bank():
     assert list(load_prompts()) == [
         "perfect_sunday",
