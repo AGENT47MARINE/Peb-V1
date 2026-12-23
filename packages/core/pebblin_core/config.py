@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _LOCAL_DSN = "postgresql://pebblin:pebblin@127.0.0.1:5433"
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_PIXELS = 40_000_000
 
 
 class Settings(BaseSettings):
@@ -29,3 +31,5 @@ class Settings(BaseSettings):
     premiere_line_seconds: float = 3.5
     invite_seconds: int = 60
     p50_turn_seconds: float = 6.0
+    max_photo_bytes: int = MAX_PHOTO_BYTES  # per uploaded photo
+    max_photo_pixels: int = MAX_PHOTO_PIXELS  # width times height

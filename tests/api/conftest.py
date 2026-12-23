@@ -4,6 +4,12 @@ import pytest
 
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, RegexPiiDetector
+from photo_fixtures import (  # noqa: F401  (fixtures)
+    nsfw_fake,
+    owned_interest_photo,
+    owned_profile_photo,
+    tmp_data_dir,
+)
 
 
 class FrozenClock:
