@@ -55,3 +55,44 @@ async def current_user(
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
+
+
+async def consented_user(conn: Conn, user: CurrentUser) -> User:
+    """The signed-in user once they have set their consents, else 409."""
+    # The column defaults cannot show this, but only saving consents writes the jsonb key.
+    cur = await conn.execute(
+        "SELECT consents ? 'photo_analysis' FROM users WHERE id = %s", (user.id,)
+    )
+    (consented,) = await cur.fetchone()
+    if not consented:
+        raise HTTPException(409, "Set your consents first")
+    return user
+
+
+ConsentedUser = Annotated[User, Depends(consented_user)]
+"""For every onboarding route except consents."""
+
+# Mobile's ONBOARDING_STEPS, in order.
+ONBOARDING_STEPS = (
+    "consents",
+    "basics",
+    "location",
+    "profile-photos",
+    "interest-photos",
+    "prompts",
+    "quickfire",
+    "dealbreakers",
+    "share",
+    "practice",
+    "date-card",
+)
+
+
+async def advance_onboarding(conn: AsyncConnection, user_id: int, step: str) -> None:
+    """Record `step` as done. `users.onboarding_step` is the furthest step done."""
+    earlier = list(ONBOARDING_STEPS[: ONBOARDING_STEPS.index(step)])
+    await conn.execute(
+        "UPDATE users SET onboarding_step = %s "
+        "WHERE id = %s AND (onboarding_step IS NULL OR onboarding_step = ANY(%s))",
+        (step, user_id, earlier),
+    )

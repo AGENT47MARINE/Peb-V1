@@ -25,4 +25,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.settings = settings
     app.include_router(auth.router)
     app.include_router(me.router)
+    app.include_router(me.cities_router)
     return app
