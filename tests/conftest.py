@@ -8,7 +8,8 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from helpers import TEST_DSN, all_
-from pebblin_core.db import migrate
+from pebblin_core.config import Settings
+from pebblin_core.db import get_pool, migrate
 from pebblin_core.winloop import use_selector_loop
 
 use_selector_loop()
@@ -82,3 +83,13 @@ def make_users(db):
         return ids
 
     return make
+
+
+@pytest.fixture
+async def pool(db):
+    """A pool on the same migrated, emptied database as `db`."""
+    pool = await get_pool(Settings(_env_file=None, database_url=TEST_DSN))
+    try:
+        yield pool
+    finally:
+        await pool.close()

@@ -1,0 +1,90 @@
+"""The worker process: `uv run python -m pebblin_worker.main`."""
+
+import asyncio
+import logging
+import os
+import socket
+from datetime import UTC, datetime
+
+from psycopg_pool import AsyncConnectionPool
+
+from pebblin_core.config import Settings
+from pebblin_core.db import get_pool
+from pebblin_core.jobs import claim_next, complete, fail
+from pebblin_core.winloop import use_selector_loop
+from pebblin_worker.handlers import HANDLERS, Deps
+from pebblin_worker.scheduler import tick
+
+IDLE_SECONDS = 1.0
+TICK_SECONDS = 60.0
+
+log = logging.getLogger(__name__)
+
+
+async def run_once(pool: AsyncConnectionPool, deps: Deps, worker_id: str) -> bool:
+    """Claim and run one job. Return False if none was due.
+
+    Claiming, handling and marking the result are separate transactions, so a handler
+    can commit its work before it sends NOTIFY.
+    """
+    async with pool.connection() as conn:
+        job = await claim_next(conn, worker_id)
+    if job is None:
+        return False
+    try:
+        async with pool.connection() as conn:
+            await HANDLERS[job.kind](conn, job, deps)
+    except Exception as exc:
+        # The class name only: messages can carry turn text.
+        async with pool.connection() as conn:
+            await fail(conn, job.id, type(exc).__name__)
+    else:
+        async with pool.connection() as conn:
+            await complete(conn, job.id)
+    return True
+
+
+async def _job_loop(pool: AsyncConnectionPool, deps: Deps, worker_id: str) -> None:
+    """One job at a time, because the GPU jobs cannot overlap."""
+    while True:
+        try:
+            busy = await run_once(pool, deps, worker_id)
+        except Exception as exc:  # e.g. the database restarting
+            log.error("job loop failed: %s", type(exc).__name__)
+            busy = False
+        if not busy:
+            await asyncio.sleep(IDLE_SECONDS)
+
+
+async def _tick_loop(pool: AsyncConnectionPool, deps: Deps) -> None:
+    """Separate from the job loop, so a long job cannot delay the tick."""
+    while True:
+        await tick(pool, deps, datetime.now(UTC))
+        await asyncio.sleep(TICK_SECONDS)
+
+
+async def main() -> None:
+    settings = Settings()
+    pool = await get_pool(settings)
+    deps = Deps(settings)
+    worker_id = f"{socket.gethostname()}:{os.getpid()}"
+    log.info("worker %s started", worker_id)
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_job_loop(pool, deps, worker_id))
+            group.create_task(_tick_loop(pool, deps))
+    finally:
+        await pool.close()
+
+
+def run() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    use_selector_loop()
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        log.info("worker stopped")
+
+
+if __name__ == "__main__":
+    run()
