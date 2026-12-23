@@ -33,6 +33,8 @@ ACCESS_CASES: list[AccessCase] = [
     AccessCase("DELETE", "/me/profile-photos/{photo_id}", "owned_profile_photo"),
     AccessCase("DELETE", "/me/interest-photos/{photo_id}", "owned_interest_photo"),
     AccessCase("PATCH", "/me/tags/{photo_tag_id}", "owned_tag", body={"status": "accepted"}),
+    AccessCase("GET", "/dates/{date_id}/turns", "done_date"),
+    AccessCase("GET", "/dates/{date_id}/stream", "done_date"),
 ]
 
 
