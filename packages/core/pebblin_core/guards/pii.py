@@ -1,0 +1,249 @@
+"""Find contact details, names and organisations in free text."""
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from pebblin_core.config import Settings
+from pebblin_core.guards.places import PLACES
+
+PiiKind = Literal["phone", "email", "handle", "url", "address", "person", "org"]
+CONTACT_KINDS = frozenset({"phone", "email", "handle", "url", "address"})
+GLINER_MODEL = "knowledgator/gliner-pii-base-v1.0"
+
+
+@dataclass(frozen=True)
+class PiiSpan:
+    text: str
+    kind: PiiKind
+    start: int
+    end: int
+    self_ref: bool
+
+
+_I_AM = r"(?:i'm|i am|im)"
+# A name anywhere in the next 4 words is the writer's own.
+_WINDOW_PHRASES = re.compile(
+    rf"\b(?:i work (?:at|for)|i study at|{_I_AM} (?:currently )?(?:working (?:at|for)|studying at)"
+    r"|my name is|my name's)\b",
+    re.IGNORECASE,
+)
+# "my office at X" is about the writer; "my office friends love X" is not. So these need
+# a linking word or mark before the name.
+_MY_PLACE = re.compile(r"\bmy (?:office|company|college|workplace)\b", re.IGNORECASE)
+_LINK = re.compile(r"^\s*[:,-]|'s\b|\b(?:is|was|at|in|called|named)\b", re.IGNORECASE)
+# "I'm" opens all kinds of talk, so beyond the next word it needs "at", "from" or "with".
+_BARE_I_AM = re.compile(rf"\b{_I_AM}\b", re.IGNORECASE)
+_AT_FROM_WITH = re.compile(r"\b(?:at|from|with)\b", re.IGNORECASE)
+_RIGHT_AFTER = re.compile(
+    rf"""\b(?:{_I_AM}(?: (?:currently|now))?|call me)[\s,:"'-]*$""", re.IGNORECASE
+)
+# Dots that do not end a sentence: titles, "St." and initials.
+_ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+
+
+def _words_after(pattern: re.Pattern, before: str):
+    """The text between each match and the end, where no sentence ends in between."""
+    for match in pattern.finditer(before):
+        between = before[match.end() :]
+        if not re.search(r"[.!?\n]", between):
+            yield between
+
+
+def _is_self_ref(text: str, start: int) -> bool:
+    """True when the words before the span say that it is about the writer."""
+    before = text[:start].replace("’", "'")  # phones type a curly apostrophe
+    before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
+    if _RIGHT_AFTER.search(before):
+        return True
+    if any(len(b.split()) < 4 for b in _words_after(_WINDOW_PHRASES, before)):
+        return True
+    if any(
+        len(b.split()) < 4 and (not b.strip() or _LINK.search(b))
+        for b in _words_after(_MY_PLACE, before)
+    ):
+        return True
+    # One word more here: "I'm doing my MBA at X".
+    return any(
+        len(b.split()) <= 4 and _AT_FROM_WITH.search(b) for b in _words_after(_BARE_I_AM, before)
+    )
+
+
+def _span(text: str, kind: PiiKind, start: int, end: int) -> PiiSpan:
+    return PiiSpan(text[start:end], kind, start, end, _is_self_ref(text, start))
+
+
+def _dedupe(spans: list[PiiSpan]) -> list[PiiSpan]:
+    """Drop repeats, and spans inside a contact span so a longer name never hides a contact."""
+    kept: list[PiiSpan] = []
+    for s in sorted(spans, key=lambda s: (s.start - s.end, s.kind not in CONTACT_KINDS)):
+        if s not in kept and not any(
+            k.kind in CONTACT_KINDS and k.start <= s.start and s.end <= k.end for k in kept
+        ):
+            kept.append(s)
+    return sorted(kept, key=lambda s: s.start)
+
+
+# An Indian PIN code: six digits, the first 1 to 8, optionally spaced "560 038".
+_PIN = re.compile(r"(?<!\d)(?<!\d[.,])[1-8]\d{2}\s?\d{3}(?![.,]?\d)")
+# The same six digits are often money or a count, so what comes before decides.
+_SEP = r"[\s,:.(\-–—]"  # what people put between a place and its PIN
+_PLACE = "|".join(sorted(PLACES, key=len, reverse=True))
+# A state, "India" or a state code may follow the city: "Pune, India - 411038", "Noida, UP".
+_PLACE_BEFORE = re.compile(
+    rf"\b(?:{_PLACE})(?:{_SEP}+(?:{_PLACE}|india))*(?:{_SEP}+(?-i:[A-Z]{{2}}))?{_SEP}*$",
+    re.IGNORECASE,
+)
+_LABEL_BEFORE = re.compile(
+    rf"\b(?:pin\s?code|pin|zip|address)(?:\s+is)?{_SEP}*$", re.IGNORECASE
+)
+_CUE = (
+    r"(?:road|rd|street|st|salai|\w*nagar|marg|colony|layout|sector|apartments|apts|society|lane"
+    r"|cross|main|block|phase|extension|west|east|north|south|flat|house|plot|door)"
+)
+_HOUSE_NUMBER = r"(?:[A-Za-z]-?)?\d{1,5}[A-Za-z]?(?:[/-]\d+)?"
+# Words that lead into an address without being part of it.
+_NOT_A_NAME = r"(?:i|am|live|stay|on|at|in|is|my|to|near|the|of|from|and|address)"
+# Where an address can begin: the earliest of these in the clause.
+_ADDRESS_STARTS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "12, ..." or "14 park street"
+        rf"(?<![\w/]){_HOUSE_NUMBER}(?=\s*,|(?:\s+[\w']+){{0,2}}\s+{_CUE}\b)",
+        rf"(?:\b(?:flat|house|plot|door)\s*(?:no\b\.?\s*)?#?|\bno\.|#)\s*{_HOUSE_NUMBER}",
+        rf"(?:\b(?!{_NOT_A_NAME}\b)[\w'.]+\s+){{0,3}}\b{_CUE}\b",
+    )
+]
+_HAS_CUE = re.compile(rf"\b{_CUE}\b|\bno\.|#", re.IGNORECASE)
+# A locality that is not in the list: a cue word ("MG Road 560001"), a typical ending,
+# or a capitalised name.
+_LOCALITY_BEFORE = re.compile(
+    rf"(?:\b(?i:{_CUE})(?:\s+\d{{1,3}})?"
+    r"|\b\w{2,}(?i:pur|puram|pura|pally|palli|halli|abad|wadi|ganj|gunj|palya|pet|garh)"
+    rf"|\b(?!(?:Rs|INR|Rupees)\b)[A-Z][a-z]+)(?:{_SEP}+[A-Z]{{2}})?{_SEP}*$"
+)
+# A full stop after "No", "St" or "Rd" does not end the clause.
+_CLAUSE_END = re.compile(r"[!?\n]|(?<=[a-z0-9]{3})\.(?=\s)")
+
+
+def _addresses(text: str):
+    """(start, end) of each address, found from its PIN code backwards."""
+    for pin in _PIN.finditer(text):
+        clause = 0
+        for stop in _CLAUSE_END.finditer(text, 0, pin.start()):
+            # The stop in "Pune. 411001" belongs to the address.
+            if text[stop.end() : pin.start()].strip() or not _PLACE_BEFORE.search(
+                text[: stop.end()]
+            ):
+                clause = stop.end()
+        clause = max(clause, pin.start() - 120)
+        before = text[clause : pin.start()]
+        anchor = _PLACE_BEFORE.search(before) or _LABEL_BEFORE.search(before)
+        if not anchor and _HAS_CUE.search(before):
+            anchor = _LOCALITY_BEFORE.search(before)
+        if anchor:
+            starts = [m.start() for p in _ADDRESS_STARTS if (m := p.search(before))]
+            end = pin.end()
+            if before.rstrip().endswith("(") and text.startswith(")", end):
+                end += 1
+            yield clause + min([anchor.start(), *starts]), end
+
+
+_PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
+    ("email", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
+    ("handle", re.compile(r"(?<![\w.@])@\w(?:[\w.]*\w)")),
+    ("url", re.compile(r"(?i:https?://|www\.)\S*[\w/]")),
+    (
+        "url",  # a bare domain; the lower-case ending keeps "chai.Indeed" out
+        re.compile(
+            r"(?<![\w.@-])(?:[A-Za-z0-9-]+\.)+(?:com|in|me|io|co|org|net|app|ly|gg)\b"
+            r"(?:/\S*[\w/])?"
+        ),
+    ),
+    ("phone", re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")),
+    ("phone", re.compile(r"\+[1-9](?:[\s-]?\d){7,14}(?!\d)")),
+]
+
+
+class RegexPiiDetector:
+    def find(self, text: str) -> list[PiiSpan]:
+        spans = [
+            _span(text, kind, m.start(), m.end())
+            for kind, pattern in _PATTERNS
+            for m in pattern.finditer(text)
+        ]
+        spans += [_span(text, "address", start, end) for start, end in _addresses(text)]
+        return _dedupe(spans)
+
+
+_PRESIDIO_KINDS: dict[str, PiiKind] = {
+    "PERSON": "person",
+    "ORGANIZATION": "org",
+    "PHONE_NUMBER": "phone",
+}
+_GLINER_KINDS: dict[str, PiiKind] = {
+    "person": "person",
+    "organization": "org",
+    "street address": "address",
+}
+
+
+def _load_analyzer():
+    from presidio_analyzer import AnalyzerEngine
+    from presidio_analyzer.nlp_engine import NlpEngineProvider
+
+    engine = NlpEngineProvider(
+        nlp_configuration={
+            "nlp_engine_name": "spacy",
+            "models": [{"lang_code": "en", "model_name": "en_core_web_sm"}],
+            "ner_model_configuration": {
+                # Presidio ignores spaCy's ORG unless it is mapped here.
+                "model_to_presidio_entity_mapping": {"PERSON": "PERSON", "ORG": "ORGANIZATION"},
+                "labels_to_ignore": [
+                    "CARDINAL", "DATE", "EVENT", "FAC", "GPE", "LANGUAGE", "LAW", "LOC", "MONEY",
+                    "NORP", "ORDINAL", "PERCENT", "PRODUCT", "QUANTITY", "TIME", "WORK_OF_ART",
+                ],
+            },
+        }
+    ).create_engine()
+    return AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
+
+
+def _load_gliner(device: str):
+    from gliner import GLiNER
+    from huggingface_hub import snapshot_download
+
+    # Given the model id, GLiNER fetches the whole repo, with 1.2 GB of unused ONNX weights.
+    path = snapshot_download(
+        GLINER_MODEL,
+        cache_dir=Settings().data_dir / "models" / "hub",
+        allow_patterns=["*.json", "pytorch_model.bin", "spm.model"],
+    )
+    return GLiNER.from_pretrained(path, map_location=device)
+
+
+class MlPiiDetector:
+    """Presidio plus GLiNER. `analyzer` and `gliner` replace the loaded models in tests."""
+
+    def __init__(self, device: str = "cpu", *, analyzer=None, gliner=None):
+        self._analyzer = analyzer or _load_analyzer()
+        self._gliner = gliner or _load_gliner(device)
+
+    def find(self, text: str) -> list[PiiSpan]:
+        # Email and URL recognisers are left out: regex covers them, and Presidio's
+        # email check downloads a domain list from the internet.
+        results = self._analyzer.analyze(text=text, language="en", entities=list(_PRESIDIO_KINDS))
+        spans = [_span(text, _PRESIDIO_KINDS[r.entity_type], r.start, r.end) for r in results]
+        spans += [
+            _span(text, _GLINER_KINDS[e["label"]], e["start"], e["end"])
+            for e in self._gliner.predict_entities(text, list(_GLINER_KINDS))
+        ]
+        return _dedupe(spans)
+
+
+class CompositePiiDetector:
+    def __init__(self, *detectors):
+        self._detectors = detectors
+
+    def find(self, text: str) -> list[PiiSpan]:
+        return _dedupe([s for d in self._detectors for s in d.find(text)])
