@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from access_cases import Owned
+from helpers import all_
 
 
 def picture(color=(20, 140, 90)) -> bytes:
@@ -68,3 +69,14 @@ async def owned_profile_photo(client, token, tmp_data_dir, nsfw_fake):
 @pytest.fixture
 async def owned_interest_photo(client, token, tmp_data_dir, nsfw_fake):
     return await _owned_photo(client, token, "interest-photos")
+
+
+@pytest.fixture
+async def owned_tag(client, db, token):
+    await set_consents(client, token, True)
+    [(row_id,)] = await all_(
+        db,
+        "INSERT INTO photo_tags (user_id, tag_id, status, source) "
+        "SELECT id, 'cycling', 'suggested', 'photo' FROM users RETURNING id",
+    )
+    return Owned(token, {"photo_tag_id": row_id})

@@ -31,6 +31,7 @@ from pebblin_core.persona.store import (
     load_quickfire,
     set_field,
 )
+from pebblin_core.taxonomy import Tag, load_taxonomy
 
 LOCATION_CHANGES = 2  # in any LOCATION_WINDOW, outside dev mode
 LOCATION_WINDOW = timedelta(hours=24)
@@ -393,3 +394,92 @@ async def quickfire(user: CurrentUser) -> list[Pair]:
 @cities_router.get("/pet-peeves")
 async def pet_peeves(user: CurrentUser) -> list[Choice]:
     return list(load_pet_peeves().values())
+
+
+# Interest tags. A user sees one chip per tag, however many photos showed it.
+
+
+class MyTag(BaseModel):
+    id: int
+    tag_id: str
+    label: str
+    category: str
+    status: Literal["suggested", "accepted", "rejected"]
+
+
+async def _my_tags(conn: Conn, user_id: int) -> list[MyTag]:
+    # A tag added by hand speaks for its chip: it outlives the photos.
+    cur = await conn.execute(
+        "SELECT DISTINCT ON (tag_id) id, tag_id, status FROM photo_tags WHERE user_id = %s "
+        "ORDER BY tag_id, source <> 'manual', id",
+        (user_id,),
+    )
+    taxonomy = load_taxonomy()
+    return [
+        MyTag(
+            id=row_id,
+            tag_id=tag_id,
+            label=taxonomy[tag_id].label,
+            category=taxonomy[tag_id].category,
+            status=status,
+        )
+        for row_id, tag_id, status in await cur.fetchall()
+        if tag_id in taxonomy
+    ]
+
+
+async def _lock_tags(conn: Conn, user_id: int) -> None:
+    """Tag writes, tagging and consent changes take turns for one user."""
+    await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
+
+
+@cities_router.get("/taxonomy")
+async def taxonomy(user: CurrentUser) -> list[Tag]:
+    return list(load_taxonomy().values())
+
+
+@router.get("/tags")
+async def get_tags(user: CurrentUser, conn: Conn) -> list[MyTag]:
+    return await _my_tags(conn, user.id)
+
+
+class TagReview(BaseModel):
+    status: Literal["accepted", "rejected"]
+
+
+# CurrentUser: it only ever touches the caller's own rows.
+@router.patch("/tags/{photo_tag_id}")
+async def review_tag(photo_tag_id: int, body: TagReview, user: CurrentUser, conn: Conn) -> MyTag:
+    await _lock_tags(conn, user.id)
+    cur = await conn.execute(
+        "UPDATE photo_tags SET status = %s WHERE user_id = %s AND tag_id = "
+        "(SELECT tag_id FROM photo_tags WHERE id = %s AND user_id = %s) RETURNING tag_id",
+        (body.status, user.id, photo_tag_id, user.id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "No such tag")
+    return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == row[0])
+
+
+class NewTag(BaseModel):
+    tag_id: str
+
+
+@router.post("/tags", status_code=201)
+async def add_tag(body: NewTag, user: ConsentedUser, conn: Conn) -> MyTag:
+    if body.tag_id not in load_taxonomy():
+        raise HTTPException(422, "Unknown tag")
+    await _lock_tags(conn, user.id)
+    await conn.execute(
+        "UPDATE photo_tags SET status = 'accepted' WHERE user_id = %s AND tag_id = %s",
+        (user.id, body.tag_id),
+    )
+    await conn.execute(
+        "INSERT INTO photo_tags (user_id, tag_id, status, source) "
+        "SELECT %(user)s, %(tag)s, 'accepted', 'manual' WHERE NOT EXISTS "
+        "(SELECT 1 FROM photo_tags WHERE user_id = %(user)s AND tag_id = %(tag)s "
+        "AND source = 'manual')",
+        {"user": user.id, "tag": body.tag_id},
+    )
+    return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == body.tag_id)

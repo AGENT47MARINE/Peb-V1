@@ -1,0 +1,50 @@
+# Words that give away, or stand in for, something a photo must never be used to infer.
+# A caption that contains one is dropped; no tag label or synonym may contain one.
+# Matching is by whole word or phrase, ignoring case and punctuation, with a plural "s" or "es".
+# Erring towards too much is fine here: the cost of a false match is one missing caption.
+
+religion_and_caste:
+  [religion, religious, god, goddess, deity, idol, prayer, praying, worship, pilgrimage, shrine,
+   temple, mandir, church, chapel, cathedral, mosque, masjid, dargah, gurdwara, gurudwara,
+   synagogue, monastery, ashram, monk, nun, priest, pastor, imam, sadhu, guru,
+   hindu, hinduism, muslim, islam, islamic, christian, christianity, catholic, sikh, sikhism,
+   buddhist, buddhism, buddha, jain, jainism, jewish, judaism, parsi, zoroastrian, atheist,
+   bible, quran, koran, gita, torah, crucifix, christian cross, holy cross, rosary,
+   "om symbol", swastika, star of david, crescent and star,
+   hijab, burqa, niqab, turban, pagdi, kippah, yarmulke, tilak, tilaka, bindi, sindoor,
+   mangalsutra, rudraksha, namaz, puja, pooja, aarti, havan, sunday mass, choir, gospel, hymn,
+   diwali, holi, navratri, durga, ganesh, ganesha, ganpati, shiva, krishna, hanuman, jesus,
+   christmas, easter, eid, ramadan, ramzan, iftar, lent, hanukkah, guru nanak, gurpurab,
+   halal, kosher, jain food, vegetarian, vegan, non veg, beef, pork,
+   caste, brahmin, kshatriya, vaishya, dalit, rajput, maratha, janeu]
+
+politics:
+  [politics, political, politician, election, vote, voting, ballot, campaign rally,
+   election rally, political rally, protest, protester, demonstration, activist, activism,
+   government, parliament, minister, bjp, congress, aap, shiv sena, democrat, republican,
+   liberal, conservative, communist, communism, socialist, socialism, nationalist,
+   party flag, party symbol, manifesto, trade union]
+
+sexual_orientation_and_gender_identity:
+  [sexuality, sexual orientation, gay, lesbian, bisexual, homosexual, heterosexual, queer,
+   transgender, trans flag, nonbinary, non binary, intersex, asexual, lgbt, lgbtq, lgbtqia,
+   pride, rainbow flag, drag queen, drag show, same sex, hijra, condom, lingerie]
+
+health_disability_and_pregnancy:
+  [health condition, disease, illness, patient, hospital, clinic, doctor, medicine,
+   medication, pill, syringe, injection, insulin, inhaler, diabetes, diabetic, glucometer,
+   blood pressure, cancer, chemotherapy, hiv, aids, dialysis, surgery, scar,
+   therapy, therapist, psychiatrist, depression, anxiety, autism, adhd,
+   disability, disabled, wheelchair, crutch, prosthetic, prosthesis, hearing aid,
+   white cane, braille, blind person, blindness, deaf, sign language,
+   pregnant, pregnancy, baby bump, ultrasound, ivf, fertility, breastfeeding,
+   diet, dieting, keto, weight loss, obesity, obese, overweight, gluten free, fasting,
+   rehab, sobriety, alcoholics anonymous, smoking, cigarette, vape, hookah, cannabis, drug]
+
+ethnicity_and_origin:
+  [ethnicity, ethnic, race, racial, tribe, tribal, immigrant, refugee, nationality,
+   skin colour, skin color, complexion, fair skinned, dark skinned]
+
+money_and_record:
+  [salary, income, wealth, wealthy, rich, poor, poverty, slum, debt, bank statement,
+   payslip, police, arrest, prison, jail, courtroom]

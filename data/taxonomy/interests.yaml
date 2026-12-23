@@ -1,0 +1,294 @@
+# The closed list of interests a photo can be tagged with. Ids are stored, so never rename one.
+# Every label and synonym must pass denylist.yaml (test_no_tag_hits_denylist).
+- {id: cycling, label: "Cycling", category: activity, synonyms: ["biking", "bicycle ride"]}
+- {id: hiking, label: "Hiking", category: activity, synonyms: ["trekking"]}
+- {id: running, label: "Running", category: activity, synonyms: ["jogging"]}
+- {id: swimming, label: "Swimming", category: activity, synonyms: []}
+- {id: surfing, label: "Surfing", category: activity, synonyms: []}
+- {id: kayaking, label: "Kayaking", category: activity, synonyms: []}
+- {id: sailing, label: "Sailing", category: activity, synonyms: ["boating"]}
+- {id: scuba_diving, label: "Scuba diving", category: activity, synonyms: ["snorkelling"]}
+- {id: rock_climbing, label: "Rock climbing", category: activity, synonyms: ["bouldering"]}
+- {id: camping, label: "Camping", category: activity, synonyms: []}
+- {id: stargazing, label: "Stargazing", category: activity, synonyms: ["astronomy"]}
+- {id: birdwatching, label: "Birdwatching", category: activity, synonyms: []}
+- {id: fishing, label: "Fishing", category: activity, synonyms: ["angling"]}
+- {id: gardening, label: "Gardening", category: activity, synonyms: []}
+- {id: cooking, label: "Cooking", category: activity, synonyms: []}
+- {id: baking, label: "Baking", category: activity, synonyms: []}
+- {id: pottery, label: "Pottery", category: activity, synonyms: ["ceramics"]}
+- {id: painting, label: "Painting", category: activity, synonyms: []}
+- {id: sketching, label: "Sketching", category: activity, synonyms: ["drawing"]}
+- {id: photography, label: "Photography", category: activity, synonyms: []}
+- {id: filmmaking, label: "Filmmaking", category: activity, synonyms: ["videography"]}
+- {id: writing, label: "Writing", category: activity, synonyms: ["journaling"]}
+- {id: reading, label: "Reading", category: activity, synonyms: []}
+- {id: knitting, label: "Knitting", category: activity, synonyms: ["crochet"]}
+- {id: sewing, label: "Sewing", category: activity, synonyms: ["tailoring"]}
+- {id: woodworking, label: "Woodworking", category: activity, synonyms: ["carpentry"]}
+- {id: calligraphy, label: "Calligraphy", category: activity, synonyms: []}
+- {id: origami, label: "Origami", category: activity, synonyms: ["paper craft"]}
+- {id: model_building, label: "Model building", category: activity, synonyms: []}
+- {id: jigsaw_puzzles, label: "Jigsaw puzzles", category: activity, synonyms: []}
+- {id: board_games, label: "Board games", category: activity, synonyms: []}
+- {id: chess, label: "Chess", category: activity, synonyms: []}
+- {id: video_games, label: "Video games", category: activity, synonyms: ["gaming"]}
+- {id: table_tennis, label: "Table tennis", category: activity, synonyms: ["ping pong"]}
+- {id: badminton, label: "Badminton", category: activity, synonyms: []}
+- {id: tennis, label: "Tennis", category: activity, synonyms: []}
+- {id: cricket, label: "Cricket", category: activity, synonyms: []}
+- {id: football, label: "Football", category: activity, synonyms: ["soccer"]}
+- {id: basketball, label: "Basketball", category: activity, synonyms: []}
+- {id: volleyball, label: "Volleyball", category: activity, synonyms: []}
+- {id: field_hockey, label: "Field hockey", category: activity, synonyms: []}
+- {id: golf, label: "Golf", category: activity, synonyms: []}
+- {id: bowling, label: "Bowling", category: activity, synonyms: []}
+- {id: billiards, label: "Billiards", category: activity, synonyms: ["pool table"]}
+- {id: archery, label: "Archery", category: activity, synonyms: []}
+- {id: skating, label: "Skating", category: activity, synonyms: ["roller skating"]}
+- {id: skateboarding, label: "Skateboarding", category: activity, synonyms: []}
+- {id: skiing, label: "Skiing", category: activity, synonyms: []}
+- {id: horse_riding, label: "Horse riding", category: activity, synonyms: ["equestrian"]}
+- {id: martial_arts, label: "Martial arts", category: activity, synonyms: ["karate"]}
+- {id: boxing, label: "Boxing", category: activity, synonyms: []}
+- {id: gym_workout, label: "Gym workout", category: activity, synonyms: ["weight training"]}
+- {id: dancing, label: "Dancing", category: activity, synonyms: ["dance"]}
+- {id: singing, label: "Singing", category: activity, synonyms: ["karaoke"]}
+- {id: playing_guitar, label: "Playing guitar", category: activity, synonyms: ["guitar"]}
+- {id: playing_piano, label: "Playing piano", category: activity, synonyms: ["keyboard music"]}
+- {id: drumming, label: "Drumming", category: activity, synonyms: ["drums"]}
+- {id: djing, label: "DJing", category: activity, synonyms: []}
+- {id: theatre, label: "Theatre", category: activity, synonyms: ["drama"]}
+- {id: stand_up_comedy, label: "Stand-up comedy", category: activity, synonyms: ["open mic"]}
+- {id: concert_going, label: "Concert going", category: activity, synonyms: ["live music"]}
+- {id: museum_visits, label: "Museum visits", category: activity, synonyms: []}
+- {id: road_trips, label: "Road trips", category: activity, synonyms: ["long drives"]}
+- {id: motorcycling, label: "Motorcycling", category: activity, synonyms: ["bike touring"]}
+- {id: backpacking, label: "Backpacking", category: activity, synonyms: []}
+- {id: picnicking, label: "Picnicking", category: activity, synonyms: ["picnic"]}
+- {id: volunteering, label: "Volunteering", category: activity, synonyms: []}
+- {id: dog_walking, label: "Dog walking", category: activity, synonyms: []}
+- {id: travelling, label: "Travelling", category: activity, synonyms: ["sightseeing"]}
+- {id: beach, label: "Beach", category: place, synonyms: ["seashore"]}
+- {id: mountains, label: "Mountains", category: place, synonyms: ["hills"]}
+- {id: forest, label: "Forest", category: place, synonyms: ["woods"]}
+- {id: waterfall, label: "Waterfall", category: place, synonyms: []}
+- {id: lake, label: "Lake", category: place, synonyms: []}
+- {id: river, label: "River", category: place, synonyms: []}
+- {id: desert, label: "Desert", category: place, synonyms: ["sand dunes"]}
+- {id: island, label: "Island", category: place, synonyms: []}
+- {id: countryside, label: "Countryside", category: place, synonyms: ["farmland"]}
+- {id: tea_plantation, label: "Tea plantation", category: place, synonyms: []}
+- {id: snowfield, label: "Snowfield", category: place, synonyms: ["snowy peaks"]}
+- {id: cliffs, label: "Cliffs", category: place, synonyms: []}
+- {id: cave, label: "Cave", category: place, synonyms: []}
+- {id: national_park, label: "National park", category: place, synonyms: ["wildlife reserve"]}
+- {id: city_skyline, label: "City skyline", category: place, synonyms: ["skyscrapers"]}
+- {id: street_market, label: "Street market", category: place, synonyms: ["bazaar"]}
+- {id: old_town, label: "Old town", category: place, synonyms: ["heritage quarter"]}
+- {id: fort, label: "Fort", category: place, synonyms: []}
+- {id: palace, label: "Palace", category: place, synonyms: []}
+- {id: monument, label: "Monument", category: place, synonyms: ["landmark"]}
+- {id: museum, label: "Museum", category: place, synonyms: []}
+- {id: art_gallery, label: "Art gallery", category: place, synonyms: []}
+- {id: library, label: "Library", category: place, synonyms: []}
+- {id: bookshop, label: "Bookshop", category: place, synonyms: ["bookstore"]}
+- {id: cafe, label: "Cafe", category: place, synonyms: ["coffee shop"]}
+- {id: restaurant, label: "Restaurant", category: place, synonyms: []}
+- {id: food_stall, label: "Food stall", category: place, synonyms: ["street vendor"]}
+- {id: rooftop, label: "Rooftop", category: place, synonyms: ["terrace"]}
+- {id: balcony, label: "Balcony", category: place, synonyms: []}
+- {id: park, label: "Park", category: place, synonyms: ["public garden"]}
+- {id: botanical_garden, label: "Botanical garden", category: place, synonyms: []}
+- {id: aquarium, label: "Aquarium", category: place, synonyms: []}
+- {id: zoo, label: "Zoo", category: place, synonyms: []}
+- {id: stadium, label: "Stadium", category: place, synonyms: []}
+- {id: sports_court, label: "Sports court", category: place, synonyms: []}
+- {id: climbing_wall, label: "Climbing wall", category: place, synonyms: []}
+- {id: amusement_park, label: "Amusement park", category: place, synonyms: ["theme park"]}
+- {id: cinema, label: "Cinema", category: place, synonyms: ["movie theatre"]}
+- {id: music_venue, label: "Music venue", category: place, synonyms: []}
+- {id: seaside_promenade, label: "Seaside promenade", category: place, synonyms: ["waterfront"]}
+- {id: harbour, label: "Harbour", category: place, synonyms: ["marina"]}
+- {id: railway_station, label: "Railway station", category: place, synonyms: []}
+- {id: bridge, label: "Bridge", category: place, synonyms: []}
+- {id: countryside_road, label: "Countryside road", category: place, synonyms: ["highway"]}
+- {id: campsite, label: "Campsite", category: place, synonyms: []}
+- {id: homestay, label: "Homestay", category: place, synonyms: ["cabin"]}
+- {id: living_room, label: "Living room", category: place, synonyms: []}
+- {id: home_kitchen, label: "Home kitchen", category: place, synonyms: []}
+- {id: study_desk, label: "Study desk", category: place, synonyms: ["workspace"]}
+- {id: bicycle, label: "Bicycle", category: object, synonyms: ["road bike"]}
+- {id: motorcycle, label: "Motorcycle", category: object, synonyms: ["motorbike"]}
+- {id: vintage_car, label: "Vintage car", category: object, synonyms: ["classic car"]}
+- {id: scooter, label: "Scooter", category: object, synonyms: []}
+- {id: surfboard, label: "Surfboard", category: object, synonyms: []}
+- {id: tent, label: "Tent", category: object, synonyms: []}
+- {id: backpack, label: "Backpack", category: object, synonyms: ["rucksack"]}
+- {id: trekking_boots, label: "Trekking boots", category: object, synonyms: ["hiking shoes"]}
+- {id: telescope, label: "Telescope", category: object, synonyms: []}
+- {id: binoculars, label: "Binoculars", category: object, synonyms: []}
+- {id: camera, label: "Camera", category: object, synonyms: ["film camera"]}
+- {id: drone, label: "Drone", category: object, synonyms: []}
+- {id: guitar, label: "Guitar", category: object, synonyms: []}
+- {id: violin, label: "Violin", category: object, synonyms: []}
+- {id: piano, label: "Piano", category: object, synonyms: []}
+- {id: tabla, label: "Tabla", category: object, synonyms: ["hand drums"]}
+- {id: flute, label: "Flute", category: object, synonyms: []}
+- {id: vinyl_records, label: "Vinyl records", category: object, synonyms: ["turntable"]}
+- {id: headphones, label: "Headphones", category: object, synonyms: []}
+- {id: books, label: "Books", category: object, synonyms: ["bookshelf"]}
+- {id: comics, label: "Comics", category: object, synonyms: ["graphic novels"]}
+- {id: notebook_and_pen, label: "Notebook and pen", category: object, synonyms: ["diary"]}
+- {id: fountain_pen, label: "Fountain pen", category: object, synonyms: []}
+- {id: paintbrushes, label: "Paintbrushes", category: object, synonyms: ["paint palette"]}
+- {id: easel, label: "Easel", category: object, synonyms: ["canvas"]}
+- {id: yarn, label: "Yarn", category: object, synonyms: ["knitting needles"]}
+- {id: sewing_machine, label: "Sewing machine", category: object, synonyms: []}
+- {id: potter_s_wheel, label: "Potter's wheel", category: object, synonyms: []}
+- {id: chessboard, label: "Chessboard", category: object, synonyms: ["chess pieces"]}
+- {id: board_game_box, label: "Board game box", category: object, synonyms: []}
+- {id: game_controller, label: "Game controller", category: object, synonyms: ["console"]}
+- {id: retro_game_console, label: "Retro game console", category: object, synonyms: []}
+- {id: mechanical_keyboard, label: "Mechanical keyboard", category: object, synonyms: []}
+- {id: computer_setup, label: "Computer setup", category: object, synonyms: ["monitor"]}
+- {id: robot_kit, label: "Robot kit", category: object, synonyms: ["electronics"]}
+- {id: cricket_bat, label: "Cricket bat", category: object, synonyms: []}
+- {id: football_boots, label: "Football boots", category: object, synonyms: []}
+- {id: racket, label: "Racket", category: object, synonyms: []}
+- {id: skateboard, label: "Skateboard", category: object, synonyms: []}
+- {id: roller_skates, label: "Roller skates", category: object, synonyms: []}
+- {id: lego_bricks, label: "Lego bricks", category: object, synonyms: ["building blocks"]}
+- {id: action_figures, label: "Action figures", category: object, synonyms: ["collectibles"]}
+- {id: sneakers, label: "Sneakers", category: object, synonyms: ["trainers"]}
+- {id: houseplants, label: "Houseplants", category: object, synonyms: ["indoor plants"]}
+- {id: terrarium, label: "Terrarium", category: object, synonyms: []}
+- {id: bonsai, label: "Bonsai", category: object, synonyms: []}
+- {id: flowers, label: "Flowers", category: object, synonyms: ["bouquet"]}
+- {id: candles, label: "Candles", category: object, synonyms: []}
+- {id: fairy_lights, label: "Fairy lights", category: object, synonyms: []}
+- {id: posters, label: "Posters", category: object, synonyms: []}
+- {id: souvenirs, label: "Souvenirs", category: object, synonyms: ["fridge magnets"]}
+- {id: maps, label: "Maps", category: object, synonyms: ["globe"]}
+- {id: dog, label: "Dog", category: object, synonyms: ["puppy"]}
+- {id: cat, label: "Cat", category: object, synonyms: ["kitten"]}
+- {id: fish_tank, label: "Fish tank", category: object, synonyms: []}
+- {id: pet_bird, label: "Pet bird", category: object, synonyms: ["parrot"]}
+- {id: horse, label: "Horse", category: object, synonyms: []}
+- {id: golden_hour, label: "Golden hour", category: aesthetic, synonyms: ["warm evening light"]}
+- {id: sunset, label: "Sunset", category: aesthetic, synonyms: []}
+- {id: sunrise, label: "Sunrise", category: aesthetic, synonyms: []}
+- {id: night_sky, label: "Night sky", category: aesthetic, synonyms: ["starry sky"]}
+- {id: city_lights, label: "City lights", category: aesthetic, synonyms: ["night lights"]}
+- {id: monsoon, label: "Monsoon", category: aesthetic, synonyms: ["rainy day"]}
+- {id: misty_morning, label: "Misty morning", category: aesthetic, synonyms: ["fog"]}
+- {id: snowy_winter, label: "Snowy winter", category: aesthetic, synonyms: ["frost"]}
+- {id: autumn_leaves, label: "Autumn leaves", category: aesthetic, synonyms: ["fall colours"]}
+- {id: spring_blossoms, label: "Spring blossoms", category: aesthetic, synonyms: ["cherry blossom"]}
+- {id: greenery, label: "Greenery", category: aesthetic, synonyms: ["lush foliage"]}
+- {id: ocean_blues, label: "Ocean blues", category: aesthetic, synonyms: ["sea view"]}
+- {id: black_and_white, label: "Black and white", category: aesthetic, synonyms: ["monochrome"]}
+- {id: vintage_look, label: "Vintage look", category: aesthetic, synonyms: ["retro"]}
+- {id: minimalist, label: "Minimalist", category: aesthetic, synonyms: ["clean lines"]}
+- {id: maximalist, label: "Maximalist", category: aesthetic, synonyms: ["colourful clutter"]}
+- {id: cosy, label: "Cosy", category: aesthetic, synonyms: ["warm interiors"]}
+- {id: rustic, label: "Rustic", category: aesthetic, synonyms: ["wooden textures"]}
+- {id: industrial, label: "Industrial", category: aesthetic, synonyms: ["exposed brick"]}
+- {id: bohemian, label: "Bohemian", category: aesthetic, synonyms: ["boho"]}
+- {id: pastel_tones, label: "Pastel tones", category: aesthetic, synonyms: ["soft colours"]}
+- {id: vibrant_colours, label: "Vibrant colours", category: aesthetic, synonyms: ["bright colours"]}
+- {id: moody_shadows, label: "Moody shadows", category: aesthetic, synonyms: ["low light"]}
+- {id: neon_glow, label: "Neon glow", category: aesthetic, synonyms: ["neon signs"]}
+- {id: symmetry, label: "Symmetry", category: aesthetic, synonyms: ["geometric patterns"]}
+- {id: architecture, label: "Architecture", category: aesthetic, synonyms: ["buildings"]}
+- {id: street_art, label: "Street art", category: aesthetic, synonyms: ["murals"]}
+- {id: graffiti, label: "Graffiti", category: aesthetic, synonyms: []}
+- {id: abstract_art, label: "Abstract art", category: aesthetic, synonyms: []}
+- {id: watercolour_art, label: "Watercolour art", category: aesthetic, synonyms: []}
+- {id: handmade_crafts, label: "Handmade crafts", category: aesthetic, synonyms: ["artisanal"]}
+- {id: macro_close_up, label: "Macro close-up", category: aesthetic, synonyms: ["close-up detail"]}
+- {id: aerial_view, label: "Aerial view", category: aesthetic, synonyms: ["top view"]}
+- {id: coffee, label: "Coffee", category: food, synonyms: ["espresso"]}
+- {id: filter_coffee, label: "Filter coffee", category: food, synonyms: []}
+- {id: chai, label: "Chai", category: food, synonyms: ["tea"]}
+- {id: green_tea, label: "Green tea", category: food, synonyms: []}
+- {id: fresh_juice, label: "Fresh juice", category: food, synonyms: ["smoothie"]}
+- {id: lassi, label: "Lassi", category: food, synonyms: ["buttermilk"]}
+- {id: coconut_water, label: "Coconut water", category: food, synonyms: []}
+- {id: mocktails, label: "Mocktails", category: food, synonyms: ["soft drinks"]}
+- {id: street_food, label: "Street food", category: food, synonyms: ["chaat"]}
+- {id: pani_puri, label: "Pani puri", category: food, synonyms: ["golgappa"]}
+- {id: vada_pav, label: "Vada pav", category: food, synonyms: []}
+- {id: pav_bhaji, label: "Pav bhaji", category: food, synonyms: []}
+- {id: dosa, label: "Dosa", category: food, synonyms: []}
+- {id: idli, label: "Idli", category: food, synonyms: []}
+- {id: biryani, label: "Biryani", category: food, synonyms: []}
+- {id: thali, label: "Thali", category: food, synonyms: ["platter meal"]}
+- {id: curry, label: "Curry", category: food, synonyms: []}
+- {id: paneer_dishes, label: "Paneer dishes", category: food, synonyms: ["paneer"]}
+- {id: dal_and_rice, label: "Dal and rice", category: food, synonyms: ["lentils"]}
+- {id: flatbread, label: "Flatbread", category: food, synonyms: ["roti", "paratha"]}
+- {id: momos, label: "Momos", category: food, synonyms: ["dumplings"]}
+- {id: noodles, label: "Noodles", category: food, synonyms: ["ramen"]}
+- {id: sushi, label: "Sushi", category: food, synonyms: []}
+- {id: pizza, label: "Pizza", category: food, synonyms: []}
+- {id: pasta, label: "Pasta", category: food, synonyms: []}
+- {id: burger, label: "Burger", category: food, synonyms: []}
+- {id: tacos, label: "Tacos", category: food, synonyms: []}
+- {id: sandwich, label: "Sandwich", category: food, synonyms: ["toast"]}
+- {id: salad, label: "Salad", category: food, synonyms: []}
+- {id: breakfast_spread, label: "Breakfast spread", category: food, synonyms: ["brunch"]}
+- {id: pancakes, label: "Pancakes", category: food, synonyms: ["waffles"]}
+- {id: bread, label: "Bread", category: food, synonyms: ["sourdough"]}
+- {id: cake, label: "Cake", category: food, synonyms: ["cupcakes"]}
+- {id: cookies, label: "Cookies", category: food, synonyms: ["biscuits"]}
+- {id: pastry, label: "Pastry", category: food, synonyms: ["croissant"]}
+- {id: chocolate, label: "Chocolate", category: food, synonyms: []}
+- {id: ice_cream, label: "Ice cream", category: food, synonyms: ["gelato", "kulfi"]}
+- {id: indian_sweets, label: "Indian sweets", category: food, synonyms: ["mithai"]}
+- {id: fresh_fruit, label: "Fresh fruit", category: food, synonyms: ["mango"]}
+- {id: seafood, label: "Seafood", category: food, synonyms: ["fish dish"]}
+- {id: barbecue, label: "Barbecue", category: food, synonyms: ["grill"]}
+- {id: cheese_board, label: "Cheese board", category: food, synonyms: ["cheese"]}
+- {id: home_cooked_meal, label: "Home-cooked meal", category: food, synonyms: ["home cooking"]}
+- {id: novels, label: "Novels", category: media, synonyms: ["fiction"]}
+- {id: non_fiction, label: "Non-fiction", category: media, synonyms: []}
+- {id: poetry, label: "Poetry", category: media, synonyms: ["poems"]}
+- {id: science_fiction, label: "Science fiction", category: media, synonyms: ["sci-fi"]}
+- {id: fantasy, label: "Fantasy", category: media, synonyms: []}
+- {id: mystery_and_thrillers, label: "Mystery and thrillers", category: media, synonyms: ["detective stories"]}
+- {id: biographies, label: "Biographies", category: media, synonyms: ["memoirs"]}
+- {id: bollywood_films, label: "Bollywood films", category: media, synonyms: ["Hindi cinema"]}
+- {id: regional_cinema, label: "Regional cinema", category: media, synonyms: []}
+- {id: world_cinema, label: "World cinema", category: media, synonyms: ["foreign films"]}
+- {id: indie_films, label: "Indie films", category: media, synonyms: []}
+- {id: documentaries, label: "Documentaries", category: media, synonyms: []}
+- {id: animated_films, label: "Animated films", category: media, synonyms: ["animation"]}
+- {id: anime, label: "Anime", category: media, synonyms: []}
+- {id: manga, label: "Manga", category: media, synonyms: []}
+- {id: horror_films, label: "Horror films", category: media, synonyms: []}
+- {id: comedy_shows, label: "Comedy shows", category: media, synonyms: ["sitcoms"]}
+- {id: drama_series, label: "Drama series", category: media, synonyms: ["web series"]}
+- {id: reality_shows, label: "Reality shows", category: media, synonyms: []}
+- {id: podcasts, label: "Podcasts", category: media, synonyms: []}
+- {id: audiobooks, label: "Audiobooks", category: media, synonyms: []}
+- {id: magazines, label: "Magazines", category: media, synonyms: []}
+- {id: newspaper_crossword, label: "Newspaper crossword", category: media, synonyms: ["crosswords"]}
+- {id: classical_music, label: "Classical music", category: media, synonyms: ["Hindustani", "Carnatic"]}
+- {id: indie_music, label: "Indie music", category: media, synonyms: []}
+- {id: rock_music, label: "Rock music", category: media, synonyms: []}
+- {id: pop_music, label: "Pop music", category: media, synonyms: []}
+- {id: hip_hop, label: "Hip-hop", category: media, synonyms: ["rap"]}
+- {id: jazz, label: "Jazz", category: media, synonyms: []}
+- {id: electronic_music, label: "Electronic music", category: media, synonyms: ["EDM"]}
+- {id: folk_music, label: "Folk music", category: media, synonyms: []}
+- {id: film_soundtracks, label: "Film soundtracks", category: media, synonyms: ["film songs"]}
+- {id: k_pop, label: "K-pop", category: media, synonyms: []}
+- {id: lo_fi_music, label: "Lo-fi music", category: media, synonyms: []}
+- {id: esports, label: "Esports", category: media, synonyms: []}
+- {id: strategy_games, label: "Strategy games", category: media, synonyms: []}
+- {id: role_playing_games, label: "Role-playing games", category: media, synonyms: ["RPG"]}
+- {id: superhero_stories, label: "Superhero stories", category: media, synonyms: ["superheroes"]}
+- {id: space_and_science_shows, label: "Space and science shows", category: media, synonyms: ["science documentaries"]}
+- {id: travel_shows, label: "Travel shows", category: media, synonyms: ["travel vlogs"]}
+- {id: cooking_shows, label: "Cooking shows", category: media, synonyms: []}

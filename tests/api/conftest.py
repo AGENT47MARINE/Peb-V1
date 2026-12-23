@@ -8,6 +8,7 @@ from photo_fixtures import (  # noqa: F401  (fixtures)
     nsfw_fake,
     owned_interest_photo,
     owned_profile_photo,
+    owned_tag,
     tmp_data_dir,
 )
 
