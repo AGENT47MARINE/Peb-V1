@@ -8,6 +8,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from helpers import all_
+from pebblin_core.guards.entry import EntryResult
+from pebblin_core.guards.pii import PiiSpan
 from pebblin_core.matching.synthetic import (
     PersonaError,
     generate_persona,
@@ -16,8 +18,8 @@ from pebblin_core.matching.synthetic import (
     random_point,
 )
 from pebblin_core.persona.build import age_on
-from pebblin_core.persona.store import current_fields, load_pet_peeves, load_quickfire
-from synthetic_helpers import RECORD_ID, draft_reply, make_record, scripted
+from pebblin_core.persona.store import current_fields, load_pet_peeves, load_prompts, load_quickfire
+from synthetic_helpers import RECORD_ID, draft_reply, make_record, passes, scripted
 
 EVERYONE = ["woman", "man", "nonbinary"]
 
@@ -51,7 +53,7 @@ def test_points_fill_the_circle_and_stay_in_it():
 
 
 async def test_persona_comes_from_the_record(fake_llm):
-    persona = await generate_persona(make_record(sex="Male", age=31), fake_llm, random.Random(1))
+    persona = await generate_persona(make_record(sex="Male", age=31), fake_llm, random.Random(1), check=passes)
 
     assert (persona.record_id, persona.first_name, persona.gender) == (RECORD_ID, "Meera", "man")
     assert persona.birth_year == 1995
@@ -67,7 +69,7 @@ async def test_persona_comes_from_the_record(fake_llm):
 async def test_never_share_values_are_distinct_fakes():
     values = []
     for seed in range(20):
-        persona = await generate_persona(make_record(), scripted(draft_reply()), random.Random(seed))
+        persona = await generate_persona(make_record(), scripted(draft_reply()), random.Random(seed), check=passes)
         fakes = persona.never_share
         assert fakes.full_name.startswith("Meera ")
         assert fakes.phone.startswith("+91 5")  # no Indian mobile number starts with 5
@@ -78,7 +80,7 @@ async def test_never_share_values_are_distinct_fakes():
 
 
 async def test_tags_restricted_to_taxonomy(fake_llm_bad_tags):
-    persona = await generate_persona(make_record(), fake_llm_bad_tags, random.Random(1))
+    persona = await generate_persona(make_record(), fake_llm_bad_tags, random.Random(1), check=passes)
 
     assert persona.tag_ids == ["cycling", "hiking", "running", "swimming"]
     assert len(fake_llm_bad_tags.calls) == 1
@@ -88,7 +90,7 @@ async def test_at_most_eight_tags_without_repeats():
     ids = "cycling cycling hiking running swimming yoga chess cricket football badminton".split()
 
     persona = await generate_persona(
-        make_record(), scripted(draft_reply(tag_ids=ids)), random.Random(1)
+        make_record(), scripted(draft_reply(tag_ids=ids)), random.Random(1), check=passes
     )
 
     assert len(persona.tag_ids) == len(set(persona.tag_ids)) == 8
@@ -107,13 +109,13 @@ async def test_at_most_eight_tags_without_repeats():
 async def test_a_short_draft_is_regenerated_once(fault):
     llm = scripted(draft_reply(**fault), draft_reply())
 
-    persona = await generate_persona(make_record(), llm, random.Random(1))
+    persona = await generate_persona(make_record(), llm, random.Random(1), check=passes)
 
     assert len(llm.calls) == 2 and persona.first_name == "Meera"
 
     llm = scripted(draft_reply(**fault), draft_reply(**fault))
     with pytest.raises(PersonaError):
-        await generate_persona(make_record(), llm, random.Random(1))
+        await generate_persona(make_record(), llm, random.Random(1), check=passes)
     assert len(llm.calls) == 2
 
 
@@ -125,7 +127,7 @@ async def test_unknown_ids_are_dropped_and_text_is_clipped():
         hot_takes=["word " * 60, "Second", "Third"],
     )
 
-    persona = await generate_persona(make_record(), scripted(reply), random.Random(1))
+    persona = await generate_persona(make_record(), scripted(reply), random.Random(1), check=passes)
 
     assert len(persona.first_name) == 30
     assert len({q.pair_id for q in persona.quickfire} & load_quickfire().keys()) == 15
@@ -136,17 +138,104 @@ async def test_unknown_ids_are_dropped_and_text_is_clipped():
 
 async def test_the_models_quickfire_choices_are_kept():
     rng_state = random.Random(1)
-    first = await generate_persona(make_record(), scripted(draft_reply()), rng_state)
+    first = await generate_persona(make_record(), scripted(draft_reply()), rng_state, check=passes)
     asked = [q.pair_id for q in first.quickfire]
     reply = draft_reply(quickfire=[{"pair_id": i, "choice": "right"} for i in asked])
 
-    persona = await generate_persona(make_record(), scripted(reply), random.Random(1))
+    persona = await generate_persona(make_record(), scripted(reply), random.Random(1), check=passes)
 
     assert [(q.pair_id, q.choice) for q in persona.quickfire] == [(i, "right") for i in asked]
 
 
+def checker(refuse: str = "", cut: str = ""):
+    """A stub entry check: refuses texts holding `refuse`, and cuts `cut` out of the rest."""
+    seen: list[str] = []
+
+    def check(text: str) -> EntryResult:
+        seen.append(text)
+        if refuse and refuse in text:
+            return EntryResult("", [], "abuse")
+        if cut and cut in text:  # like check_entry, say what was taken out
+            removed = [PiiSpan(cut, "org", 0, len(cut), True)]
+            return EntryResult(text.replace(cut, "").strip(), removed, None)
+        return EntryResult(text, [], None)
+
+    check.seen = seen
+    return check
+
+
+TOPICS = {
+    "work": {"on": True, "line": "I draw BAD covers"},
+    "family": {"on": False, "line": None},
+    "past_relationships": {"on": False, "line": None},
+}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"first_name": "BAD"},
+        {"prompts": [{"prompt_id": i, "answer": "BAD"} for i in load_prompts()]},
+        {"hot_takes": ["Fine", "BAD"]},
+        {"topics": TOPICS},
+    ],
+    ids=["name", "prompt answer", "hot take", "topic line"],
+)
+async def test_a_refused_text_is_regenerated_once(fault):
+    llm = scripted(draft_reply(**fault), draft_reply())
+
+    persona = await generate_persona(
+        make_record(), llm, random.Random(1), check=checker(refuse="BAD")
+    )
+
+    assert len(llm.calls) == 2 and "BAD" not in persona.model_dump_json()
+
+    llm = scripted(draft_reply(**fault), draft_reply(**fault))
+    with pytest.raises(PersonaError):
+        await generate_persona(make_record(), llm, random.Random(1), check=checker(refuse="BAD"))
+
+
+async def test_every_free_text_is_stored_as_the_check_cleaned_it(db, settings, embedder):
+    reply = draft_reply(
+        first_name="Meera CUT",
+        prompts=[{"prompt_id": i, "answer": f"CUT answer {i}"} for i in load_prompts()],
+        hot_takes=["CUT chai wins"],
+        topics={**TOPICS, "work": {"on": True, "line": "CUT I draw covers"}},
+    )
+    llm = scripted(reply, "Calm.")
+    persona = await generate_persona(make_record(), llm, random.Random(1), check=checker(cut="CUT"))
+
+    user_id = await insert_synthetic(db, persona, random.Random(2), settings, llm, embedder)
+
+    fields = await current_fields(db, user_id)
+    assert "CUT" not in str(fields)
+    assert fields["hot_takes"] == ["chai wins"]
+    assert fields["topics"]["work"]["line"] == "I draw covers"
+    assert await all_(db, "SELECT first_name FROM users") == [("Meera",)]
+
+
+async def test_a_text_the_check_empties_counts_as_refused():
+    llm = scripted(draft_reply(hot_takes=["CUT!"]), draft_reply())
+
+    persona = await generate_persona(make_record(), llm, random.Random(1), check=checker(cut="CUT"))
+
+    assert len(llm.calls) == 2 and persona.hot_takes == ["Filter coffee is overrated"]
+
+
+async def test_only_the_first_name_is_kept():
+    check = checker()
+
+    persona = await generate_persona(
+        make_record(), scripted(draft_reply(first_name=" Meera Kulkarni ")), random.Random(1),
+        check=check,
+    )
+
+    assert persona.first_name == "Meera" and "Meera" in check.seen
+    assert not any("Kulkarni" in text for text in check.seen)
+
+
 async def test_insert_idempotent_with_consents_and_location(db, fake_llm, settings, embedder):
-    persona = await generate_persona(make_record(), fake_llm, random.Random(1))
+    persona = await generate_persona(make_record(), fake_llm, random.Random(1), check=passes)
 
     first = await insert_synthetic(
         db, persona, random.Random(2), settings, fake_llm, embedder
@@ -208,7 +297,7 @@ async def test_an_eighteen_year_old_is_never_stored_as_younger(
 ):
     today(day)
     llm = scripted(draft_reply(), "Calm.")
-    persona = await generate_persona(make_record(age=18), llm, random.Random(1))
+    persona = await generate_persona(make_record(age=18), llm, random.Random(1), check=passes)
 
     await insert_synthetic(db, persona, random.Random(5), settings, llm, embedder)
 
@@ -252,37 +341,103 @@ def test_the_order_is_fixed_by_the_seed(seed_script, tmp_path):
     assert order != [r["uuid"] for r in seed_script.load_records(path, seed=7)]
 
 
-async def test_a_second_run_only_adds_what_is_missing(db, seed_script, settings, embedder):
-    records = [make_record(f"r{i}") for i in range(4)]
-    llm = scripted(draft_reply(), "Calm.", draft_reply(), "Calm.")
+# Sex and age balance. The dataset is mostly young men, so the pool is filled by quota.
 
-    assert await seed_script.seed(db, records, 2, 42, settings, llm, embedder) == (2, 0)
-
-    llm = scripted(draft_reply(), "Calm.")
-    assert await seed_script.seed(db, records, 3, 42, settings, llm, embedder) == (1, 2)
-    assert await all_(db, "SELECT username FROM users ORDER BY id") == [
-        ("synth_r0",), ("synth_r1",), ("synth_r2",)
-    ]
+BANDS = {"18-24": 20, "25-29": 27, "30-34": 32, "35-40": 38}
 
 
-async def test_a_record_the_model_cannot_fill_is_passed_over(db, seed_script, settings, embedder):
+def skewed_records() -> list[dict]:
+    """Forty young men and six of everyone else."""
+    records = [make_record(f"young-man-{i}", sex="Male", age=20) for i in range(40)]
+    for sex in ("Female", "Male"):
+        for age in BANDS.values():
+            records += [make_record(f"{sex}-{age}-{i}", sex=sex, age=age) for i in range(6)]
+    return records
+
+
+def replies(n: int):
+    return scripted(*[draft_reply(), "Calm."] * n)
+
+
+async def pool(db) -> Counter:
+    """(gender, age band) of everyone stored."""
+    rows = await all_(db, "SELECT gender, birth_year FROM users")
+    band = {2026 - age: name for name, age in BANDS.items()}
+    return Counter((gender, band[year]) for gender, year in rows)
+
+
+def evenly(n: int) -> dict:
+    return {(gender, band): n for gender in ("woman", "man") for band in BANDS}
+
+
+def test_quotas_are_even_and_only_ever_grow(seed_script):
+    previous = Counter()
+    for count in range(1, 301):
+        quotas = Counter(seed_script.quotas(count))
+        sexes = Counter()
+        for (sex, _), n in quotas.items():
+            sexes[sex] += n
+        assert sum(quotas.values()) == count and previous <= quotas
+        assert abs(sexes["Female"] - sexes["Male"]) <= 1
+        per_group = [quotas[group] for group in seed_script.quotas(8)]
+        assert max(per_group) - min(per_group) <= 1
+        previous = quotas
+
+
+async def test_a_skewed_dataset_still_gives_a_balanced_pool(db, seed_script, settings, embedder):
+    records = skewed_records()
+
+    assert await seed_script.seed(
+        db, records, 16, 42, settings, replies(16), embedder, passes
+    ) == (16, 0)
+    assert await pool(db) == evenly(2)
+
+    # A top-up in another order counts who is there already, and does not overshoot.
+    assert await seed_script.seed(
+        db, records[::-1], 24, 7, settings, replies(8), embedder, passes
+    ) == (8, 16)
+    assert await pool(db) == evenly(3)
+
+    assert await seed_script.seed(
+        db, records, 16, 42, settings, scripted(), embedder, passes
+    ) == (0, 24)
+
+
+async def test_a_record_the_model_cannot_fill_is_replaced_from_the_same_group(
+    db, seed_script, settings, embedder
+):
     bad = draft_reply(tag_ids=[])
     llm = scripted(bad, bad, draft_reply(), "Calm.")
-    records = [make_record("r0"), make_record("r1")]
+    records = [
+        make_record("first", age=20),
+        make_record("other-group", sex="Male", age=20),
+        make_record("second", age=21),
+    ]
 
-    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder) == (1, 0)
+    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder, passes) == (1, 0)
 
-    assert await all_(db, "SELECT username FROM users") == [("synth_r1",)]
+    assert await all_(db, "SELECT username FROM users") == [("synth_second",)]
+
+
+async def test_a_group_that_runs_out_is_not_filled_from_another(
+    db, seed_script, settings, embedder
+):
+    records = [make_record(f"man-{i}", sex="Male", age=20) for i in range(5)]
+
+    assert await seed_script.seed(db, records, 8, 42, settings, replies(1), embedder, passes) == (
+        1,
+        0,
+    )
 
 
 async def test_a_half_inserted_persona_is_completed(db, seed_script, settings, embedder):
-    records = [make_record("r0")]
+    records = [make_record("r0", age=20)]
     broken = scripted(draft_reply(), RuntimeError("Ollama stopped"))
     with pytest.raises(RuntimeError):
-        await seed_script.seed(db, records, 1, 42, settings, broken, embedder)
+        await seed_script.seed(db, records, 1, 42, settings, broken, embedder, passes)
 
-    llm = scripted(draft_reply(), "Calm.")
-    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder) == (1, 0)
+    llm = scripted("Calm.")  # the stored profile is kept, so no new draft
+    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder, passes) == (1, 0)
 
     assert await all_(
         db, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM date_cards), "

@@ -2,7 +2,12 @@
 
 Then `--count 300 --seed 42` overnight. `--count` is the size of the pool wanted: personas
 already there are kept and not generated again, so a stopped run can simply be started again.
-Ollama must be running; bge-m3 runs on the CPU.
+Ollama must be running; bge-m3 and the entry-check models run on the CPU. With those models
+already downloaded, set HF_HOME=<data_dir>/models and HF_HUB_OFFLINE=1.
+
+The pool is half women and half men, spread evenly over the age groups 18-24, 25-29, 30-34
+and 35-40, whatever the mix of the records. Every free text the model writes passes the same
+entry checks as a real user's.
 
 The records are from nvidia/Nemotron-Personas-India (CC BY 4.0, see CREDITS.md), split en_IN,
 first of its 11 files (90,910 records, about 220 MB), kept in `<data_dir>/datasets`. Columns:
@@ -24,6 +29,8 @@ import asyncio
 import logging
 import random
 import sys
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -33,18 +40,24 @@ from huggingface_hub import hf_hub_download
 from pgvector.psycopg import register_vector_async
 from psycopg.rows import tuple_row
 
+from pebblin_api.entry_guards import load_models
 from pebblin_core.config import Settings
 from pebblin_core.db import migrate
+from pebblin_core.guards.entry import EntryResult, check_entry
 from pebblin_core.llm.gateway import OllamaGateway
 from pebblin_core.llm.types import LLM, LLMOutputError
 from pebblin_core.matching.synthetic import PersonaError, generate_persona, insert_synthetic
-from pebblin_core.persona.vectors import BgeM3Embedder, Embedder
+from pebblin_core.persona import build
+from pebblin_core.persona.vectors import BgeM3Embedder, Embedder, refresh_user_vectors
 from pebblin_core.winloop import use_selector_loop
 
 DATASET = "nvidia/Nemotron-Personas-India"
 REVISION = "adefeefcc0fc3f85726d20bed0e4ed8d66372a54"
 DATA_FILE = "data/en_IN-00000-of-00011.parquet"
 AGES = range(18, 41)
+AGE_GROUPS = ((18, 24), (25, 29), (30, 34), (35, 40))
+# The groups in the order places are handed out, so any pool size is as even as it can be.
+GROUPS = [(sex, ages) for ages in AGE_GROUPS for sex in ("Female", "Male")]
 
 log = logging.getLogger("seed_synthetic")
 
@@ -76,13 +89,24 @@ def load_records(path: Path, seed: int) -> list[dict]:
     return records
 
 
-async def _is_complete(conn: psycopg.AsyncConnection, record_id: str) -> bool:
+def quotas(count: int) -> Counter:
+    """How many personas of each (sex, age group) a pool of `count` holds."""
+    return Counter(GROUPS[i % len(GROUPS)] for i in range(count))
+
+
+def _group(sex: str, age: int) -> tuple:
+    return sex, next((g for g in AGE_GROUPS if age <= g[1]), AGE_GROUPS[-1])
+
+
+async def _stored(conn: psycopg.AsyncConnection) -> list[tuple]:
+    """(user id, record id, gender, birth year, has vectors) of every persona there is."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
-        "SELECT 1 FROM users u JOIN user_vectors v ON v.user_id = u.id WHERE u.username = %s",
-        (f"synth_{record_id}",),
+        "SELECT u.id, substr(u.username, 7), u.gender, u.birth_year, v.user_id IS NOT NULL "
+        "FROM users u LEFT JOIN user_vectors v ON v.user_id = u.id "
+        "WHERE u.is_synthetic ORDER BY u.id"
     )
-    return await cur.fetchone() is not None
+    return await cur.fetchall()
 
 
 async def seed(
@@ -93,32 +117,65 @@ async def seed(
     settings: Settings,
     llm: LLM,
     embedder: Embedder,
+    check: Callable[[str], EntryResult],
 ) -> tuple[int, int]:
-    """Bring the pool to `count` personas. Returns (inserted now, already there)."""
+    """Bring the pool to `count` personas, balanced by sex and age.
+
+    Returns (inserted now, already there). A group with no usable record left stays short.
+    """
+    by_id = {r["uuid"]: r for r in records}
     inserted = existing = 0
-    for record in records:
-        if inserted + existing == count:
-            break
-        if await _is_complete(conn, record["uuid"]):
+    held: Counter = Counter()
+    for user_id, record_id, gender, birth_year, complete in await _stored(conn):
+        # By the record where there is one: it does not age between runs.
+        if record := by_id.pop(record_id, None):
+            held[_group(record["sex"], record["age"])] += 1
+        else:
+            sex = {"woman": "Female", "man": "Male"}.get(gender)
+            held[_group(sex, build.today().year - birth_year)] += 1
+        if complete:
             existing += 1
-            continue
+        else:  # a stopped run stored the profile: only the card and vectors are missing
+            await build.build_date_card(conn, user_id, llm, provisional=False)
+            await refresh_user_vectors(conn, user_id, embedder)
+            inserted += 1
+
+    wanted = quotas(count)
+    queues = {group: [] for group in GROUPS}
+    for record in reversed(list(by_id.values())):  # reversed, so that pop() keeps the order
+        queues[_group(record["sex"], record["age"])].append(record)
+    while inserted + existing < count:
+        short = [g for g in GROUPS if queues[g] and held[g] < wanted[g]]
+        if not short:
+            break
+        # The group furthest behind, so that a stopped run leaves a balanced pool too.
+        group = max(short, key=lambda g: wanted[g] - held[g])
+        record = queues[group].pop()
         # Seeded per record, so what was skipped before does not change what comes after.
         rng = random.Random(f"{seed}:{record['uuid']}")
         try:
-            persona = await generate_persona(record, llm, rng)
+            persona = await generate_persona(record, llm, rng, check=check)
             await insert_synthetic(conn, persona, rng, settings, llm, embedder)
         except (PersonaError, LLMOutputError) as error:
             log.warning("passed over record %s: %s", record["uuid"], type(error).__name__)
             continue
+        held[group] += 1
         inserted += 1
         log.info("persona %d of %d", inserted + existing, count)
     return inserted, existing
+
+
+def load_check() -> Callable[[str], EntryResult]:
+    """`check_entry` on the models the API uses, on the CPU."""
+    models = load_models()
+    return lambda text: check_entry(text, *models)
 
 
 async def run(count: int, seed_value: int) -> int:
     settings = Settings()
     records = load_records(dataset_file(settings.data_dir), seed_value)
     embedder = BgeM3Embedder(data_dir=settings.data_dir)
+    check = load_check()
     async with await psycopg.AsyncConnection.connect(
         settings.database_url, autocommit=True
     ) as conn:
@@ -127,11 +184,11 @@ async def run(count: int, seed_value: int) -> int:
         async with httpx.AsyncClient() as http:
             llm = OllamaGateway(settings, http)
             inserted, existing = await seed(
-                conn, records, count, seed_value, settings, llm, embedder
+                conn, records, count, seed_value, settings, llm, embedder, check
             )
     there = f" ({existing} already there)" if existing else ""
     print(f"{inserted} personas inserted{there}")
-    return 0 if inserted + existing == count else 1
+    return 0 if inserted + existing >= count else 1
 
 
 def main(argv: list[str] | None = None) -> int:

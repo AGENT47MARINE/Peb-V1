@@ -1,5 +1,6 @@
 """Plain helpers for the persona tests: `from synthetic_helpers import draft_reply`."""
 
+from pebblin_core.guards.entry import EntryResult
 from pebblin_core.llm.fake import FakeLLM
 
 RECORD_ID = "396f437fcf6a45e6b7f38f4fe5cf5e48"
@@ -56,6 +57,11 @@ class StubEmbedder:
     def embed(self, texts):
         self.texts += texts
         return [[float(i == j) for i in range(1024)] for j in range(len(texts))]
+
+
+def passes(text: str) -> EntryResult:
+    """A stub entry check that lets everything through unchanged."""
+    return EntryResult(text, [], None)
 
 
 def scripted(*replies: str) -> FakeLLM:

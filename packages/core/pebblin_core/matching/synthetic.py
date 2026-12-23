@@ -9,6 +9,7 @@ who they are interested in, the never-share fakes, where they are) is decided he
 
 import math
 import random
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Literal
 
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from pebblin_core.config import Settings
 from pebblin_core.geo import snap
+from pebblin_core.guards.entry import EntryResult
 from pebblin_core.guards.pii import PiiSpan
 from pebblin_core.persona import build
 from pebblin_core.persona.store import (
@@ -180,21 +182,49 @@ def _messages(record: dict, gender: Gender, prompt_ids: list[str], pair_ids: lis
     ]
 
 
+def _checked(text: str, limit: int, check: Callable[[str], EntryResult]) -> str:
+    """The text as the entry checks leave it, or "" when nothing usable is left (A30)."""
+    text = _clip(text, limit)
+    if not text:
+        return ""
+    result = check(text)
+    # As for a real user: an emoji alone is fine, unless it is what a cut left behind.
+    if result.rejected or (result.removed and not any(c.isalnum() for c in result.clean)):
+        return ""
+    return result.clean
+
+
 async def _draft(
-    llm: "LLM", messages: "list[Message]", prompt_ids: list[str]
-) -> tuple[str, list[str], list[str], list[str], PersonaDraft] | None:
-    """(name, answers in `prompt_ids` order, hot takes, tags, the draft), or None if too thin."""
+    llm: "LLM",
+    messages: "list[Message]",
+    prompt_ids: list[str],
+    check: Callable[[str], EntryResult],
+) -> tuple[str, list[str], list[str], list[str], Topics, PersonaDraft] | None:
+    """(name, answers in `prompt_ids` order, hot takes, tags, topics, the draft).
+
+    None if the draft is too thin, or any of its free text is refused.
+    """
     from pebblin_core.llm.types import Role
 
     draft = await llm.generate_json(Role.AGENT, messages, PersonaDraft)
-    name = _clip(draft.first_name, NAME_CHARS)
-    given = {p.prompt_id: _clip(p.answer, ANSWER_CHARS) for p in draft.prompts}
-    answers = [given.get(i, "") for i in prompt_ids]
-    hot_takes = [take for t in draft.hot_takes if (take := _clip(t, LINE_CHARS))][:HOT_TAKES]
     tags = _known(draft.tag_ids, load_taxonomy())[:MAX_TAGS]
-    if not (name and all(answers) and hot_takes and len(tags) >= MIN_TAGS):
+    first = next(iter(draft.first_name.split()), "")  # never a surname
+    name = _checked(first, NAME_CHARS, check)
+    given = {p.prompt_id: p.answer for p in draft.prompts}
+    answers = [_checked(given.get(i, ""), ANSWER_CHARS, check) for i in prompt_ids]
+    takes = [t for t in draft.hot_takes if t.strip()][:HOT_TAKES]
+    hot_takes = [_checked(t, LINE_CHARS, check) for t in takes]
+    topics, refused_line = {}, False
+    for topic, value in draft.topics:
+        line = _clip(value.line or "", LINE_CHARS)
+        clean = _checked(line, LINE_CHARS, check)
+        refused_line = refused_line or bool(line and not clean)
+        topics[topic] = Topic(on=value.on, line=clean or None)
+    if refused_line or len(tags) < MIN_TAGS or not (name and hot_takes):
         return None
-    return name, answers, hot_takes, tags, draft
+    if not (all(answers) and all(hot_takes)):
+        return None
+    return name, answers, hot_takes, tags, Topics(**topics), draft
 
 
 def _fake_word(rng: random.Random) -> str:
@@ -212,8 +242,14 @@ def _never_share(first_name: str, rng: random.Random) -> NeverShare:
     )
 
 
-async def generate_persona(record: dict, llm: "LLM", rng: random.Random) -> SyntheticPersona:
-    """A persona from one dataset record. Raises PersonaError if the model falls short twice."""
+async def generate_persona(
+    record: dict, llm: "LLM", rng: random.Random, *, check: Callable[[str], EntryResult]
+) -> SyntheticPersona:
+    """A persona from one dataset record. Raises PersonaError if the model falls short twice.
+
+    `check` is `check_entry` bound to its models: every free text passes it, as a real user's
+    does, and is stored as it comes back.
+    """
     gender = _SEX.get(record["sex"], "nonbinary")
     interested_in = interested_in_for(gender, rng)
     others = [i for i in load_prompts() if i != LOOKING_FOR]
@@ -222,11 +258,11 @@ async def generate_persona(record: dict, llm: "LLM", rng: random.Random) -> Synt
     messages = _messages(record, gender, prompt_ids, pair_ids)
 
     for _ in range(ATTEMPTS):
-        if usable := await _draft(llm, messages, prompt_ids):
+        if usable := await _draft(llm, messages, prompt_ids, check):
             break
     else:
         raise PersonaError(f"no usable profile for record {record['uuid']}")
-    name, answers, hot_takes, tags, draft = usable
+    name, answers, hot_takes, tags, topics, draft = usable
 
     # What the model skipped or made up is filled in at random.
     chosen = {q.pair_id: q.choice for q in draft.quickfire}
@@ -246,12 +282,7 @@ async def generate_persona(record: dict, llm: "LLM", rng: random.Random) -> Synt
         pet_peeves=peeves + rng.sample(spare, PET_PEEVES - len(peeves)),
         hot_takes=hot_takes,
         dealbreakers=draft.dealbreakers,
-        topics=Topics(
-            **{
-                topic: Topic(on=value.on, line=_clip(value.line or "", LINE_CHARS) or None)
-                for topic, value in draft.topics
-            }
-        ),
+        topics=topics,
         tag_ids=tags,
         never_share=_never_share(name, rng),
     )
