@@ -1,0 +1,273 @@
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from helpers import all_
+from pebblin_core.config import Settings
+from pebblin_core.jobs import (
+    Priority,
+    claim_next,
+    complete,
+    enqueue,
+    fail,
+    recover_stale,
+)
+from pebblin_worker import handlers, scheduler
+from pebblin_worker.handlers import Deps
+from pebblin_worker.main import run_once
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@pytest.fixture
+def deps():
+    return Deps(settings=Settings(_env_file=None))
+
+
+async def _job(conn, job_id):
+    [row] = await all_(
+        conn,
+        "SELECT status, attempts, last_error, run_after, locked_by FROM jobs WHERE id = %s",
+        (job_id,),
+    )
+    return row
+
+
+def test_priority_values():
+    assert {p.name: p.value for p in Priority} == {
+        "PREMIERE_TURN": 0,
+        "PREMIERE_REVIEW": 5,
+        "PERSONA_REPLY": 10,
+        "PRACTICE_TURN": 12,
+        "STYLE_NOTES": 13,
+        "SYNTH_DECIDE": 15,
+        "PHOTO": 20,
+        "CARD_BUILD": 22,
+        "VECTORS_REFRESH": 23,
+        "DROP_PREP": 25,
+        "SHORT_TURN": 30,
+        "TRAILER": 35,
+    }
+
+
+async def test_priority_then_age(db):
+    past = _now() - timedelta(minutes=1)
+    trailer = await enqueue(db, "t", {}, Priority.TRAILER, run_after=past - timedelta(hours=1))
+    newer = await enqueue(db, "p", {}, Priority.PREMIERE_TURN, run_after=past)
+    older = await enqueue(db, "p", {}, Priority.PREMIERE_TURN, run_after=past - timedelta(minutes=5))
+    claimed = [(await claim_next(db, "w")).id for _ in range(3)]
+    assert claimed == [older, newer, trailer]
+    assert await claim_next(db, "w") is None
+
+
+async def test_claim_returns_job_and_marks_it_running(db):
+    job_id = await enqueue(db, "photo.tag", {"photo_id": 7}, Priority.PHOTO)
+    job = await claim_next(db, "worker-1")
+    assert (job.id, job.kind, job.payload, job.priority, job.attempts) == (
+        job_id, "photo.tag", {"photo_id": 7}, Priority.PHOTO, 1,
+    )
+    status, attempts, _, _, locked_by = await _job(db, job_id)
+    assert (status, attempts, locked_by) == ("running", 1, "worker-1")
+
+
+async def test_run_after_respected(db):
+    later = _now() + timedelta(minutes=10)
+    job_id = await enqueue(db, "x", {}, Priority.PHOTO, run_after=later)
+    assert await claim_next(db, "w") is None
+    assert (await claim_next(db, "w", now=later + timedelta(seconds=1))).id == job_id
+
+
+async def test_skip_locked_two_workers(pool):
+    async with pool.connection() as conn:
+        job_id = await enqueue(conn, "x", {}, Priority.PHOTO)
+    async with pool.connection() as first, pool.connection() as second:
+        # The first claim is still uncommitted, so only SKIP LOCKED lets the second return.
+        async with first.transaction():
+            assert (await claim_next(first, "a")).id == job_id
+            assert await asyncio.wait_for(claim_next(second, "b"), timeout=5) is None
+
+
+async def test_dedupe_key(db):
+    assert await enqueue(db, "x", {}, Priority.PHOTO, dedupe_key="k")
+    assert await enqueue(db, "x", {}, Priority.PHOTO, dedupe_key="k") is None
+    job = await claim_next(db, "w")
+    assert await enqueue(db, "x", {}, Priority.PHOTO, dedupe_key="k") is None  # still running
+    await complete(db, job.id)
+    assert await enqueue(db, "x", {}, Priority.PHOTO, dedupe_key="k")
+    assert await enqueue(db, "x", {}, Priority.PHOTO)
+    assert await enqueue(db, "x", {}, Priority.PHOTO)
+
+
+async def test_dead_after_three(db, caplog):
+    job_id = await enqueue(db, "photo.tag", {}, Priority.PHOTO)
+    at = _now()
+    for attempt in (1, 2):
+        assert (await claim_next(db, "w", now=at)).attempts == attempt
+        before = _now()
+        await fail(db, job_id, "TimeoutError")
+        status, _, last_error, run_after, locked_by = await _job(db, job_id)
+        assert (status, last_error, locked_by) == ("queued", "TimeoutError", None)
+        backoff = timedelta(seconds=5 * attempt)
+        assert backoff - timedelta(seconds=1) < run_after - before < backoff + timedelta(seconds=1)
+        at = run_after + timedelta(seconds=1)
+    await claim_next(db, "w", now=at)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        await fail(db, job_id, "TimeoutError")
+    assert (await _job(db, job_id))[:2] == ("dead", 3)
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "photo.tag" in record.getMessage() and "TimeoutError" in record.getMessage()
+
+
+async def _running_date(db, make_users) -> int:
+    a, b = await make_users(2)
+    [(date_id,)] = await all_(
+        db,
+        "INSERT INTO dates (kind, user_a, user_b, scenario_id, spec, status) "
+        "VALUES ('short', %s, %s, 'first_hello', '{}', 'running') RETURNING id",
+        (a, b),
+    )
+    return date_id
+
+
+async def test_dead_date_turn_fails_its_date(db, make_users):
+    date_id = await _running_date(db, make_users)
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await claim_next(db, "w")
+    await fail(db, job_id, "TimeoutError")  # will be retried: the date is still alive
+    assert await all_(db, "SELECT status, ended_at FROM dates") == [("running", None)]
+    await claim_next(db, "w", now=_now() + timedelta(minutes=1))
+    await fail(db, job_id, "TimeoutError", max_attempts=2)
+    [(status, ended_at)] = await all_(db, "SELECT status, ended_at FROM dates")
+    assert status == "failed" and ended_at is not None
+
+
+async def test_dead_date_turn_leaves_an_aborted_date_alone(db, make_users):
+    date_id = await _running_date(db, make_users)
+    await db.execute("UPDATE dates SET status = 'aborted'")
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await claim_next(db, "w")
+    await fail(db, job_id, "TimeoutError", max_attempts=1)
+    assert await all_(db, "SELECT status FROM dates") == [("aborted",)]
+
+
+async def test_recover_stale(db):
+    job_id = await enqueue(db, "x", {}, Priority.PHOTO)
+    await claim_next(db, "w")
+    await recover_stale(db, _now() + timedelta(minutes=4))
+    assert (await _job(db, job_id))[0] == "running"
+    await recover_stale(db, _now() + timedelta(minutes=6))
+    status, _, _, _, locked_by = await _job(db, job_id)
+    assert (status, locked_by) == ("queued", None)
+
+
+async def _claim_times(conn, job_id, times):
+    """Claim the job `times` times, requeueing it in between as a crash recovery would."""
+    for attempt in range(times):
+        if attempt:
+            await conn.execute("UPDATE jobs SET status = 'queued' WHERE id = %s", (job_id,))
+        assert (await claim_next(conn, "w")).attempts == attempt + 1
+
+
+async def test_stale_job_under_the_limit_is_requeued(db, make_users):
+    date_id = await _running_date(db, make_users)
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, job_id, 2)
+    await recover_stale(db, _now() + timedelta(minutes=6))
+    status, attempts, _, _, locked_by = await _job(db, job_id)
+    assert (status, attempts, locked_by) == ("queued", 2, None)
+    assert await all_(db, "SELECT status FROM dates") == [("running",)]
+    assert (await claim_next(db, "w", now=_now() + timedelta(minutes=7))).id == job_id  # no back-off
+
+
+async def test_stale_job_at_the_limit_is_dead_and_fails_its_date(db, make_users, caplog):
+    date_id = await _running_date(db, make_users)
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, job_id, 3)
+    await recover_stale(db, _now() + timedelta(minutes=4))  # not stale yet
+    assert (await _job(db, job_id))[0] == "running"
+    with caplog.at_level(logging.WARNING):
+        await recover_stale(db, _now() + timedelta(minutes=6))
+    status, attempts, last_error, _, locked_by = await _job(db, job_id)
+    assert (status, attempts, last_error, locked_by) == ("dead", 3, "StaleJob", None)
+    [(date_status, ended_at)] = await all_(db, "SELECT status, ended_at FROM dates")
+    assert date_status == "failed" and ended_at is not None
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "date.turn" in record.getMessage() and "StaleJob" in record.getMessage()
+
+
+async def test_run_once_dispatches_and_completes(pool, deps, monkeypatch):
+    seen = []
+
+    async def handler(conn, job, got_deps):
+        # A second connection must already see the claim as committed.
+        async with pool.connection() as other:
+            seen.append((job.payload, got_deps, (await _job(other, job.id))[0]))
+        await conn.execute("UPDATE jobs SET last_error = 'handler wrote' WHERE id = %s", (job.id,))
+
+    monkeypatch.setitem(handlers.HANDLERS, "test.ok", handler)
+    async with pool.connection() as conn:
+        job_id = await enqueue(conn, "test.ok", {"n": 1}, Priority.PHOTO)
+    assert await run_once(pool, deps, "w") is True
+    assert seen == [({"n": 1}, deps, "running")]
+    async with pool.connection() as conn:
+        status, _, last_error, _, _ = await _job(conn, job_id)
+    assert (status, last_error) == ("done", "handler wrote")
+    assert await run_once(pool, deps, "w") is False
+
+
+async def test_run_once_failure_rolls_back_and_requeues(pool, deps, monkeypatch, caplog):
+    async def handler(conn, job, got_deps):
+        await conn.execute("UPDATE jobs SET payload = '{}' WHERE id = %s", (job.id,))
+        raise ValueError("secret turn text")
+
+    monkeypatch.setitem(handlers.HANDLERS, "test.boom", handler)
+    async with pool.connection() as conn:
+        job_id = await enqueue(conn, "test.boom", {"n": 1}, Priority.PHOTO)
+    with caplog.at_level(logging.WARNING):
+        assert await run_once(pool, deps, "w") is True
+    async with pool.connection() as conn:
+        status, attempts, last_error, _, _ = await _job(conn, job_id)
+        [(payload,)] = await all_(conn, "SELECT payload FROM jobs")
+    assert (status, attempts, last_error, payload) == ("queued", 1, "ValueError", {"n": 1})
+    assert "test.boom" in caplog.text and "secret" not in caplog.text
+
+
+async def test_run_once_unknown_kind_fails_the_job(pool, deps, caplog):
+    async with pool.connection() as conn:
+        job_id = await enqueue(conn, "no.such", {}, Priority.PHOTO)
+    with caplog.at_level(logging.WARNING):
+        assert await run_once(pool, deps, "w") is True
+    async with pool.connection() as conn:
+        assert (await _job(conn, job_id))[:3] == ("queued", 1, "KeyError")
+    assert "no.such" in caplog.text
+
+
+async def test_tick_runs_registered(pool, deps, monkeypatch, caplog):
+    calls = []
+
+    async def broken(*args):
+        raise RuntimeError("nope")
+
+    async def record(got_pool, got_deps, now):
+        calls.append((got_pool, got_deps, now))
+
+    monkeypatch.setattr(scheduler, "TICKS", [broken, record])
+    now = _now()
+    with caplog.at_level(logging.ERROR):
+        await scheduler.tick(pool, deps, now)
+    assert calls == [(pool, deps, now)]  # one failing tick does not stop the rest
+    assert "broken" in caplog.text and "RuntimeError" in caplog.text
+
+
+async def test_tick_recovers_stale_jobs(pool, deps):
+    async with pool.connection() as conn:
+        job_id = await enqueue(conn, "x", {}, Priority.PHOTO)
+        await claim_next(conn, "dead-worker")
+    await scheduler.tick(pool, deps, _now() + timedelta(minutes=6))
+    async with pool.connection() as conn:
+        assert (await _job(conn, job_id))[0] == "queued"
