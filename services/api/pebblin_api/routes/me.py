@@ -21,7 +21,10 @@ from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
 from pebblin_core.guards.entry import removal_notice
+from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
+from pebblin_core.persona.build import Readiness, age_on, readiness
+from pebblin_core.persona.card import DateCard
 from pebblin_core.persona.store import (
     Choice,
     Pair,
@@ -107,11 +110,6 @@ def _iso_date(value):
     return value
 
 
-def _age(born: date, today: date) -> int:
-    """Whole years. Someone born on 29 February has their birthday on 1 March in other years."""
-    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
-
-
 Guards = Annotated[EntryGuards, Depends(get_guards)]
 
 
@@ -176,7 +174,7 @@ class Basics(BaseModel):
 
 @router.put("/basics")
 async def put_basics(body: Basics, user: ConsentedUser, conn: Conn, guards: Guards) -> Saved:
-    if _age(body.birth_date, deps.utcnow().date()) < 18:
+    if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
     clean, saved = await _check_texts(conn, user.id, guards, {"first_name": body.first_name})
     await conn.execute(
@@ -483,3 +481,57 @@ async def add_tag(body: NewTag, user: ConsentedUser, conn: Conn) -> MyTag:
         {"user": user.id, "tag": body.tag_id},
     )
     return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == body.tag_id)
+
+
+# The date card. The worker builds it, because that takes a language model.
+
+
+@router.get("/readiness")
+async def get_readiness(user: CurrentUser, conn: Conn) -> Readiness:
+    return await readiness(conn, user.id)
+
+
+class CardBuild(BaseModel):
+    provisional: bool
+
+
+@router.post("/date-card/build", status_code=202)
+async def build_card(body: CardBuild, user: ConsentedUser, conn: Conn) -> None:
+    await enqueue(
+        conn,
+        "card.build",
+        {"user_id": user.id, "provisional": body.provisional},
+        Priority.CARD_BUILD,
+        dedupe_key=f"card:{user.id}",
+    )
+
+
+@router.get("/date-card")
+async def get_card(user: CurrentUser, conn: Conn) -> DateCard:
+    """404 while a build is waiting or running, so a card about to be replaced is not shown."""
+    cur = await conn.execute(
+        "SELECT card FROM date_cards WHERE user_id = %(user)s AND NOT EXISTS "
+        "(SELECT 1 FROM jobs WHERE dedupe_key = %(key)s AND status IN ('queued', 'running')) "
+        "ORDER BY version DESC LIMIT 1",
+        {"user": user.id, "key": f"card:{user.id}"},
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "Your date card is not ready yet")
+    return DateCard.model_validate(row[0])
+
+
+@router.post("/date-card/confirm", status_code=204)
+async def confirm_card(user: ConsentedUser, conn: Conn) -> None:
+    if not (await readiness(conn, user.id)).ready:
+        raise HTTPException(409, "Finish your profile first")
+    await conn.execute("UPDATE users SET onboarding_complete = true WHERE id = %s", (user.id,))
+    await deps.advance_onboarding(conn, user.id, "date-card")
+    payload = {"user_id": user.id}
+    await enqueue(
+        conn, "vectors.refresh", payload, Priority.VECTORS_REFRESH, dedupe_key=f"vectors:{user.id}"
+    )
+    # Task 23 adds the handler.
+    await enqueue(
+        conn, "drop.first", payload, Priority.DROP_PREP, dedupe_key=f"first-drop:{user.id}"
+    )

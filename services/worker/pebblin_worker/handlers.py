@@ -12,6 +12,8 @@ from psycopg.types.json import Jsonb
 
 from pebblin_core.config import Settings
 from pebblin_core.jobs import Job, Priority, enqueue
+from pebblin_core.persona.build import build_date_card
+from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import PhotoTagger, SiglipShortlister, TagResult
 
@@ -31,6 +33,7 @@ class Deps:
     settings: Settings
     llm: Any = None  # the pebblin_core.llm gateway
     cpu_models: CpuModels | None = None
+    embedder: Embedder | None = None
 
 
 # A handler commits its own writes before any NOTIFY; what it leaves open is committed
@@ -119,3 +122,20 @@ async def requeue_pending_photos(conn: AsyncConnection) -> None:
         await enqueue(
             conn, "photo.tag", {"photo_id": photo_id}, Priority.PHOTO, dedupe_key=f"tag:{photo_id}"
         )
+
+
+# card.build, vectors.refresh
+
+
+async def build_card(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await build_date_card(
+        conn, job.payload["user_id"], deps.llm, provisional=job.payload["provisional"]
+    )
+
+
+async def refresh_vectors(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await refresh_user_vectors(conn, job.payload["user_id"], deps.embedder)
+
+
+HANDLERS["card.build"] = build_card
+HANDLERS["vectors.refresh"] = refresh_vectors

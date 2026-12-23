@@ -13,6 +13,7 @@ from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
 from pebblin_core.jobs import claim_next, complete, fail
 from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.persona.vectors import BgeM3Embedder
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import SiglipShortlister
 from pebblin_core.winloop import use_selector_loop
@@ -74,13 +75,15 @@ async def main() -> None:
         nsfw=NsfwClassifier(settings.data_dir / "models" / "hub"),
         shortlister=SiglipShortlister(data_dir=settings.data_dir),
     )
+    embedder = BgeM3Embedder(data_dir=settings.data_dir)  # loads on first use
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     log.info("worker %s started", worker_id)
     try:
         async with pool.connection() as conn:
             await requeue_pending_photos(conn)
         async with httpx.AsyncClient() as http:
-            deps = Deps(settings, llm=OllamaGateway(settings, http), cpu_models=cpu_models)
+            llm = OllamaGateway(settings, http)
+            deps = Deps(settings, llm=llm, cpu_models=cpu_models, embedder=embedder)
             async with asyncio.TaskGroup() as group:
                 group.create_task(_job_loop(pool, deps, worker_id))
                 group.create_task(_tick_loop(pool, deps))
