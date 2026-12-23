@@ -4,7 +4,10 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from psycopg import AsyncConnection
+from psycopg.rows import tuple_row
 from pydantic import BaseModel
+
+from pebblin_core.dates.runner import LIVE, abort_date
 
 AiMode = Literal["scout", "ask", "off"]
 
@@ -27,3 +30,53 @@ async def on_consent_change(
 ) -> None:
     for handler in CONSENT_HANDLERS:
         await handler(conn, user_id, old, new)
+
+
+# The user's short dates with someone they are not chatting with.
+_WITHDRAWABLE = """
+SELECT d.id, d.status FROM dates d
+WHERE d.kind = 'short' AND %(user)s IN (d.user_a, d.user_b)
+  AND NOT EXISTS (
+      SELECT 1 FROM matches m JOIN chats c ON c.match_id = m.id
+      WHERE c.status = 'open'
+        AND least(m.user_a, m.user_b) = least(d.user_a, d.user_b)
+        AND greatest(m.user_a, m.user_b) = greatest(d.user_a, d.user_b))
+ORDER BY d.id
+"""
+
+
+async def on_mode_change(
+    conn: AsyncConnection, user_id: int, old: Consents, new: Consents
+) -> None:
+    """Switching to Off or Ask-me-first takes effect at once (spec 5.3): every short date of
+    the user's that has not led to an open chat is stopped, its transcript and trailer are
+    deleted, and both people's items for it become plain cards. A withdrawn date counts as
+    aborted, so the pair may have a new one later. Open chats and their premieres stay."""
+    if old.ai_mode == new.ai_mode or new.ai_mode == "scout":
+        return
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(_WITHDRAWABLE, {"user": user_id})
+    rows = await cur.fetchall()
+    if not rows:
+        return
+    for date_id, status in rows:
+        if status in LIVE:
+            await abort_date(conn, date_id)  # its next turn job then runs nothing
+    withdrawn = [date_id for date_id, status in rows if status in (*LIVE, "done")]
+    every = [date_id for date_id, _ in rows]
+    await cur.execute(
+        "UPDATE dates SET status = 'aborted', end_reason = 'withdrawn', "
+        "ended_at = coalesce(ended_at, now()) WHERE id = ANY(%s)",
+        (withdrawn,),
+    )
+    await cur.execute("DELETE FROM date_turns WHERE date_id = ANY(%s)", (every,))
+    await cur.execute("DELETE FROM trailers WHERE date_id = ANY(%s)", (every,))
+    # An item already acted on, expired or withdrawn keeps its status.
+    await cur.execute(
+        "UPDATE drop_items SET date_id = NULL, status = CASE WHEN status IN "
+        "('preparing', 'trailer') THEN 'plain' ELSE status END WHERE date_id = ANY(%s)",
+        (every,),
+    )
+
+
+CONSENT_HANDLERS.append(on_mode_change)

@@ -1,6 +1,7 @@
 """Job handlers by kind. Later tasks add theirs to `HANDLERS`."""
 
 import asyncio
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
@@ -20,6 +21,7 @@ from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, RegexPiiDetector
 from pebblin_core.guards.toxicity import ToxicityClassifier
 from pebblin_core.jobs import Job, Priority, enqueue
+from pebblin_core.matching.intents import persona_decides
 from pebblin_core.persona.build import build_date_card, current_input_hash
 from pebblin_core.persona.style_notes import update_style_notes
 from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
@@ -220,3 +222,17 @@ async def style_notes(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["style.notes"] = style_notes
+
+
+# synthetic.decide
+
+DECIDE_RNG = random.Random()  # tests replace it
+
+
+async def synthetic_decide(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """An AI persona answers a like (A19). Only the answer is stored, never the roll."""
+    payload = job.payload
+    await persona_decides(conn, payload["persona"], payload["other"], deps.settings, DECIDE_RNG)
+
+
+HANDLERS["synthetic.decide"] = synthetic_decide

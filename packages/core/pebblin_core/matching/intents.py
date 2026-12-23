@@ -1,0 +1,339 @@
+"""Pair intents: likes, private passes and the one gate to chat; AI personas' answers;
+blocks and reports.
+
+Each person has at most one intent towards each other person. Chat opens only when both are
+`interested`. The API imports this module, so it never reaches a model (A10).
+
+`act`, `persona_decides` and `block` each run in a transaction block: a savepoint when the
+caller already has a transaction open, else a transaction of their own that they commit.
+"""
+
+import random
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal
+
+from pgvector import Vector
+from psycopg import AsyncConnection
+from psycopg.rows import tuple_row
+
+from pebblin_core.activity import push
+from pebblin_core.config import Settings
+from pebblin_core.dates.runner import LIVE, abort_date
+from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.matching.modes import AiMode
+from pebblin_core.matching.synthetic import response_delay, synthetic_interested
+from pebblin_core.persona.vectors import nudge
+from pebblin_core.recs.picks import harmonic
+
+Action = Literal["like", "interested", "pass"]
+Intent = Literal["sent_agent", "interested", "passed"]
+LIKES = ("sent_agent", "interested")
+OPEN_ITEMS = ["preparing", "plain", "trailer"]
+ReportKind = Literal["user", "message", "turn", "trailer", "persona_reply"]
+
+# The two orders of a pair, for `(x, y) IN (...)`.
+_PAIR = "((%(a)s, %(b)s), (%(b)s, %(a)s))"
+_rng = random.Random()
+
+
+def date_allowed(mode_a: AiMode, mode_b: AiMode, a_liked_b: bool, b_liked_a: bool) -> bool:
+    """The pair rule (spec 5.3): a short date runs when neither side is Off and each side is
+    scouting or has already liked the other."""
+    if "off" in (mode_a, mode_b):
+        return False
+    return (mode_a == "scout" or a_liked_b) and (mode_b == "scout" or b_liked_a)
+
+
+@dataclass(frozen=True)
+class IntentResult:
+    chat_id: int | None
+    """The pair's open chat, once both are interested."""
+    start_short_date: bool
+    """The pair rule allows a short date and the pair has none: the caller starts it."""
+
+
+async def _lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
+    """Make changes to one pair take turns until the transaction ends. Two people who tap
+    at the same instant then each see the other's intent, and one of them opens the chat."""
+    low, high = sorted((a, b))
+    await conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"pair:{low}:{high}",)
+    )
+
+
+async def _ended(conn: AsyncConnection, a: int, b: int) -> bool:
+    """Blocked either way, or unmatched: both are final for the POC."""
+    cur = await conn.execute(
+        f"SELECT EXISTS (SELECT 1 FROM blocks WHERE (blocker_id, blocked_id) IN {_PAIR}) "
+        f"OR EXISTS (SELECT 1 FROM matches WHERE (user_a, user_b) IN {_PAIR} "
+        "AND status = 'unmatched')",
+        {"a": a, "b": b},
+    )
+    return (await cur.fetchone())[0]
+
+
+async def _intents(conn: AsyncConnection, a: int, b: int) -> tuple[Intent | None, Intent | None]:
+    """(a's intent towards b, b's towards a)."""
+    cur = await conn.execute(
+        f"SELECT actor_id, intent FROM pair_intents WHERE (actor_id, target_id) IN {_PAIR}",
+        {"a": a, "b": b},
+    )
+    by_actor = dict(await cur.fetchall())
+    return by_actor.get(a), by_actor.get(b)
+
+
+def _intent_for(action: Action, mode: AiMode, current: Intent | None) -> Intent:
+    """A Like is interest, except from an Ask-me-first user, for whom it sends their agent.
+    It never takes back interest already shown."""
+    if action == "pass":
+        return "passed"
+    if action == "interested" or mode != "ask" or current == "interested":
+        return "interested"
+    return "sent_agent"
+
+
+async def _open_chat(conn: AsyncConnection, a: int, b: int) -> tuple[int, bool]:
+    """(the pair's chat, whether it was opened just now). Call with the pair locked."""
+    low, high = sorted((a, b))
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'open') "
+        "ON CONFLICT DO NOTHING RETURNING id",
+        (low, high),
+    )
+    row = await cur.fetchone()
+    if row is None:  # matched already, and `_ended` has ruled out an unmatch
+        await cur.execute(
+            "SELECT c.id FROM matches m JOIN chats c ON c.match_id = m.id "
+            "WHERE least(m.user_a, m.user_b) = %s AND greatest(m.user_a, m.user_b) = %s",
+            (low, high),
+        )
+        return (await cur.fetchone())[0], False
+    # The icebreaker of their short date's trailer, if they had one.
+    await cur.execute(
+        f"SELECT t.content->>'icebreaker' FROM dates d JOIN trailers t ON t.date_id = d.id "
+        f"WHERE d.kind = 'short' AND d.status = 'done' AND (d.user_a, d.user_b) IN {_PAIR} "
+        "ORDER BY d.id DESC LIMIT 1",
+        {"a": a, "b": b},
+    )
+    icebreaker = await cur.fetchone()
+    await cur.execute(
+        "INSERT INTO chats (match_id, icebreaker, status) VALUES (%s, %s, 'open') RETURNING id",
+        (row[0], icebreaker[0] if icebreaker else None),
+    )
+    (chat_id,) = await cur.fetchone()
+    for user_id in (a, b):
+        await push(conn, user_id, "chat_opened", {"chat_id": chat_id})
+    return chat_id, True
+
+
+async def _nudge_seek(conn: AsyncConnection, actor: int, target: int) -> None:
+    """Move whom the actor seeks a step towards who the target is. Needs both vectors."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT a.seek_vec, t.self_vec FROM user_vectors a JOIN user_vectors t "
+        "ON t.user_id = %s WHERE a.user_id = %s FOR NO KEY UPDATE OF a",
+        (target, actor),
+    )
+    row = await cur.fetchone()
+    if row is None or None in row:
+        return
+    seek, liked = row
+    moved = nudge(seek.to_list(), liked.to_list())
+    await cur.execute(
+        "UPDATE user_vectors SET seek_vec = %s WHERE user_id = %s", (Vector(moved), actor)
+    )
+
+
+async def _has_short_date(conn: AsyncConnection, a: int, b: int) -> bool:
+    """A short date that counts for the pair: the one `dates_one_short_per_pair` allows."""
+    cur = await conn.execute(
+        f"SELECT EXISTS (SELECT 1 FROM dates WHERE kind = 'short' "
+        f"AND (user_a, user_b) IN {_PAIR} AND status IN ('queued', 'running', 'done'))",
+        {"a": a, "b": b},
+    )
+    return (await cur.fetchone())[0]
+
+
+async def act(
+    conn: AsyncConnection,
+    actor: int,
+    target: int,
+    action: Action,
+    *,
+    settings: Settings | None = None,
+) -> IntentResult:
+    """Record what `actor` decided about `target`. Repeating an action changes nothing.
+
+    - A pass is private: it marks the actor's open drop item acted and tells no one.
+    - When both are interested, the match and chat open once, with the icebreaker of their
+      short date's trailer if there is one, and both are told `chat_opened`.
+    - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
+      who is not chatting with them yet is told `liked_you`.
+    - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
+      delay set by `settings.synthetic_mode`: one answer per like.
+    - Nothing happens between people who blocked or unmatched each other.
+    """
+    if actor == target:
+        raise ValueError("a user cannot act on themselves")
+    if action not in ("like", "interested", "pass"):
+        raise ValueError(f"unknown action {action!r}")
+    async with conn.transaction():
+        await _lock_pair(conn, actor, target)
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT id, ai_mode, is_synthetic FROM users WHERE id IN (%s, %s)", (actor, target)
+        )
+        users = {uid: (mode, synthetic) for uid, mode, synthetic in await cur.fetchall()}
+        if len(users) < 2:
+            raise LookupError("no such user")
+        if await _ended(conn, actor, target):
+            return IntentResult(None, False)
+        (my_mode, _), (their_mode, target_synthetic) = users[actor], users[target]
+
+        mine, theirs = await _intents(conn, actor, target)
+        intent = _intent_for(action, my_mode, mine)
+        if intent != mine:
+            await cur.execute(
+                "INSERT INTO pair_intents (actor_id, target_id, intent) VALUES (%s, %s, %s) "
+                "ON CONFLICT (actor_id, target_id) "
+                "DO UPDATE SET intent = excluded.intent, updated_at = now()",
+                (actor, target, intent),
+            )
+        if intent == "passed":
+            await cur.execute(
+                "UPDATE drop_items SET status = 'acted' "
+                "WHERE user_id = %s AND target_id = %s AND status = ANY(%s)",
+                (actor, target, OPEN_ITEMS),
+            )
+            return IntentResult(None, False)
+
+        chat_id = None
+        if intent == "interested" and theirs == "interested":
+            chat_id, _ = await _open_chat(conn, actor, target)
+        if intent == "interested" and mine != "interested":
+            await _nudge_seek(conn, actor, target)
+            if chat_id is None and not target_synthetic:
+                await push(conn, target, "liked_you", {"user_id": actor})
+        if target_synthetic and mine not in LIKES and theirs is None:
+            mode = (settings or Settings()).synthetic_mode
+            await enqueue(
+                conn,
+                "synthetic.decide",
+                {"persona": target, "other": actor},
+                Priority.SYNTH_DECIDE,
+                run_after=datetime.now(UTC) + response_delay(mode, _rng),
+                dedupe_key=f"synth:{target}:{actor}",
+            )
+        allowed = date_allowed(my_mode, their_mode, True, theirs in LIKES)
+        return IntentResult(chat_id, allowed and not await _has_short_date(conn, actor, target))
+
+
+async def _pair_score(conn: AsyncConnection, a: int, b: int) -> float:
+    """How well two people suit each other from both sides, as the picks rank them."""
+    cur = await conn.execute(
+        "SELECT 1 - (x.seek_vec <=> y.self_vec), 1 - (y.seek_vec <=> x.self_vec) "
+        "FROM user_vectors x, user_vectors y WHERE x.user_id = %s AND y.user_id = %s",
+        (a, b),
+    )
+    row = await cur.fetchone()
+    return harmonic(*(s or 0.0 for s in row)) if row else 0.0  # NULL: no vector yet
+
+
+async def persona_decides(
+    conn: AsyncConnection, persona: int, other: int, settings: Settings, rng: random.Random
+) -> bool:
+    """The `synthetic.decide` job: an AI persona answers `other`'s like, once. Returns
+    whether it is interested.
+
+    A yes is the persona acting `interested`, so `other` learns of it as they would from a
+    person: a chat, or `liked_you`. A no leaves no trace. The score and the roll stay here.
+    A like taken back meanwhile, or a block, is not answered.
+    """
+    async with conn.transaction():
+        await _lock_pair(conn, persona, other)
+        cur = await conn.execute("SELECT is_synthetic FROM users WHERE id = %s", (persona,))
+        row = await cur.fetchone()
+        if row is None or not row[0] or await _ended(conn, persona, other):
+            return False
+        mine, theirs = await _intents(conn, persona, other)
+        if mine is not None or theirs not in LIKES:
+            return False
+        score = await _pair_score(conn, persona, other)
+        if not synthetic_interested(score, settings.synthetic_mode, rng):
+            return False
+        # Its `start_short_date` is not needed: `other`'s own like already offered any
+        # short date the pair rule allows.
+        await act(conn, persona, other, "interested", settings=settings)
+        return True
+
+
+async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
+    """Block someone, in effect both ways: their chat closes, any date between them stops,
+    their open drop items about each other are withdrawn, and neither can act on the other
+    again. The picks leave out blocked pairs. Nobody is told."""
+    if blocker == blocked:
+        raise ValueError("a user cannot block themselves")
+    pair = {"a": blocker, "b": blocked}
+    async with conn.transaction():
+        await _lock_pair(conn, blocker, blocked)
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "INSERT INTO blocks (blocker_id, blocked_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (blocker, blocked),
+        )
+        await cur.execute(
+            "UPDATE chats SET status = 'closed' WHERE status = 'open' AND match_id IN "
+            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR})",
+            pair,
+        )
+        await cur.execute(
+            "UPDATE drop_items SET status = 'withdrawn' "
+            f"WHERE (user_id, target_id) IN {_PAIR} AND status = ANY(%(open)s)",
+            {**pair, "open": OPEN_ITEMS},
+        )
+        await cur.execute(
+            f"SELECT id FROM dates WHERE (user_a, user_b) IN {_PAIR} AND status = ANY(%(live)s)",
+            {**pair, "live": list(LIVE)},
+        )
+        for (date_id,) in await cur.fetchall():
+            await abort_date(conn, date_id)
+
+
+# What a reporter may report: something of each kind that they were shown.
+_IN_THEIR_CHAT = (
+    "SELECT 1 FROM messages x JOIN chats c ON c.id = x.chat_id "
+    "JOIN matches m ON m.id = c.match_id "
+    "WHERE x.id = %(target)s AND %(reporter)s IN (m.user_a, m.user_b)"
+)
+_IN_THEIR_DATE = (
+    "SELECT 1 FROM {} x JOIN dates d ON d.id = x.date_id "
+    "WHERE x.id = %(target)s AND %(reporter)s IN (d.user_a, d.user_b)"
+)
+_REPORTABLE: dict[str, str] = {
+    "user": "SELECT 1 FROM users WHERE id = %(target)s AND id <> %(reporter)s",
+    "message": _IN_THEIR_CHAT,
+    "persona_reply": _IN_THEIR_CHAT + " AND x.is_ai",
+    "turn": _IN_THEIR_DATE.format("date_turns"),
+    "trailer": _IN_THEIR_DATE.format("trailers"),
+}
+
+
+async def report(
+    conn: AsyncConnection, reporter: int, target_kind: ReportKind, target_id: int, reason: str
+) -> int:
+    """Store an abuse report and return its id. Raises LookupError when the target does not
+    exist or is not something the reporter was shown. The reason is never logged."""
+    if target_kind not in _REPORTABLE:
+        raise ValueError(f"unknown report target {target_kind!r}")
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(_REPORTABLE[target_kind], {"target": target_id, "reporter": reporter})
+    if await cur.fetchone() is None:
+        raise LookupError(f"no {target_kind} {target_id} for this reporter")
+    await cur.execute(
+        "INSERT INTO abuse_reports (reporter_id, target_kind, target_id, reason) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (reporter, target_kind, target_id, reason),
+    )
+    return (await cur.fetchone())[0]
