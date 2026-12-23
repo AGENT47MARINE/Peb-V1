@@ -6,11 +6,11 @@ services:
       POSTGRES_PASSWORD: pebblin
       POSTGRES_DB: pebblin
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pebblin_pg:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pebblin -d pebblin"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U pebblin -d pebblin"]
       interval: 5s
       timeout: 3s
       retries: 20

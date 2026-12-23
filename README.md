@@ -15,4 +15,4 @@ Code lives in `C:\dev\pebblin`, runtime data in `C:\dev\pebblin-data`. Neither b
 
 `uv run pytest -m "not models" -v`
 
-Database tests are skipped while nothing listens on `127.0.0.1:5432`.
+Database tests are skipped while nothing listens on `127.0.0.1:5433`.
