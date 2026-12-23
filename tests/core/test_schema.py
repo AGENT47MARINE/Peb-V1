@@ -7,7 +7,7 @@ from psycopg.errors import UniqueViolation
 
 from helpers import all_
 from pebblin_core.config import Settings
-from pebblin_core.db import get_pool, migrate
+from pebblin_core.db import MIGRATIONS_DIR, get_pool, migrate
 
 
 def test_settings_defaults(monkeypatch):
@@ -35,10 +35,29 @@ def test_settings_read_prefixed_env_and_env_file(monkeypatch, tmp_path):
 
 async def test_migrate_idempotent(fresh_dsn):
     async with await psycopg.AsyncConnection.connect(fresh_dsn) as conn:
-        assert "0001_init.sql" in await migrate(conn)
+        assert await migrate(conn) == ["0001_init.sql", "0002_birth_date.sql"]
     # A new connection sees the first run only if it was committed.
     async with await psycopg.AsyncConnection.connect(fresh_dsn, autocommit=True) as conn:
         assert await migrate(conn) == []
+
+
+async def test_birth_date_migration_applies_on_top_of_0001(fresh_dsn):
+    async with await psycopg.AsyncConnection.connect(fresh_dsn, autocommit=True) as conn:
+        await conn.execute((MIGRATIONS_DIR / "0001_init.sql").read_text(encoding="utf-8"))
+        await conn.execute(
+            "CREATE TABLE schema_migrations "
+            "(name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+        )
+        await conn.execute("INSERT INTO schema_migrations (name) VALUES ('0001_init.sql')")
+        await conn.execute("INSERT INTO users (username, pin_hash) VALUES ('old', 'x')")
+
+        assert "0002_birth_date.sql" in await migrate(conn)
+
+        assert await all_(conn, "SELECT birth_date, birth_year FROM users") == [(None, None)]
+        await conn.execute("UPDATE users SET birth_date = '2008-02-29'")
+        assert await all_(conn, "SELECT birth_year FROM users") == [(2008,)]
+        with pytest.raises(psycopg.errors.GeneratedAlways):
+            await conn.execute("UPDATE users SET birth_year = 1990")
 
 
 async def test_get_pool_works_on_fresh_database(fresh_dsn):

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -10,7 +11,7 @@ LAT, LON = 12.935223, 77.624482
 CONSENTS = {"photo_analysis": True, "ai_mode": "scout", "watch_together": True}
 BASICS = {
     "first_name": "Asha",
-    "birth_year": 1998,
+    "birth_date": "1998-07-14",
     "gender": "woman",
     "interested_in": ["man", "nonbinary"],
     "age_min": 24,
@@ -143,7 +144,9 @@ async def test_onboarding_step_advances_and_never_goes_back(client, consented):
 async def test_basics_are_stored(client, db, consented):
     assert (await put(client, consented, "basics", BASICS)).status_code == 204
     columns = ", ".join(BASICS)
-    assert await all_(db, f"SELECT {columns} FROM users") == [tuple(BASICS.values())]
+    stored = {**BASICS, "birth_date": date(1998, 7, 14)}
+    assert await all_(db, f"SELECT {columns} FROM users") == [tuple(stored.values())]
+    assert await all_(db, "SELECT birth_year FROM users") == [(1998,)]
 
 
 async def test_emoji_first_name_kept(client, db, consented):
@@ -156,13 +159,31 @@ async def test_first_name_counts_characters(client, consented, name):
     assert (await put(client, consented, "basics", {**BASICS, "first_name": name})).status_code == 204
 
 
-async def test_under_18_422(client, db, consented, frozen_time):
-    year = frozen_time.now.year
-    response = await put(client, consented, "basics", {**BASICS, "birth_year": year - 17})
-    assert response.status_code == 422
-    assert await all_(db, "SELECT birth_year FROM users") == [(None,)]
-    response = await put(client, consented, "basics", {**BASICS, "birth_year": year - 18})
-    assert response.status_code == 204
+async def basics_on(client, clock, today: str, birth_date: str) -> int:
+    """The status of sending `birth_date` on `today`, as a user who signs up that day."""
+    clock.now = datetime.fromisoformat(today).replace(tzinfo=UTC)
+    signup = await client.post("/auth/signup", json={"username": "teen", "pin": "4321"})
+    token = signup.json()["token"]
+    (await put(client, token, "consents", CONSENTS)).raise_for_status()
+    return (await put(client, token, "basics", {**BASICS, "birth_date": birth_date})).status_code
+
+
+@pytest.mark.parametrize(
+    "today,birth_date,status",
+    [
+        ("2027-01-15T12:00", "2009-01-15", 204),  # 18th birthday today
+        ("2027-01-15T12:00", "2009-01-16", 422),  # 18th birthday tomorrow
+        ("2027-01-15T12:00", "2009-12-31", 422),  # turns 18 later this year
+        ("2027-01-15T23:59", "2009-01-16", 422),  # the date counts, not the hour
+        ("2027-02-28T12:00", "2008-02-29", 204),  # 18 (19 on 1 March)
+        ("2026-02-28T12:00", "2008-02-29", 422),  # no 29 February: still 17
+        ("2026-03-01T12:00", "2008-02-29", 204),
+    ],
+)
+async def test_must_be_18_today(client, db, frozen_time, today, birth_date, status):
+    assert await basics_on(client, frozen_time, today, birth_date) == status
+    saved = date.fromisoformat(birth_date) if status == 204 else None
+    assert await all_(db, "SELECT birth_date FROM users") == [(saved,)]
 
 
 @pytest.mark.parametrize(
@@ -172,7 +193,13 @@ async def test_under_18_422(client, db, consented, frozen_time):
         {"first_name": "   "},
         {"first_name": "a" * 31},
         {"first_name": "a\u0000b"},
-        {"birth_year": 1800},
+        {"birth_date": "1899-12-31"},
+        {"birth_date": "2001-02-29"},
+        {"birth_date": "1998-13-01"},
+        {"birth_date": "14-07-1998"},
+        {"birth_date": "1998-07-14T00:00:00"},
+        {"birth_date": 900000000},
+        {"birth_date": None},
         {"gender": "other"},
         {"interested_in": []},
         {"interested_in": ["woman", "other"]},

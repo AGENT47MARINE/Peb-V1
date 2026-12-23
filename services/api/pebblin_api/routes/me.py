@@ -1,12 +1,20 @@
 """The signed-in user's own account. Coordinates are never logged."""
 
-from datetime import datetime, timedelta
+import re
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, HTTPException, Request
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from pebblin_api import deps
 from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
@@ -80,6 +88,18 @@ async def put_consents(body: Consents, user: CurrentUser, conn: Conn) -> Consent
 Gender = Literal["woman", "man", "nonbinary"]
 
 
+def _iso_date(value):
+    """Only `YYYY-MM-DD`: pydantic alone would also take timestamps and midnight datetimes."""
+    if not (isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value)):
+        raise ValueError("expected YYYY-MM-DD")
+    return value
+
+
+def _age(born: date, today: date) -> int:
+    """Whole years. Someone born on 29 February has their birthday on 1 March in other years."""
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
 class Basics(BaseModel):
     first_name: Annotated[
         str,
@@ -88,7 +108,7 @@ class Basics(BaseModel):
             strip_whitespace=True, min_length=1, max_length=30, pattern=r"^[^\x00]*$"
         ),
     ]
-    birth_year: Annotated[int, Field(ge=1900)]
+    birth_date: Annotated[date, BeforeValidator(_iso_date), Field(ge=date(1900, 1, 1))]
     gender: Gender
     interested_in: Annotated[set[Gender], Field(min_length=1)]
     age_min: Annotated[int, Field(ge=18, le=99)]
@@ -104,15 +124,14 @@ class Basics(BaseModel):
 
 @router.put("/basics", status_code=204)
 async def put_basics(body: Basics, user: ConsentedUser, conn: Conn) -> None:
-    # Only the year is asked for, so this is the age reached during the current year.
-    if deps.utcnow().year - body.birth_year < 18:
+    if _age(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
     await conn.execute(
-        "UPDATE users SET first_name = %s, birth_year = %s, gender = %s, interested_in = %s, "
+        "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, interested_in = %s, "
         "age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
         (
             body.first_name,
-            body.birth_year,
+            body.birth_date,
             body.gender,
             [g for g in get_args(Gender) if g in body.interested_in],
             body.age_min,
