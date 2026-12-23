@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from pebblin_api.routes import auth, me
+from pebblin_api.routes import auth, me, photos
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
+from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.winloop import use_selector_loop
 
 use_selector_loop()
@@ -23,7 +24,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     app = FastAPI(title="PEBBLIN", lifespan=lifespan)
     app.state.settings = settings
+    app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # loads on first use
     app.include_router(auth.router)
     app.include_router(me.router)
     app.include_router(me.cities_router)
+    app.include_router(photos.router)
     return app

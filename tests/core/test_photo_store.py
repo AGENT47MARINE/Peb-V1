@@ -1,0 +1,101 @@
+import io
+from pathlib import Path
+
+import pytest
+from PIL import ExifTags, Image
+
+from pebblin_core.photos.cpu_models import NsfwClassifier
+from pebblin_core.photos.store import (
+    UnsupportedImage,
+    delete_photo,
+    photo_path,
+    photo_url,
+    reencode,
+    save_photo,
+)
+
+
+def jpeg(size=(40, 20), color=(200, 30, 30), **save) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, "JPEG", **save)
+    return out.getvalue()
+
+
+@pytest.fixture
+def gps_jpeg() -> bytes:
+    """A 40x20 JPEG with a GPS position, a camera name, XMP and "turn me 90 degrees"."""
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    exif[ExifTags.Base.Model] = "SecretPhone"
+    gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+    gps[ExifTags.GPS.GPSLatitudeRef] = "N"
+    gps[ExifTags.GPS.GPSLatitude] = (12.0, 58.0, 17.0)
+    return jpeg(exif=exif, xmp=b"<x:xmpmeta>SecretPhone</x:xmpmeta>")
+
+
+def test_reencode_strips_gps(gps_jpeg):
+    assert ExifTags.IFD.GPSInfo in Image.open(io.BytesIO(gps_jpeg)).getexif()
+
+    out = reencode(gps_jpeg)
+
+    img = Image.open(io.BytesIO(out))
+    assert img.format == "WEBP"
+    assert dict(img.getexif()) == {}
+    assert not {"exif", "xmp", "icc_profile"} & set(img.info)
+    assert b"SecretPhone" not in out
+    assert img.size == (20, 40)  # the orientation was applied before it was dropped
+
+
+@pytest.mark.parametrize(("size", "expected"), [((2000, 1000), (768, 384)), ((100, 50), (100, 50))])
+def test_reencode_limits_the_longest_side_without_enlarging(size, expected):
+    assert Image.open(io.BytesIO(reencode(jpeg(size)))).size == expected
+
+
+def test_reencode_keeps_transparency():
+    out = io.BytesIO()
+    Image.new("RGBA", (10, 10), (0, 0, 0, 0)).save(out, "PNG")
+    assert Image.open(io.BytesIO(reencode(out.getvalue()))).mode == "RGBA"
+
+
+@pytest.mark.parametrize("data", [b"", b"not a photo", jpeg((400, 400))[:200]])
+def test_reencode_rejects_what_is_not_a_whole_image(data):
+    with pytest.raises(UnsupportedImage):
+        reencode(data)
+
+
+def test_save_photo_writes_under_data_dir(settings, tmp_path):
+    settings = settings.model_copy(update={"data_dir": tmp_path})
+    data = reencode(jpeg())
+
+    path = Path(save_photo(settings, data))
+
+    assert path.parent == tmp_path / "photos"
+    assert path.suffix == ".webp"
+    assert path.read_bytes() == data
+    assert str(path) == photo_path(settings, path.stem)
+    assert photo_url(str(path)) == f"/photos/{path.stem}"
+    assert save_photo(settings, data) != str(path)
+
+    delete_photo(str(path))
+    assert not path.exists()
+    delete_photo(str(path))  # already gone
+
+
+def test_photos_dir_not_synced(settings):
+    assert "onedrive" not in str(settings.data_dir).lower()
+
+
+@pytest.mark.parametrize(("score", "flagged"), [(0.79, False), (0.8, True), (0.99, True)])
+def test_nsfw_threshold(monkeypatch, score, flagged):
+    classifier = NsfwClassifier()
+    monkeypatch.setattr(classifier, "score", lambda img: score)
+    assert classifier.is_nsfw(b"") is flagged
+
+
+@pytest.mark.models
+def test_nsfw_model_passes_a_plain_picture():
+    classifier = NsfwClassifier()
+    score = classifier.score(reencode(jpeg((384, 384), (40, 120, 200))))
+    assert 0 <= score < 0.5
+    assert not classifier.is_nsfw(reencode(jpeg()))
+    assert str(classifier._model.device) == "cpu"

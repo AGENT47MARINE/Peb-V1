@@ -28,6 +28,7 @@ dependencies = [
     "en-core-web-sm",
     "gliner",
     "datasets",
+    "python-multipart>=0.0.37",
 ]
 
 [dependency-groups]
