@@ -11,6 +11,8 @@ from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
 
+MAX_ATTEMPTS = 3
+
 
 class Priority(IntEnum):
     """Lowest number runs first."""
@@ -85,7 +87,7 @@ async def complete(conn: AsyncConnection, job_id: int) -> None:
     )
 
 
-async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int = 3) -> None:
+async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int = MAX_ATTEMPTS) -> None:
     """Requeue with back-off, or mark the job dead. `error` is logged: pass the class name only."""
     async with conn.transaction(), conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
@@ -114,9 +116,22 @@ async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int
 
 
 async def recover_stale(conn: AsyncConnection, now: datetime) -> None:
-    """Requeue jobs left running for more than 5 minutes, e.g. by a crashed worker."""
-    await conn.execute(
-        "UPDATE jobs SET status = 'queued', locked_by = NULL, updated_at = %(now)s "
-        "WHERE status = 'running' AND updated_at < %(now)s - interval '5 minutes'",
-        {"now": now},
-    )
+    """Recover jobs left running for more than 5 minutes, e.g. by a crashed worker.
+
+    A job with attempts left is requeued. One that has used them all goes through `fail`,
+    so a job that keeps killing the worker ends dead.
+    """
+    stale = "status = 'running' AND updated_at < %(now)s - interval '5 minutes'"
+    params = {"now": now, "max": MAX_ATTEMPTS}
+    async with conn.transaction(), conn.cursor(row_factory=tuple_row) as cur:
+        await cur.execute(
+            f"SELECT id FROM jobs WHERE {stale} AND attempts >= %(max)s FOR UPDATE SKIP LOCKED",
+            params,
+        )
+        for (job_id,) in await cur.fetchall():
+            await fail(conn, job_id, "StaleJob")
+        await cur.execute(
+            "UPDATE jobs SET status = 'queued', locked_by = NULL, updated_at = %(now)s "
+            f"WHERE {stale} AND attempts < %(max)s",
+            params,
+        )

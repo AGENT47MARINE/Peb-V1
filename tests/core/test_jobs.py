@@ -165,6 +165,41 @@ async def test_recover_stale(db):
     assert (status, locked_by) == ("queued", None)
 
 
+async def _claim_times(conn, job_id, times):
+    """Claim the job `times` times, requeueing it in between as a crash recovery would."""
+    for attempt in range(times):
+        if attempt:
+            await conn.execute("UPDATE jobs SET status = 'queued' WHERE id = %s", (job_id,))
+        assert (await claim_next(conn, "w")).attempts == attempt + 1
+
+
+async def test_stale_job_under_the_limit_is_requeued(db, make_users):
+    date_id = await _running_date(db, make_users)
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, job_id, 2)
+    await recover_stale(db, _now() + timedelta(minutes=6))
+    status, attempts, _, _, locked_by = await _job(db, job_id)
+    assert (status, attempts, locked_by) == ("queued", 2, None)
+    assert await all_(db, "SELECT status FROM dates") == [("running",)]
+    assert (await claim_next(db, "w", now=_now() + timedelta(minutes=7))).id == job_id  # no back-off
+
+
+async def test_stale_job_at_the_limit_is_dead_and_fails_its_date(db, make_users, caplog):
+    date_id = await _running_date(db, make_users)
+    job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, job_id, 3)
+    await recover_stale(db, _now() + timedelta(minutes=4))  # not stale yet
+    assert (await _job(db, job_id))[0] == "running"
+    with caplog.at_level(logging.WARNING):
+        await recover_stale(db, _now() + timedelta(minutes=6))
+    status, attempts, last_error, _, locked_by = await _job(db, job_id)
+    assert (status, attempts, last_error, locked_by) == ("dead", 3, "StaleJob", None)
+    [(date_status, ended_at)] = await all_(db, "SELECT status, ended_at FROM dates")
+    assert date_status == "failed" and ended_at is not None
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "date.turn" in record.getMessage() and "StaleJob" in record.getMessage()
+
+
 async def test_run_once_dispatches_and_completes(pool, deps, monkeypatch):
     seen = []
 
