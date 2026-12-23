@@ -395,6 +395,27 @@ def test_pair_sentences_need_each_side():
     assert unsupported_claims("Sinhagad came up.", A_chai, B_chai, only_a) == []
 
 
+TREK = [
+    stored(0, "I'm planning a trek to Sinhagad next month, a proper trip."),
+    stored(1, "Nice, I love trekking too."),
+]
+
+
+def test_pair_rule_covers_only_the_clause_the_pair_word_governs():
+    # In TREK, trekking is on each side (a's card, b's line); Sinhagad on a's side only.
+    assert unsupported_claims("You both mentioned Sinhagad.", A_chai, B_chai, TREK) == ["Sinhagad"]
+    # A clause with its own subject is about that person, not the pair.
+    trip = "You both love trekking, with Asha planning a Sinhagad trip."
+    assert unsupported_claims(trip, A_chai, B_chai, TREK) == []
+    trek = "You both love cricket, with Asha planning a trek."
+    assert unsupported_claims(trek, A_chai, B_chai, TREK) == ["cricket"]
+    # No verb to hang the pair word on: the whole sentence is about the pair (fail safe).
+    verbless = "Chai for both, and a Sinhagad trek for Asha."
+    assert unsupported_claims(verbless, A_chai, B_chai, TREK) == ["Sinhagad"]
+    # Without a pair word nothing changes: one card alone is not support.
+    assert unsupported_claims("Ravi loves cricket.", A_chai, B_chai, []) == ["cricket"]
+
+
 def test_output_models_are_light():
     # The API's views may import them (A10, A33): no language-model package, no spaCy.
     code = (

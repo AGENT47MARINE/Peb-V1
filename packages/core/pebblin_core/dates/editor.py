@@ -241,8 +241,9 @@ _NOT_CLAIMS = frozenset(
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
-_EACH_SIDE = re.compile(r"\b(?:both|you two|each of you|neither)\b", re.IGNORECASE)
-"""A sentence about the pair: each claim must hold for each side on its own."""
+_PAIR_WORDS = re.compile(r"\b(?:both|you two|each of you|neither)\b", re.IGNORECASE)
+"""Words that make a clause about the pair: each claim in it must hold for each side."""
+_VERBS = ("VERB", "AUX")
 
 
 def _sentences(text: str) -> list[str]:
@@ -286,9 +287,48 @@ def _is_gerund(token) -> bool:
 def _describes(token) -> bool:
     """A describing adjective: a predicate or a modifier, or joined to one ("vegetarian
     and adventurous")."""
-    while token.dep_ == "conj" and token.head is not token:
+    while token.dep_ == "conj" and token.head.i != token.i:
         token = token.head
     return token.dep_ in ("acomp", "amod")
+
+
+def _head_verb(token):
+    """The verb that governs `token`, or None. A pair word on a noun ("both of you") climbs
+    through the noun to its verb."""
+    while token.pos_ not in _VERBS:
+        if token.head.i == token.i:  # the root; spaCy makes a new Token on each access
+            return None
+        token = token.head
+    return token
+
+
+def _has_own_subject(token) -> bool:
+    return token.pos_ in _VERBS and any(c.dep_ in ("nsubj", "nsubjpass") for c in token.children)
+
+
+def _clause(verb) -> set[int]:
+    """The token indices of `verb`'s clause: its subtree, less any clause inside it with a
+    subject of its own ("with Asha planning a trek" is about Asha, not the pair)."""
+    kept: set[int] = set()
+    stack = [verb]
+    while stack:
+        token = stack.pop()
+        kept.add(token.i)
+        stack += [child for child in token.children if not _has_own_subject(child)]
+    return kept
+
+
+def _pair_scope(doc) -> set[int]:
+    """The token indices that pair words govern: empty without a pair word, the whole
+    sentence when the parse gives no verb to hang one on (fail safe)."""
+    scope: set[int] = set()
+    for match in _PAIR_WORDS.finditer(doc.text):
+        span = doc.char_span(match.start(), match.end(), alignment_mode="expand")
+        verb = _head_verb(span.root) if span is not None else None
+        if verb is None:
+            return set(range(len(doc)))
+        scope |= _clause(verb)
+    return scope
 
 
 def _claims(doc, skip: set[str]) -> list:
@@ -315,7 +355,7 @@ def unsupported_claims(
 ) -> list[str]:
     """The claim words of `why_click` (nouns, gerunds, describing adjectives) without
     support, case-insensitively and singular or plural. A word is supported when it is on
-    both cards or in the transcript; in a sentence about the pair ("both", "you two", "each
+    both cards or in the transcript; in a clause about the pair ("both", "you two", "each
     of you", "neither"), it must be on each side's own card or in its own lines. Whether
     the word is meant the same way ("you both hate chai") is not checked."""
     skip = {"a", "b"} | {
@@ -332,9 +372,10 @@ def unsupported_claims(
 
     found: list[str] = []
     for sentence in _sentences(why_click):
-        each_side = bool(_EACH_SIDE.search(sentence))
-        for token in _claims(_nlp()(sentence), skip):
-            if not supported(token, each_side) and token.text not in found:
+        doc = _nlp()(sentence)
+        paired = _pair_scope(doc)
+        for token in _claims(doc, skip):
+            if not supported(token, token.i in paired) and token.text not in found:
                 found.append(token.text)
     return found
 
