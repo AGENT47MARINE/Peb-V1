@@ -87,13 +87,15 @@ def _dedupe(spans: list[PiiSpan]) -> list[PiiSpan]:
 # An Indian PIN code: six digits, the first 1 to 8, optionally spaced "560 038".
 _PIN = re.compile(r"(?<!\d)(?<!\d[.,])[1-8]\d{2}\s?\d{3}(?![.,]?\d)")
 # The same six digits are often money or a count, so what comes before decides.
+_SEP = r"[\s,:.(\-–—]"  # what people put between a place and its PIN
+_PLACE = "|".join(sorted(PLACES, key=len, reverse=True))
+# A state, "India" or a state code may follow the city: "Pune, India - 411038", "Noida, UP".
 _PLACE_BEFORE = re.compile(
-    # A state code may sit between the city and the PIN: "Noida, UP 201301".
-    rf"\b(?:{'|'.join(sorted(PLACES, key=len, reverse=True))})(?:[\s,-]+(?-i:[A-Z]{{2}}))?[\s,:-]*$",
+    rf"\b(?:{_PLACE})(?:{_SEP}+(?:{_PLACE}|india))*(?:{_SEP}+(?-i:[A-Z]{{2}}))?{_SEP}*$",
     re.IGNORECASE,
 )
 _LABEL_BEFORE = re.compile(
-    r"\b(?:pin\s?code|pin|zip|address)(?:\s+is)?[\s,:-]*$", re.IGNORECASE
+    rf"\b(?:pin\s?code|pin|zip|address)(?:\s+is)?{_SEP}*$", re.IGNORECASE
 )
 _CUE = (
     r"(?:road|rd|street|st|salai|\w*nagar|marg|colony|layout|sector|apartments|apts|society|lane"
@@ -118,7 +120,7 @@ _HAS_CUE = re.compile(rf"\b{_CUE}\b|\bno\.|#", re.IGNORECASE)
 _LOCALITY_BEFORE = re.compile(
     rf"(?:\b(?i:{_CUE})(?:\s+\d{{1,3}})?"
     r"|\b\w{2,}(?i:pur|puram|pura|pally|palli|halli|abad|wadi|ganj|gunj|palya|pet|garh)"
-    r"|\b(?!(?:Rs|INR|Rupees)\b)[A-Z][a-z]+)(?:[\s,-]+[A-Z]{2})?[\s,:-]*$"
+    rf"|\b(?!(?:Rs|INR|Rupees)\b)[A-Z][a-z]+)(?:{_SEP}+[A-Z]{{2}})?{_SEP}*$"
 )
 # A full stop after "No", "St" or "Rd" does not end the clause.
 _CLAUSE_END = re.compile(r"[!?\n]|(?<=[a-z0-9]{3})\.(?=\s)")
@@ -127,7 +129,13 @@ _CLAUSE_END = re.compile(r"[!?\n]|(?<=[a-z0-9]{3})\.(?=\s)")
 def _addresses(text: str):
     """(start, end) of each address, found from its PIN code backwards."""
     for pin in _PIN.finditer(text):
-        clause = max((m.end() for m in _CLAUSE_END.finditer(text, 0, pin.start())), default=0)
+        clause = 0
+        for stop in _CLAUSE_END.finditer(text, 0, pin.start()):
+            # The stop in "Pune. 411001" belongs to the address.
+            if text[stop.end() : pin.start()].strip() or not _PLACE_BEFORE.search(
+                text[: stop.end()]
+            ):
+                clause = stop.end()
         clause = max(clause, pin.start() - 120)
         before = text[clause : pin.start()]
         anchor = _PLACE_BEFORE.search(before) or _LABEL_BEFORE.search(before)
@@ -135,7 +143,10 @@ def _addresses(text: str):
             anchor = _LOCALITY_BEFORE.search(before)
         if anchor:
             starts = [m.start() for p in _ADDRESS_STARTS if (m := p.search(before))]
-            yield clause + min([anchor.start(), *starts]), pin.end()
+            end = pin.end()
+            if before.rstrip().endswith("(") and text.startswith(")", end):
+                end += 1
+            yield clause + min([anchor.start(), *starts]), end
 
 
 _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [

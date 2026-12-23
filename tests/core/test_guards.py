@@ -396,7 +396,7 @@ def test_brand_mention_is_not_self_ref(text):
         ("14 park street kolkata 700016", None),
         ("Pune - 411001", None),
         ("I stay on mg road bangalore 560001", "mg road bangalore 560001"),
-        ("Bengaluru, Karnataka 560038", "Karnataka 560038"),
+        ("Bengaluru, Karnataka 560038", None),
         ("12, 4th Cross, Jayanagar 560041", None),
         ("MG Road, Smalltown 570001", None),
         ("pin code - 560038", None),
@@ -437,3 +437,23 @@ def test_not_a_pin_code_address(text):
 def test_self_ref_within_window(text):
     spans = det_with_ml_fake(["Zorvex"]).find(text)
     assert [s.self_ref for s in spans] == [True]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "B-204, Sai Apartments, Andheri West, Mumbai – 400053",
+        "12, Anna Salai, Chennai – 600002",
+        "14 park street, kolkata (700016)",
+        "flat 4, MG Road, Pune. 411001",
+        "Kothrud, Pune, Maharashtra, India - 411038",
+        "Chennai, India 600002",
+    ],
+)
+def test_address_separators_and_country(text):
+    (span,) = det().find(text)
+    assert span.kind == "address"
+    assert span.text.endswith(text[-12:])  # reaches the PIN, and any closing bracket
+    assert not OutputChecker(det()).check(text, []).ok
+    clean = check_entry(text, det(), inj(0), tox(0)).clean
+    assert not any(c.isdigit() for c in clean[-8:])
