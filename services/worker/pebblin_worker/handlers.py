@@ -1,13 +1,29 @@
 """Job handlers by kind. Later tasks add theirs to `HANDLERS`."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from psycopg import AsyncConnection
+from psycopg.rows import tuple_row
+from psycopg.types.json import Jsonb
 
 from pebblin_core.config import Settings
-from pebblin_core.jobs import Job
+from pebblin_core.jobs import Job, Priority, enqueue
+from pebblin_core.persona.build import build_date_card, current_input_hash
+from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
+from pebblin_core.photos.cpu_models import NsfwClassifier
+from pebblin_core.photos.tagging import PhotoTagger, SiglipShortlister, TagResult
+
+
+@dataclass
+class CpuModels:
+    """The in-process models. Each loads on first use."""
+
+    nsfw: NsfwClassifier
+    shortlister: SiglipShortlister
 
 
 @dataclass
@@ -16,7 +32,8 @@ class Deps:
 
     settings: Settings
     llm: Any = None  # the pebblin_core.llm gateway
-    cpu_models: Any = None
+    cpu_models: CpuModels | None = None
+    embedder: Embedder | None = None
 
 
 # A handler commits its own writes before any NOTIFY; what it leaves open is committed
@@ -24,3 +41,132 @@ class Deps:
 Handler = Callable[[AsyncConnection, Job, Deps], Awaitable[None]]
 
 HANDLERS: dict[str, Handler] = {}
+
+# photo.tag
+
+# Pending photos whose owner allows analysis.
+_TO_TAG = """
+SELECT p.id, p.user_id, p.path FROM interest_photos p JOIN users u ON u.id = p.user_id
+WHERE p.status = 'pending' AND coalesce((u.consents->>'photo_analysis')::boolean, false)
+"""
+
+
+async def tag_photo(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """Suggest tags for one interest photo.
+
+    The photo may be deleted, or the consent withdrawn, before or while the models run:
+    then nothing is stored.
+    """
+    photo_id = job.payload["photo_id"]
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(f"{_TO_TAG} AND p.id = %s", (photo_id,))
+        row = await cur.fetchone()
+    if row is None:
+        return
+    _, user_id, path = row
+    try:
+        img = await asyncio.to_thread(Path(path).read_bytes)
+    except FileNotFoundError:  # being deleted right now
+        return
+    # No transaction is open while the models run.
+    tagger = PhotoTagger(deps.cpu_models.nsfw, deps.cpu_models.shortlister, deps.llm)
+    await _store_tags(conn, user_id, photo_id, await tagger.tag(img))
+
+
+async def _store_tags(
+    conn: AsyncConnection, user_id: int, photo_id: int, result: TagResult
+) -> None:
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        # The lock a consent change takes, so it cannot slip between this check and the writes.
+        await cur.execute(
+            "SELECT coalesce((consents->>'photo_analysis')::boolean, false) FROM users "
+            "WHERE id = %s FOR NO KEY UPDATE",
+            (user_id,),
+        )
+        row = await cur.fetchone()
+        if row is None or not row[0]:
+            return
+        await cur.execute(
+            "UPDATE interest_photos SET status = %s, caption = %s "
+            "WHERE id = %s AND status = 'pending'",
+            (result.status, result.caption, photo_id),
+        )
+        if cur.rowcount == 0 or result.status != "tagged":
+            return
+        for tag_id in result.tag_ids:
+            # A tag the user has already accepted or rejected keeps that verdict.
+            await cur.execute(
+                "INSERT INTO photo_tags (user_id, photo_id, tag_id, status, source) "
+                "VALUES (%(user)s, %(photo)s, %(tag)s, coalesce("
+                "(SELECT status FROM photo_tags WHERE user_id = %(user)s AND tag_id = %(tag)s "
+                "LIMIT 1), 'suggested'), 'photo')",
+                {"user": user_id, "photo": photo_id, "tag": tag_id},
+            )
+        # Task 18's activity helper will also notify; until then only the row is written.
+        await cur.execute(
+            "INSERT INTO activity (user_id, kind, payload) VALUES (%s, 'tags_ready', %s)",
+            (user_id, Jsonb({"photo_id": photo_id})),
+        )
+
+
+HANDLERS["photo.tag"] = tag_photo
+
+
+async def requeue_pending_photos(conn: AsyncConnection) -> None:
+    """Queue every pending photo that has no live job, e.g. because its job died."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(_TO_TAG)
+    for photo_id, _, _ in await cur.fetchall():
+        await enqueue(
+            conn, "photo.tag", {"photo_id": photo_id}, Priority.PHOTO, dedupe_key=f"tag:{photo_id}"
+        )
+
+
+# card.build, vectors.refresh
+
+MAX_BUILDS = 3  # in one job, while the inputs keep changing
+
+
+async def _release_key(conn: AsyncConnection, job_id: int) -> bool:
+    """Let later requests queue their own job, and return this job's latest `provisional`.
+
+    Done before any input is read. It waits for a request that has joined this job to
+    commit, so what that request wrote is read too.
+    """
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "UPDATE jobs SET dedupe_key = NULL WHERE id = %s "
+            "RETURNING (payload->>'provisional')::boolean",
+            (job_id,),
+        )
+        (provisional,) = await cur.fetchone()
+    return provisional
+
+
+async def build_card(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """Build until the card matches the inputs as they are now (A32)."""
+    user_id = job.payload["user_id"]
+    provisional = await _release_key(conn, job.id)
+    for _ in range(MAX_BUILDS):
+        card = await build_date_card(conn, user_id, deps.llm, provisional=provisional)
+        if await current_input_hash(conn, user_id) == card.hash:
+            return
+    await enqueue(
+        conn,
+        "card.build",
+        {"user_id": user_id, "provisional": provisional},
+        Priority.CARD_BUILD,
+        dedupe_key=f"card:{user_id}:r{job.id}",
+    )
+
+
+async def refresh_vectors(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await _release_key(conn, job.id)
+    await refresh_user_vectors(conn, job.payload["user_id"], deps.embedder)
+
+
+HANDLERS["card.build"] = build_card
+HANDLERS["vectors.refresh"] = refresh_vectors

@@ -6,13 +6,18 @@ import os
 import socket
 from datetime import UTC, datetime
 
+import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
 from pebblin_core.jobs import claim_next, complete, fail
+from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.persona.vectors import BgeM3Embedder
+from pebblin_core.photos.cpu_models import NsfwClassifier
+from pebblin_core.photos.tagging import SiglipShortlister
 from pebblin_core.winloop import use_selector_loop
-from pebblin_worker.handlers import HANDLERS, Deps
+from pebblin_worker.handlers import HANDLERS, CpuModels, Deps, requeue_pending_photos
 from pebblin_worker.scheduler import tick
 
 IDLE_SECONDS = 1.0
@@ -66,13 +71,22 @@ async def _tick_loop(pool: AsyncConnectionPool, deps: Deps) -> None:
 async def main() -> None:
     settings = Settings()
     pool = await get_pool(settings)
-    deps = Deps(settings)
+    cpu_models = CpuModels(
+        nsfw=NsfwClassifier(settings.data_dir / "models" / "hub"),
+        shortlister=SiglipShortlister(data_dir=settings.data_dir),
+    )
+    embedder = BgeM3Embedder(data_dir=settings.data_dir)  # loads on first use
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     log.info("worker %s started", worker_id)
     try:
-        async with asyncio.TaskGroup() as group:
-            group.create_task(_job_loop(pool, deps, worker_id))
-            group.create_task(_tick_loop(pool, deps))
+        async with pool.connection() as conn:
+            await requeue_pending_photos(conn)
+        async with httpx.AsyncClient() as http:
+            llm = OllamaGateway(settings, http)
+            deps = Deps(settings, llm=llm, cpu_models=cpu_models, embedder=embedder)
+            async with asyncio.TaskGroup() as group:
+                group.create_task(_job_loop(pool, deps, worker_id))
+                group.create_task(_tick_loop(pool, deps))
     finally:
         await pool.close()
 

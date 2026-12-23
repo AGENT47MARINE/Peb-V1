@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _LOCAL_DSN = "postgresql://pebblin:pebblin@127.0.0.1:5433"
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_PIXELS = 40_000_000
 
 
 class Settings(BaseSettings):
@@ -24,8 +26,10 @@ class Settings(BaseSettings):
     drop_hour: int = 21
     drop_prep_hours: int = 2
     synthetic_mode: Literal["demo", "realistic"] = "demo"
-    city_center: tuple[float, float] = (12.9716, 77.5946)  # (lat, lon), Bengaluru
+    city_center: tuple[float, float] = (19.0760, 72.8777)  # (lat, lon), Mumbai
     city_radius_km: float = 15
     premiere_line_seconds: float = 3.5
     invite_seconds: int = 60
     p50_turn_seconds: float = 6.0
+    max_photo_bytes: int = MAX_PHOTO_BYTES  # per uploaded photo
+    max_photo_pixels: int = MAX_PHOTO_PIXELS  # width times height

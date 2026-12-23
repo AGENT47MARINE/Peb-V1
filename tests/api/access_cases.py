@@ -27,7 +27,13 @@ class Owned:
     params: dict = field(default_factory=dict)  # fills the path template
 
 
-ACCESS_CASES: list[AccessCase] = []
+ACCESS_CASES: list[AccessCase] = [
+    AccessCase("GET", "/photos/{key}", "owned_profile_photo"),
+    AccessCase("GET", "/photos/{key}", "owned_interest_photo"),
+    AccessCase("DELETE", "/me/profile-photos/{photo_id}", "owned_profile_photo"),
+    AccessCase("DELETE", "/me/interest-photos/{photo_id}", "owned_interest_photo"),
+    AccessCase("PATCH", "/me/tags/{photo_tag_id}", "owned_tag", body={"status": "accepted"}),
+]
 
 
 def unregistered_routes(app, cases: list[AccessCase]) -> set[tuple[str, str]]:

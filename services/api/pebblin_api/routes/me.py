@@ -4,7 +4,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, get_args
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 from pydantic import (
@@ -18,8 +18,28 @@ from pydantic import (
 
 from pebblin_api import deps
 from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
+from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
+from pebblin_core.guards.entry import removal_notice
+from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
+from pebblin_core.persona.build import Readiness, age_on, readiness
+from pebblin_core.persona.card import DateCard
+from pebblin_core.persona.refresh import (
+    profile_changed,
+    request_card_build,
+    request_vectors_refresh,
+)
+from pebblin_core.persona.store import (
+    Choice,
+    Pair,
+    add_never_share,
+    load_pet_peeves,
+    load_prompts,
+    load_quickfire,
+    set_field,
+)
+from pebblin_core.taxonomy import Tag, load_taxonomy
 
 LOCATION_CHANGES = 2  # in any LOCATION_WINDOW, outside dev mode
 LOCATION_WINDOW = timedelta(hours=24)
@@ -95,9 +115,44 @@ def _iso_date(value):
     return value
 
 
-def _age(born: date, today: date) -> int:
-    """Whole years. Someone born on 29 February has their birthday on 1 March in other years."""
-    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+Guards = Annotated[EntryGuards, Depends(get_guards)]
+
+
+class Saved(BaseModel):
+    removed_notice: list[str]
+
+
+class EntryRejected(Exception):
+    """A text `check_entry` refused. The app answers 422 `{field, message}`."""
+
+    def __init__(self, field: str, message: str):
+        self.field, self.message = field, message
+
+
+_REJECTIONS = {
+    "instruction": "Describe yourself; don't give your agent instructions",
+    "abuse": "Let's keep it kind",
+}
+
+
+async def _check_texts(
+    conn: Conn, user_id: int, guards: EntryGuards, texts: dict[str, str]
+) -> tuple[dict[str, str], Saved]:
+    """The clean text of each field. What was cut out is added to never-share.
+
+    One refused field refuses them all, before anything is written.
+    """
+    clean, removed = {}, []
+    for field, result in zip(texts, await guards.check(list(texts.values()))):
+        if result.rejected:
+            raise EntryRejected(field, _REJECTIONS[result.rejected])
+        # An emoji alone is a fine name, so this applies only where something was cut.
+        if result.removed and not any(c.isalnum() for c in result.clean):
+            raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
+        clean[field] = result.clean
+        removed += result.removed
+    await add_never_share(conn, user_id, removed)
+    return clean, Saved(removed_notice=removal_notice(removed))
 
 
 class Basics(BaseModel):
@@ -122,15 +177,16 @@ class Basics(BaseModel):
         return self
 
 
-@router.put("/basics", status_code=204)
-async def put_basics(body: Basics, user: ConsentedUser, conn: Conn) -> None:
-    if _age(body.birth_date, deps.utcnow().date()) < 18:
+@router.put("/basics")
+async def put_basics(body: Basics, user: ConsentedUser, conn: Conn, guards: Guards) -> Saved:
+    if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
+    clean, saved = await _check_texts(conn, user.id, guards, {"first_name": body.first_name})
     await conn.execute(
         "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, interested_in = %s, "
         "age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
         (
-            body.first_name,
+            clean["first_name"],
             body.birth_date,
             body.gender,
             [g for g in get_args(Gender) if g in body.interested_in],
@@ -141,6 +197,8 @@ async def put_basics(body: Basics, user: ConsentedUser, conn: Conn) -> None:
         ),
     )
     await deps.advance_onboarding(conn, user.id, "basics")
+    await profile_changed(conn, user.id)
+    return saved
 
 
 class GpsLocation(BaseModel):
@@ -192,9 +250,293 @@ async def put_location(
                 user.id,
             ),
         )
+        await profile_changed(conn, user.id)  # the card names the region
     await deps.advance_onboarding(conn, user.id, "location")
 
 
 @cities_router.get("/cities")
 async def cities(user: CurrentUser) -> list[City]:
     return list(load_cities().values())
+
+
+# Profile answers. Each save replaces the whole answer and keeps the earlier version.
+
+
+def _text(max_length: int):
+    """Free text, as it will be checked. Postgres cannot store the NUL."""
+    return StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=max_length, pattern=r"^[^\x00]*$"
+    )
+
+
+def _known_and_distinct(ids: list[str], bank: dict) -> None:
+    if len(set(ids)) != len(ids) or not set(ids) <= bank.keys():
+        raise HTTPException(422, "Unknown or repeated id")
+
+
+async def _save(conn: Conn, user_id: int, path: str, value, step: str | None = None) -> None:
+    await set_field(conn, user_id, path, value, "user")
+    if step:
+        await deps.advance_onboarding(conn, user_id, step)
+    await profile_changed(conn, user_id)
+
+
+class PromptAnswer(BaseModel):
+    prompt_id: str
+    answer: Annotated[str, _text(300)]
+
+
+@router.put("/prompts")
+async def put_prompts(
+    body: Annotated[list[PromptAnswer], Field(min_length=3, max_length=8)],
+    user: ConsentedUser,
+    conn: Conn,
+    guards: Guards,
+) -> Saved:
+    ids = [a.prompt_id for a in body]
+    _known_and_distinct(ids, load_prompts())
+    texts = {f"prompts.{a.prompt_id}": a.answer for a in body}
+    clean, saved = await _check_texts(conn, user.id, guards, texts)
+    answers = [{"prompt_id": i, "answer": clean[f"prompts.{i}"]} for i in ids]
+    await _save(conn, user.id, "prompts", answers, "prompts")
+    return saved
+
+
+class QuickfireAnswer(BaseModel):
+    pair_id: str
+    choice: Literal["left", "right"]
+
+
+@router.put("/quickfire", status_code=204)
+async def put_quickfire(
+    body: Annotated[list[QuickfireAnswer], Field(min_length=15, max_length=15)],
+    user: ConsentedUser,
+    conn: Conn,
+) -> None:
+    _known_and_distinct([a.pair_id for a in body], load_quickfire())
+    await _save(conn, user.id, "quickfire", [a.model_dump() for a in body], "quickfire")
+
+
+@router.put("/pet-peeves", status_code=204)
+async def put_pet_peeves(
+    body: Annotated[list[str], Field(min_length=3, max_length=3)],
+    user: ConsentedUser,
+    conn: Conn,
+) -> None:
+    _known_and_distinct(body, load_pet_peeves())
+    await _save(conn, user.id, "pet_peeves", body)
+
+
+@router.put("/hot-takes")
+async def put_hot_takes(
+    body: Annotated[list[Annotated[str, _text(120)]], Field(max_length=2)],
+    user: ConsentedUser,
+    conn: Conn,
+    guards: Guards,
+) -> Saved:
+    texts = {f"hot_takes.{i}": take for i, take in enumerate(body)}
+    clean, saved = await _check_texts(conn, user.id, guards, texts)
+    await _save(conn, user.id, "hot_takes", list(clean.values()))
+    return saved
+
+
+class Dealbreakers(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kids: Literal["want", "dont_want", "open"]
+    smoking: Literal["yes", "no", "sometimes"]
+    intent: Literal["long_term", "casual", "figuring_out"]
+
+
+@router.put("/dealbreakers", status_code=204)
+async def put_dealbreakers(body: Dealbreakers, user: ConsentedUser, conn: Conn) -> None:
+    await _save(conn, user.id, "dealbreakers", body.model_dump(), "dealbreakers")
+
+
+class Topic(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    on: bool
+    # May be blank, which means no line.
+    line: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=120, pattern=r"^[^\x00]*$")
+    ] | None
+
+
+class Share(BaseModel):
+    """What the agent may talk about. There is no religion topic, and no other key is taken."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    work: Topic
+    family: Topic
+    past_relationships: Topic
+
+
+@router.put("/share")
+async def put_share(body: Share, user: ConsentedUser, conn: Conn, guards: Guards) -> Saved:
+    topics = body.model_dump()
+    texts = {f"share.{name}.line": t["line"] for name, t in topics.items() if t["line"]}
+    clean, saved = await _check_texts(conn, user.id, guards, texts)
+    for name, topic in topics.items():
+        topic["line"] = clean.get(f"share.{name}.line")
+    await _save(conn, user.id, "topics", topics, "share")
+    return saved
+
+
+# The fixed banks to choose from, served beside the cities.
+
+
+@cities_router.get("/prompts")
+async def prompts(user: CurrentUser) -> list[Choice]:
+    return list(load_prompts().values())
+
+
+@cities_router.get("/quickfire")
+async def quickfire(user: CurrentUser) -> list[Pair]:
+    return list(load_quickfire().values())
+
+
+@cities_router.get("/pet-peeves")
+async def pet_peeves(user: CurrentUser) -> list[Choice]:
+    return list(load_pet_peeves().values())
+
+
+# Interest tags. A user sees one chip per tag, however many photos showed it.
+
+
+class MyTag(BaseModel):
+    id: int
+    tag_id: str
+    label: str
+    category: str
+    status: Literal["suggested", "accepted", "rejected"]
+
+
+async def _my_tags(conn: Conn, user_id: int) -> list[MyTag]:
+    # A tag added by hand speaks for its chip: it outlives the photos.
+    cur = await conn.execute(
+        "SELECT DISTINCT ON (tag_id) id, tag_id, status FROM photo_tags WHERE user_id = %s "
+        "ORDER BY tag_id, source <> 'manual', id",
+        (user_id,),
+    )
+    taxonomy = load_taxonomy()
+    return [
+        MyTag(
+            id=row_id,
+            tag_id=tag_id,
+            label=taxonomy[tag_id].label,
+            category=taxonomy[tag_id].category,
+            status=status,
+        )
+        for row_id, tag_id, status in await cur.fetchall()
+        if tag_id in taxonomy
+    ]
+
+
+async def _lock_tags(conn: Conn, user_id: int) -> None:
+    """Tag writes, tagging and consent changes take turns for one user."""
+    await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
+
+
+@cities_router.get("/taxonomy")
+async def taxonomy(user: CurrentUser) -> list[Tag]:
+    return list(load_taxonomy().values())
+
+
+@router.get("/tags")
+async def get_tags(user: CurrentUser, conn: Conn) -> list[MyTag]:
+    return await _my_tags(conn, user.id)
+
+
+class TagReview(BaseModel):
+    status: Literal["accepted", "rejected"]
+
+
+# CurrentUser: it only ever touches the caller's own rows.
+@router.patch("/tags/{photo_tag_id}")
+async def review_tag(photo_tag_id: int, body: TagReview, user: CurrentUser, conn: Conn) -> MyTag:
+    await _lock_tags(conn, user.id)
+    cur = await conn.execute(
+        "UPDATE photo_tags SET status = %s WHERE user_id = %s AND tag_id = "
+        "(SELECT tag_id FROM photo_tags WHERE id = %s AND user_id = %s) RETURNING tag_id",
+        (body.status, user.id, photo_tag_id, user.id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "No such tag")
+    await profile_changed(conn, user.id)
+    return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == row[0])
+
+
+class NewTag(BaseModel):
+    tag_id: str
+
+
+@router.post("/tags", status_code=201)
+async def add_tag(body: NewTag, user: ConsentedUser, conn: Conn) -> MyTag:
+    if body.tag_id not in load_taxonomy():
+        raise HTTPException(422, "Unknown tag")
+    await _lock_tags(conn, user.id)
+    await conn.execute(
+        "UPDATE photo_tags SET status = 'accepted' WHERE user_id = %s AND tag_id = %s",
+        (user.id, body.tag_id),
+    )
+    await conn.execute(
+        "INSERT INTO photo_tags (user_id, tag_id, status, source) "
+        "SELECT %(user)s, %(tag)s, 'accepted', 'manual' WHERE NOT EXISTS "
+        "(SELECT 1 FROM photo_tags WHERE user_id = %(user)s AND tag_id = %(tag)s "
+        "AND source = 'manual')",
+        {"user": user.id, "tag": body.tag_id},
+    )
+    await profile_changed(conn, user.id)
+    return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == body.tag_id)
+
+
+# The date card. The worker builds it, because that takes a language model.
+
+
+@router.get("/readiness")
+async def get_readiness(user: CurrentUser, conn: Conn) -> Readiness:
+    return await readiness(conn, user.id)
+
+
+class CardBuild(BaseModel):
+    provisional: bool
+
+
+@router.post("/date-card/build", status_code=202)
+async def build_card(body: CardBuild, user: ConsentedUser, conn: Conn) -> None:
+    await request_card_build(conn, user.id, provisional=body.provisional)
+
+
+@router.get("/date-card")
+async def get_card(user: CurrentUser, conn: Conn) -> DateCard:
+    """404 while a build is waiting or running, so a card about to be replaced is not shown."""
+    cur = await conn.execute(
+        "SELECT card FROM date_cards WHERE user_id = %(user)s AND NOT EXISTS "
+        "(SELECT 1 FROM jobs WHERE kind = 'card.build' AND payload->>'user_id' = %(user)s::text "
+        "AND status IN ('queued', 'running')) ORDER BY version DESC LIMIT 1",
+        {"user": user.id},
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "Your date card is not ready yet")
+    return DateCard.model_validate(row[0])
+
+
+@router.post("/date-card/confirm", status_code=204)
+async def confirm_card(user: ConsentedUser, conn: Conn) -> None:
+    if not (await readiness(conn, user.id)).ready:
+        raise HTTPException(409, "Finish your profile first")
+    await conn.execute("UPDATE users SET onboarding_complete = true WHERE id = %s", (user.id,))
+    await deps.advance_onboarding(conn, user.id, "date-card")
+    await request_vectors_refresh(conn, user.id)
+    # Task 23 adds the handler.
+    await enqueue(
+        conn,
+        "drop.first",
+        {"user_id": user.id},
+        Priority.DROP_PREP,
+        dedupe_key=f"first-drop:{user.id}",
+    )
