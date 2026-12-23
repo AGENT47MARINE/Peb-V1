@@ -3,11 +3,13 @@ import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import psycopg
 import pytest
 from PIL import Image
 
-from helpers import all_
+from helpers import TEST_DSN, all_
 from photo_fixtures import picture, set_consents, upload
+from webp import webp_bomb, webp_decoders  # noqa: F401  (fixture)
 
 
 def auth(token: str) -> dict:
@@ -73,6 +75,8 @@ async def test_nsfw_profile_photo_rejected(client, db, consented, tmp_data_dir, 
 
 KINDS = ["profile-photos", "interest-photos"]
 MB = 1024 * 1024
+TOO_LARGE = "That photo is too large. Try a smaller one."
+NOT_A_PHOTO = "That file isn't a photo we can read"
 
 
 def image_bytes(format: str, size=(32, 24), mode="RGB") -> bytes:
@@ -91,7 +95,20 @@ async def test_a_huge_picture_in_a_small_file_is_refused(client, consented, tmp_
         response = await upload(client, consented, kind, data)
 
     assert response.status_code == 422
+    assert response.json() == {"detail": TOO_LARGE}
     assert [w for w in caught if w.category is Image.DecompressionBombWarning] == []
+    assert stored_files(tmp_data_dir) == set()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_webp_with_a_huge_canvas_is_refused_unopened(
+    client, consented, tmp_data_dir, webp_decoders, kind
+):
+    response = await upload(client, consented, kind, webp_bomb(16_000))
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": TOO_LARGE}
+    assert webp_decoders == []
     assert stored_files(tmp_data_dir) == set()
 
 
@@ -164,7 +181,8 @@ async def test_the_byte_cap_is_for_the_photo_itself(app, client, consented, tmp_
 
 async def test_the_pixel_cap_comes_from_settings(app, client, consented, tmp_data_dir):
     app.state.settings = app.state.settings.model_copy(update={"max_photo_pixels": 32 * 24 - 1})
-    assert (await upload(client, consented, "profile-photos")).status_code == 422
+    response = await upload(client, consented, "profile-photos")
+    assert (response.status_code, response.json()) == (422, {"detail": TOO_LARGE})
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -172,6 +190,7 @@ async def test_a_file_that_is_not_an_image_is_refused(client, consented, tmp_dat
     response = await upload(client, consented, kind, b"%PDF-1.7 not a photo")
 
     assert response.status_code == 422
+    assert response.json() == {"detail": NOT_A_PHOTO}
     assert stored_files(tmp_data_dir) == set()
 
 
@@ -209,6 +228,44 @@ async def test_interest_upload_403_without_consent(client, db, token, tmp_data_d
 
     assert await all_(db, "SELECT 1 FROM interest_photos") == []
     assert await all_(db, "SELECT 1 FROM jobs") == []
+    assert stored_files(tmp_data_dir) == set()
+
+
+@pytest.fixture
+def reencoded(monkeypatch) -> list:
+    """What the routes asked to have decoded."""
+    calls = []
+
+    def spy(data, **limits):
+        calls.append(data)
+        return data
+
+    monkeypatch.setattr("pebblin_api.routes.photos.reencode", spy)
+    return calls
+
+
+async def test_interest_upload_decodes_nothing_without_consent(
+    client, token, tmp_data_dir, reencoded
+):
+    assert (await upload(client, token, "interest-photos")).status_code == 403
+    await set_consents(client, token, False)
+    assert (await upload(client, token, "interest-photos")).status_code == 403
+
+    assert reencoded == []
+
+
+async def test_consent_switched_off_during_an_upload_still_refuses_it(
+    client, db, consented, tmp_data_dir, monkeypatch
+):
+    def switch_off_then_decode(data, **limits):
+        with psycopg.connect(TEST_DSN, autocommit=True) as conn:
+            conn.execute("""UPDATE users SET consents = '{"photo_analysis": false}'""")
+        return data
+
+    monkeypatch.setattr("pebblin_api.routes.photos.reencode", switch_off_then_decode)
+
+    assert (await upload(client, consented, "interest-photos")).status_code == 403
+    assert await all_(db, "SELECT 1 FROM interest_photos") == []
     assert stored_files(tmp_data_dir) == set()
 
 

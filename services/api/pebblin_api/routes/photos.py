@@ -17,6 +17,7 @@ from pebblin_core.config import Settings
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents
 from pebblin_core.photos.store import (
+    ImageTooLarge,
     UnsupportedImage,
     delete_photo,
     photo_path,
@@ -45,17 +46,24 @@ async def _reencoded(file: UploadFile, settings: Settings) -> bytes:
         return await asyncio.to_thread(
             reencode, await file.read(), max_pixels=settings.max_photo_pixels
         )
+    except ImageTooLarge:
+        raise HTTPException(422, "That photo is too large. Try a smaller one.") from None
     except UnsupportedImage:
         raise HTTPException(422, "That file isn't a photo we can read") from None
 
 
-async def _lock_user(conn: AsyncConnection, user_id: int) -> bool:
-    """Make this user's uploads and consent changes take turns. Return photo_analysis."""
-    cur = await conn.execute(
-        "SELECT coalesce((consents->>'photo_analysis')::boolean, false) FROM users "
-        "WHERE id = %s FOR NO KEY UPDATE",
-        (user_id,),
-    )
+_PHOTO_ANALYSIS = (
+    "SELECT coalesce((consents->>'photo_analysis')::boolean, false) FROM users WHERE id = %s"
+)
+
+
+async def _photo_analysis(conn: AsyncConnection, user_id: int, *, lock: bool = False) -> bool:
+    """Whether the user allows photo analysis.
+
+    `lock` makes this user's uploads and consent changes take turns until the commit.
+    """
+    query = f"{_PHOTO_ANALYSIS} FOR NO KEY UPDATE" if lock else _PHOTO_ANALYSIS
+    cur = await conn.execute(query, (user_id,))
     (allowed,) = await cur.fetchone()
     return allowed
 
@@ -74,7 +82,7 @@ async def add_profile_photo(
     if await asyncio.to_thread(request.app.state.nsfw.is_nsfw, img):
         raise HTTPException(422, "This photo can't be used")
 
-    await _lock_user(conn, user.id)
+    await _photo_analysis(conn, user.id, lock=True)  # only the lock is wanted here
     cur = await conn.execute(
         "SELECT count(*), coalesce(max(position) + 1, 0) FROM profile_photos WHERE user_id = %s",
         (user.id,),
@@ -98,9 +106,13 @@ async def add_profile_photo(
 async def add_interest_photo(
     file: UploadFile, user: CurrentUser, conn: Conn, request: Request
 ) -> Photo:
+    # Checked before decoding anything, and again under the lock: it may change meanwhile.
+    off = HTTPException(403, "Photo analysis is off")
+    if not await _photo_analysis(conn, user.id):
+        raise off
     img = await _reencoded(file, request.app.state.settings)
-    if not await _lock_user(conn, user.id):
-        raise HTTPException(403, "Photo analysis is off")
+    if not await _photo_analysis(conn, user.id, lock=True):
+        raise off
     cur = await conn.execute("SELECT count(*) FROM interest_photos WHERE user_id = %s", (user.id,))
     (count,) = await cur.fetchone()
     if count >= MAX_INTEREST_PHOTOS:

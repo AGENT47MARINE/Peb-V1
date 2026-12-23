@@ -1,12 +1,17 @@
 import io
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 
 import pytest
 from PIL import ExifTags, Image
 
+from webp import webp_bomb, webp_decoders  # noqa: F401  (fixture)
+
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.store import (
+    ImageTooLarge,
     UnsupportedImage,
     delete_photo,
     photo_path,
@@ -88,7 +93,7 @@ def test_reencode_refuses_other_formats(format):
         reencode(encoded(format))
 
 
-@pytest.mark.parametrize("size", [(8000, 5001), (10_000, 10_000), (15_000, 15_000)])
+@pytest.mark.parametrize("size", [(8000, 5001), (6400, 6400), (10_000, 10_000), (15_000, 15_000)])
 def test_reencode_refuses_too_many_pixels_without_decoding(monkeypatch, size):
     data = encoded("PNG", size, mode="1")
 
@@ -98,9 +103,35 @@ def test_reencode_refuses_too_many_pixels_without_decoding(monkeypatch, size):
     monkeypatch.setattr("PIL.ImageFile.ImageFile.load", decode)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        with pytest.raises(UnsupportedImage):
+        with pytest.raises(ImageTooLarge):
             reencode(data)
     assert caught == []
+
+
+def test_a_large_photo_under_the_cap_is_accepted_without_a_warning():
+    """In a new process: pytest undoes warning filters that are installed at import."""
+    script = """
+import io, warnings
+warnings.simplefilter("always")
+from PIL import Image
+from pebblin_core.photos.store import reencode
+
+out = io.BytesIO()
+Image.new("1", (6000, 5000)).save(out, "PNG")
+reencode(out.getvalue())
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert (run.returncode, run.stderr) == (0, "")
+
+
+@pytest.mark.parametrize("side", [6400, 16_000])
+def test_an_oversized_webp_canvas_is_never_allocated(webp_decoders, side):
+    with pytest.raises(ImageTooLarge):
+        reencode(webp_bomb(side))
+    assert webp_decoders == []
+
+    reencode(encoded("WEBP"))
+    assert webp_decoders  # the spy is on the path Pillow takes
 
 
 def test_reencode_pixel_cap_is_inclusive():

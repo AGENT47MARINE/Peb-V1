@@ -9,6 +9,7 @@ from pebblin_api.routes import auth, me, photos
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
 from pebblin_core.photos.cpu_models import NsfwClassifier
+from pebblin_core.photos.store import limit_pillow
 from pebblin_core.winloop import use_selector_loop
 
 use_selector_loop()
@@ -25,6 +26,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     app = FastAPI(title="PEBBLIN", lifespan=lifespan)
     app.state.settings = settings
+    limit_pillow(settings.max_photo_pixels)
     app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # loads on first use
     app.add_middleware(UploadLimit)
     app.include_router(auth.router)
