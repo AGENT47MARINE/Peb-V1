@@ -281,6 +281,30 @@ async def test_withheld_line_stays_hidden_across_jobs(pool, db, pair):
     assert ATTACK not in a_turn_4
 
 
+async def test_an_injection_like_final_line_is_marked(pool, db, pair):
+    """No next turn will check the last line, so the date's end checks it."""
+    attack = TurnOutput(inner_thought="x", response=ATTACK, interest_delta=0, wants_to_end=False)
+    injection = Score(lambda text: 0.99 if text == ATTACK else 0.0)
+    date_id = await start(pool, "short", *pair)  # runs to 8 turns: nobody wants to end
+    await run_all(pool, worker(FakeLLM([*map(line, range(7)), attack]), stub_guards(injection)))
+    assert (await date_row(db, date_id))[:2] == ("done", "max_turns")
+    marked = await all_(
+        db,
+        "SELECT idx FROM date_turns WHERE date_id = %s AND guard_events ? %s",
+        (date_id, runner.WITHHELD_LINE),
+    )
+    assert marked == [(7,)]
+
+
+async def test_a_clean_final_line_is_not_marked(pool, db, pair):
+    # Just under the engine's threshold of 0.9.
+    injection = Score(lambda text: 0.89)
+    date_id = await start(pool, "short", *pair)
+    await run_all(pool, worker(FakeLLM(list(map(line, range(8)))), stub_guards(injection)))
+    events = await all_(db, "SELECT guard_events FROM date_turns WHERE date_id = %s", (date_id,))
+    assert len(events) == 8 and all(runner.WITHHELD_LINE not in e for (e,) in events)
+
+
 async def test_worker_and_run_date_pick_the_same_fallbacks(pool, db, pair):
     a, b = pair
     for uid in pair:

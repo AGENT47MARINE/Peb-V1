@@ -39,6 +39,11 @@ CARD_WAIT_SECONDS = 15
 MAX_CARD_WAITS = 40
 """Turn 0 waits this many times for fresh cards, about 10 minutes, then the date fails."""
 
+WITHHELD_LINE = "withheld_line"
+"""Marks, in a turn's private `guard_events`, a last line that the date's end found to be an
+injection. No next turn checks a last line, so the app withholds it as it would one that
+the next turn withheld."""
+
 DoneHandler = Callable[[AsyncConnection, int], Awaitable[None]]
 DONE_HANDLERS: dict[str, DoneHandler] = {}
 """What happens when a date of each kind is done. Later tasks register theirs. A handler
@@ -292,6 +297,7 @@ async def run_turn(
     turn 0 ran on, so an edit made during the date does not change it.
     """
     from pebblin_core.dates.engine import next_turn, stop_reason, turn_rng
+    from pebblin_core.guards.injection import INJECTION_THRESHOLD
 
     async with conn.transaction():
         cur = conn.cursor(row_factory=dict_row)
@@ -321,10 +327,14 @@ async def run_turn(
         ns_a = await never_share_for(conn, date["user_a"])
         ns_b = await never_share_for(conn, date["user_b"])
 
-    # No transaction is open while the model runs.
+    # No transaction is open while the models run.
     turn = await next_turn(
         llm, guards, spec, card_a, card_b, ns_a, ns_b, history, turn_rng(spec, idx)
     )
-    if await _save_turn(conn, date, spec, turn, stop_reason(spec, [*history, turn])):
+    end = stop_reason(spec, [*history, turn])
+    if end is not None and guards.injection.score(turn.response) >= INJECTION_THRESHOLD:
+        # Saved in the transaction that ends the date.
+        turn = turn.model_copy(update={"guard_events": [*turn.guard_events, WITHHELD_LINE]})
+    if await _save_turn(conn, date, spec, turn, end):
         async with conn.transaction():  # after the commit, so a stream finds the row
             await notify(conn, f"date:{date_id}", idx=idx)

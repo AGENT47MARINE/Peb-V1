@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from pebblin_api import sse
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core.dates.prompts import WITHHELD
+from pebblin_core.dates.runner import WITHHELD_LINE
 
 router = APIRouter(prefix="/dates")
 
@@ -60,8 +61,9 @@ async def visible_turns(
 ) -> tuple[str, list[TurnView]]:
     """The date's status, and the turns after index `after` that may be shown.
 
-    While the date runs, its newest line is held back: only the next turn checks it for
-    injection. A line withheld from the other agent is withheld here too.
+    A line is checked for injection by the next turn, or, if it is the last, as the date
+    ends. So the newest line is held back unless the date is done; an aborted or failed
+    date never had it checked. A line found to be an injection is withheld here too.
     """
     cur = conn.cursor(row_factory=dict_row)
     # Status first: a finished date has all its turns committed with that status.
@@ -69,13 +71,14 @@ async def visible_turns(
     row = await cur.fetchone()
     status = row["status"] if row else "aborted"  # deleted with its user
     await cur.execute(
-        "SELECT id, idx, speaker, response, flagged_invented, withheld_input "
-        "FROM date_turns WHERE date_id = %s ORDER BY idx",
-        (date_id,),
+        "SELECT id, idx, speaker, response, flagged_invented, withheld_input, "
+        "guard_events ? %s AS withheld_line FROM date_turns WHERE date_id = %s ORDER BY idx",
+        (WITHHELD_LINE, date_id),
     )
     rows = await cur.fetchall()
     withheld = {r["idx"] - 1 for r in rows if r["withheld_input"]}
-    if status in LIVE:
+    withheld |= {r["idx"] for r in rows if r["withheld_line"]}
+    if status != "done":
         rows = rows[:-1]
     return status, [
         TurnView(
