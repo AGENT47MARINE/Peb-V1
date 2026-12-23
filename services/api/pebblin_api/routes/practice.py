@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict
 
-from pebblin_api.deps import Conn, CurrentUser
+from pebblin_api.deps import Conn, CurrentUser, advance_onboarding
 from pebblin_core.dates.runner import start_date
 from pebblin_core.geo import distance_band
 from pebblin_core.persona import build
@@ -87,8 +87,9 @@ class Practice(BaseModel):
 
 @router.post("/practice")
 async def start_practice(body: NewPractice, user: CurrentUser, conn: Conn) -> Practice:
+    # The lock makes a user's starts take turns, so a double tap finds the first one's date.
     cur = await conn.execute(
-        "SELECT ai_mode, birth_date FROM users WHERE id = %s", (user.id,)
+        "SELECT ai_mode, birth_date FROM users WHERE id = %s FOR NO KEY UPDATE", (user.id,)
     )
     ai_mode, birth_date = await cur.fetchone()
     if ai_mode == "off":
@@ -97,8 +98,18 @@ async def start_practice(body: NewPractice, user: CurrentUser, conn: Conn) -> Pr
         raise HTTPException(409, "Finish your profile first")
     if not await _suited(conn, user.id, body.persona_id):
         raise HTTPException(404, "No such persona")
-    # The user is side "a": readiness looks for their practice date there.
-    return Practice(date_id=await start_date(conn, "practice", user.id, body.persona_id))
+    cur = await conn.execute(
+        "SELECT id FROM dates WHERE kind = 'practice' AND user_a = %s AND user_b = %s "
+        "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1",
+        (user.id, body.persona_id),
+    )
+    if live := await cur.fetchone():
+        (date_id,) = live
+    else:
+        # The user is side "a": readiness looks for their practice date there.
+        date_id = await start_date(conn, "practice", user.id, body.persona_id)
+    await advance_onboarding(conn, user.id, "practice")
+    return Practice(date_id=date_id)
 
 
 class Correction(BaseModel):

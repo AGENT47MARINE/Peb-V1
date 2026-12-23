@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 from types import SimpleNamespace
 
@@ -93,6 +94,34 @@ async def test_practice_puts_the_tester_on_side_a(client, db, token, tester, mak
     assert await all_(db, "SELECT priority FROM jobs WHERE kind = 'date.turn'") == [
         (Priority.PRACTICE_TURN,)
     ]
+
+
+async def test_a_double_tap_starts_one_date(client, db, token, tester, make_persona):
+    persona = await make_persona()
+    responses = await asyncio.gather(*(start(client, token, persona) for _ in range(2)))
+    assert [r.status_code for r in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    assert await all_(db, "SELECT count(*) FROM dates") == [(1,)]
+    assert await all_(db, "SELECT count(*) FROM jobs WHERE kind = 'date.turn'") == [(1,)]
+
+
+async def test_a_retry_returns_the_live_date_and_a_finished_one_can_be_repeated(
+    client, db, token, tester, make_persona
+):
+    persona, other = await make_persona(), await make_persona(km=2)
+    first = (await start(client, token, persona)).json()
+    assert await all_(db, "SELECT onboarding_step FROM users WHERE id = %s", (tester,)) == [
+        ("practice",)
+    ]
+    await db.execute("UPDATE dates SET status = 'running'")
+    await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (tester,))
+    assert (await start(client, token, persona)).json() == first
+    assert await all_(db, "SELECT onboarding_step FROM users WHERE id = %s", (tester,)) == [
+        ("practice",)
+    ]
+    assert (await start(client, token, other)).json() != first
+    await db.execute("UPDATE dates SET status = 'done'")
+    assert (await start(client, token, persona)).json() != first
 
 
 async def test_practice_409_when_off(client, db, token, tester, make_persona):
