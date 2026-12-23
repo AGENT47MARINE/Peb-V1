@@ -15,6 +15,7 @@ dependencies = [
     "httpx",
     "pydantic>=2",
     "pydantic-settings",
+    "pyyaml",
     "argon2-cffi",
     "rapidfuzz",
     "numpy",
