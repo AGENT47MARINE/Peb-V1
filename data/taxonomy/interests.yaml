@@ -172,7 +172,6 @@
 - {id: maps, label: "Maps", category: object, synonyms: ["globe"]}
 - {id: dog, label: "Dog", category: object, synonyms: ["puppy"]}
 - {id: cat, label: "Cat", category: object, synonyms: ["kitten"]}
-- {id: fish_tank, label: "Fish tank", category: object, synonyms: []}
 - {id: pet_bird, label: "Pet bird", category: object, synonyms: ["parrot"]}
 - {id: horse, label: "Horse", category: object, synonyms: []}
 - {id: golden_hour, label: "Golden hour", category: aesthetic, synonyms: ["warm evening light"]}
@@ -225,12 +224,10 @@
 - {id: biryani, label: "Biryani", category: food, synonyms: []}
 - {id: thali, label: "Thali", category: food, synonyms: ["platter meal"]}
 - {id: curry, label: "Curry", category: food, synonyms: []}
-- {id: paneer_dishes, label: "Paneer dishes", category: food, synonyms: ["paneer"]}
 - {id: dal_and_rice, label: "Dal and rice", category: food, synonyms: ["lentils"]}
 - {id: flatbread, label: "Flatbread", category: food, synonyms: ["roti", "paratha"]}
 - {id: momos, label: "Momos", category: food, synonyms: ["dumplings"]}
 - {id: noodles, label: "Noodles", category: food, synonyms: ["ramen"]}
-- {id: sushi, label: "Sushi", category: food, synonyms: []}
 - {id: pizza, label: "Pizza", category: food, synonyms: []}
 - {id: pasta, label: "Pasta", category: food, synonyms: []}
 - {id: burger, label: "Burger", category: food, synonyms: []}
@@ -247,8 +244,6 @@
 - {id: ice_cream, label: "Ice cream", category: food, synonyms: ["gelato", "kulfi"]}
 - {id: indian_sweets, label: "Indian sweets", category: food, synonyms: ["mithai"]}
 - {id: fresh_fruit, label: "Fresh fruit", category: food, synonyms: ["mango"]}
-- {id: seafood, label: "Seafood", category: food, synonyms: ["fish dish"]}
-- {id: barbecue, label: "Barbecue", category: food, synonyms: ["grill"]}
 - {id: cheese_board, label: "Cheese board", category: food, synonyms: ["cheese"]}
 - {id: home_cooked_meal, label: "Home-cooked meal", category: food, synonyms: ["home cooking"]}
 - {id: novels, label: "Novels", category: media, synonyms: ["fiction"]}
@@ -274,7 +269,7 @@
 - {id: audiobooks, label: "Audiobooks", category: media, synonyms: []}
 - {id: magazines, label: "Magazines", category: media, synonyms: []}
 - {id: newspaper_crossword, label: "Newspaper crossword", category: media, synonyms: ["crosswords"]}
-- {id: classical_music, label: "Classical music", category: media, synonyms: ["Hindustani", "Carnatic"]}
+- {id: classical_music, label: "Classical music", category: media, synonyms: []}
 - {id: indie_music, label: "Indie music", category: media, synonyms: []}
 - {id: rock_music, label: "Rock music", category: media, synonyms: []}
 - {id: pop_music, label: "Pop music", category: media, synonyms: []}

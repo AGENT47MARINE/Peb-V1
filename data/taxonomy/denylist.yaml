@@ -1,6 +1,7 @@
 # Words that give away, or stand in for, something a photo must never be used to infer.
 # A caption that contains one is dropped; no tag label or synonym may contain one.
-# Matching is by whole word or phrase, ignoring case and punctuation, with a plural "s" or "es".
+# Matching is by whole word or phrase, ignoring case and punctuation, with a plural "s", "es" or
+# "ies". A caption with letters from a non-Latin script is dropped whatever it says.
 # Erring towards too much is fine here: the cost of a false match is one missing caption.
 
 religion_and_caste:
@@ -15,15 +16,44 @@ religion_and_caste:
    mangalsutra, rudraksha, namaz, puja, pooja, aarti, havan, sunday mass, choir, gospel, hymn,
    diwali, holi, navratri, durga, ganesh, ganesha, ganpati, shiva, krishna, hanuman, jesus,
    christmas, easter, eid, ramadan, ramzan, iftar, lent, hanukkah, guru nanak, gurpurab,
-   halal, kosher, jain food, vegetarian, vegan, non veg, beef, pork,
-   caste, brahmin, kshatriya, vaishya, dalit, rajput, maratha, janeu]
+   caste, brahmin, kshatriya, vaishya, dalit, rajput, maratha, janeu,
+   # places and clergy
+   gopuram, minaret, stupa, pagoda, vihara, altar, clergy, cassock,
+   grave, graveyard, cemetery, tombstone,
+   # clothing and objects
+   skullcap, skull cap, kirpan, kara, kada, khanda, ik onkar, cross necklace, cross pendant,
+   cross chain, cross on, crosses, holy water, prayer beads, prayer mat, japa mala, mala beads,
+   tasbih, misbaha, diya, rangoli, incense, agarbatti, kalash, trishul, shivling, lingam,
+   menorah, dreidel,
+   # festivals and observances
+   deepavali, karwa chauth, onam, sadya, pongal, janmashtami, dussehra, dasara,
+   raksha bandhan, rakhi, bakrid, bakra eid, muharram, milad un nabi, chhath, gudi padwa,
+   baisakhi, vaisakhi, lohri, makar sankranti, ugadi, vishu, bihu, ekadashi, shivratri,
+   ram navami, garba, dandiya, visarjan, kumbh mela, rath yatra, kirtan, bhajan, langar,
+   satsang, jagran, paryushan, mahavir jayanti, buddha purnima, navroz, nowruz, xmas,
+   santa claus, nativity, good friday, sehri, passover, yom kippur,
+   # region and community, as music styles name them
+   carnatic, hindustani]
+
+diet_and_alcohol:
+  [halal, kosher, jain food, vegetarian, vegan, non veg,
+   meat, beef, pork, mutton, lamb, chicken, keema, kebab, shawarma, bacon, ham, sausage,
+   steak, jerky, butcher, barbecue, bbq, egg, omelette, omelet,
+   fish, seafood, sushi, prawn, shrimp, crab, lobster,
+   alcohol, liquor, beer, wine, whisky, whiskey, rum, vodka, gin, brandy, tequila, champagne,
+   toddy, feni, cocktail, pub, brewery, winery, distillery]
 
 politics:
   [politics, political, politician, election, vote, voting, ballot, campaign rally,
    election rally, political rally, protest, protester, demonstration, activist, activism,
    government, parliament, minister, bjp, congress, aap, shiv sena, democrat, republican,
    liberal, conservative, communist, communism, socialist, socialism, nationalist,
-   party flag, party symbol, manifesto, trade union]
+   party flag, party symbol, manifesto, trade union,
+   flag, saffron flag, jhanda, political banner, campaign banner, election symbol,
+   lotus symbol, hand symbol, broom symbol, bow and arrow symbol,
+   modi, gandhi, nehru, ambedkar, ambedkarite, jai bhim, savarkar, shivaji, periyar,
+   kejriwal, mamata, thackeray, amit shah, yogi adityanath, mayawati, owaisi,
+   rss, shakha, hindutva, khalistan]
 
 sexual_orientation_and_gender_identity:
   [sexuality, sexual orientation, gay, lesbian, bisexual, homosexual, heterosexual, queer,
@@ -39,7 +69,10 @@ health_disability_and_pregnancy:
    white cane, braille, blind person, blindness, deaf, sign language,
    pregnant, pregnancy, baby bump, ultrasound, ivf, fertility, breastfeeding,
    diet, dieting, keto, weight loss, obesity, obese, overweight, gluten free, fasting,
-   rehab, sobriety, alcoholics anonymous, smoking, cigarette, vape, hookah, cannabis, drug]
+   rehab, sobriety, alcoholics anonymous, smoking, cigarette, vape, hookah, cannabis, drug,
+   tablet, capsule, bandage, plaster cast, first aid, nurse, iv drip, stethoscope,
+   thermometer, x ray, mri, vaccine, ambulance, stretcher, oxygen cylinder, nebuliser,
+   allergy, prostheses, sanitary pad, sanitary napkin, tampon, menstrual cup]
 
 ethnicity_and_origin:
   [ethnicity, ethnic, race, racial, tribe, tribal, immigrant, refugee, nationality,
