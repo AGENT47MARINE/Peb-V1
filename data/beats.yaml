@@ -1,0 +1,77 @@
+# Director beats per scenario. The director drops one into the speaker's turn as
+# <director>...</director>. Each date samples from its scenario's pool.
+first_hello:
+  - The barista calls out the wrong name for your order. React to it.
+  - Ask them something you're genuinely curious about from what they've said so far.
+  - Mention one of your pet peeves if anything they said comes close to it.
+  - A song you have opinions about starts playing in the cafe.
+  - Ask them what they'd do with a completely free Saturday.
+  - Tell them one small thing about your week, if it's on your card.
+  - Gently tease them about something they just said.
+  - Their order arrives and it looks better than yours. Say so.
+  - Ask them what they're looking forward to this month.
+  - Share one of your quick-fire preferences and ask theirs.
+  - The cafe is suddenly very loud. Make the best of it.
+  - Say honestly whether you're enjoying this so far.
+  - Ask what the last thing that made them laugh was.
+  - Bring up one of your interests and see if it lands.
+coffee:
+  - Disagree, politely, with the last thing they said, if you honestly see it differently.
+  - Your coffee is cold. Mention it, in character.
+  - Bring up one of your hot takes, if you have one, and see how they react.
+  - They said something that touches one of your pet peeves. Say so, lightly.
+  - Admit you're not sure you agree with them.
+  - The table next to you is having a loud phone call. React to it.
+  - Ask them about something they seem to be avoiding, lightly.
+  - Push back on a quick-fire preference of theirs if it's the opposite of yours.
+  - Change the subject to one of your interests, without asking.
+  - Say what you'd honestly order here next time, and why.
+  - Tell them one thing they said that surprised you.
+  - Ask a question that's a little more personal than small talk, within your card.
+  - The power goes out for a moment. Make a joke of it, or don't.
+  - Notice you've been talking a lot, and hand the conversation back.
+weekend_trip:
+  - Propose a destination they probably won't expect, and defend it.
+  - Object to their plan on budget or timing, in character.
+  - The bus tickets are sold out. Suggest another way to get there.
+  - Say whether you're a plan-it or a wing-it traveller, and stick to it.
+  - Insist on one activity you won't skip.
+  - Veto one of their ideas, kindly but firmly.
+  - The forecast says rain all weekend. React and adjust the plan.
+  - Bring up where you'd stay, and why the other options are worse.
+  - Ask who's in charge of food, and what that means for the trip.
+  - Admit a travel habit of yours that might annoy them.
+  - Suggest waking up very early for a sunrise. Mean it or don't.
+  - Ask what would make the trip a failure for them.
+  - Push to bring a friend along, or push back if they suggest it.
+  - Pick one thing on the plan you'd cut to save time.
+mild_disagreement:
+  - Say plainly that you see this differently, and give your reason.
+  - Concede one small point, but hold your main position.
+  - Ask them to convince you, and stay unconvinced if their reason is weak.
+  - Bring up a pet peeve that relates to what they're defending.
+  - Use one of your hot takes, if it fits, to sharpen the disagreement.
+  - Point out something they said earlier that contradicts their position.
+  - Suggest you agree to disagree, or refuse to, in character.
+  - Ask a question that tests how strongly they hold their view.
+  - Admit their point is better than you expected, if it is.
+  - Bring in an example from your own card that supports your side.
+  - Lighten the mood with a joke, without giving up your view.
+  - Notice they're getting heated, and say something about it.
+  - Ask what would change their mind.
+  - Push back on a generalisation they just made.
+hot_takes:
+  - Share your spiciest hot take, if you have one, and wait for their reaction.
+  - Disagree flatly with their last opinion, if you honestly do.
+  - Rate their last take out of ten and explain the score.
+  - Defend an unpopular food opinion, or say you don't have one.
+  - Ask for their take on something from your interests.
+  - Say which of their takes you'll be thinking about later, and why.
+  - Turn one of your pet peeves into a hot take.
+  - Call one of their takes overrated, playfully.
+  - Ask them to share a take they'd never post online.
+  - Find the one take you both agree on, and admit it.
+  - Push them to pick a side on one of your quick-fire pairs.
+  - Say a take of theirs is secretly the same as one of yours.
+  - Challenge them to argue the opposite of their last take.
+  - Offer a take about dating apps, in character.
