@@ -1,4 +1,5 @@
 import io
+import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -70,7 +71,103 @@ async def test_nsfw_profile_photo_rejected(client, db, consented, tmp_data_dir, 
     assert await step(client, consented) == "consents"
 
 
-@pytest.mark.parametrize("kind", ["profile-photos", "interest-photos"])
+KINDS = ["profile-photos", "interest-photos"]
+MB = 1024 * 1024
+
+
+def image_bytes(format: str, size=(32, 24), mode="RGB") -> bytes:
+    out = io.BytesIO()
+    Image.new(mode, size).save(out, format)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_huge_picture_in_a_small_file_is_refused(client, consented, tmp_data_dir, kind):
+    data = image_bytes("PNG", (10_000, 10_000), mode="1")
+    assert len(data) < MB
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        response = await upload(client, consented, kind, data)
+
+    assert response.status_code == 422
+    assert [w for w in caught if w.category is Image.DecompressionBombWarning] == []
+    assert stored_files(tmp_data_dir) == set()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_gif_is_refused(client, consented, tmp_data_dir, kind):
+    response = await upload(client, consented, kind, image_bytes("GIF"))
+
+    assert response.status_code == 422
+    assert stored_files(tmp_data_dir) == set()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_an_oversized_body_is_refused_before_it_is_read(app, client, tmp_data_dir, kind):
+    sent = []
+
+    async def body():
+        for _ in range(20):
+            sent.append(1)
+            yield bytes(MB)
+
+    # Signed out: the size is refused before anything else looks at the request.
+    response = await client.post(
+        f"/me/{kind}",
+        content=body(),
+        headers={
+            "Content-Type": "multipart/form-data; boundary=x",
+            "Content-Length": str(20 * MB),
+        },
+    )
+
+    assert response.status_code == 413
+    assert sent == []
+
+
+@pytest.mark.parametrize("declared", [None, "100"], ids=["no length", "false length"])
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_body_that_hides_its_size_is_cut_off(
+    client, consented, tmp_data_dir, kind, declared
+):
+    sent = []
+
+    async def body():
+        yield b'--x\r\nContent-Disposition: form-data; name="file"; filename="p.jpg"\r\n\r\n'
+        for _ in range(100):
+            sent.append(1)
+            yield bytes(MB)
+        yield b"\r\n--x--\r\n"
+
+    headers = {**auth(consented), "Content-Type": "multipart/form-data; boundary=x"}
+    if declared:
+        headers["Content-Length"] = declared
+    response = await client.post(f"/me/{kind}", content=body(), headers=headers)
+
+    assert response.status_code == 413
+    assert len(sent) == 11  # it stopped at the first chunk past the cap
+    assert stored_files(tmp_data_dir) == set()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_the_byte_cap_is_for_the_photo_itself(app, client, consented, tmp_data_dir, kind):
+    data = picture()
+    app.state.settings = app.state.settings.model_copy(update={"max_photo_bytes": len(data) - 1})
+    response = await upload(client, consented, kind, data)
+    assert response.status_code == 413
+    assert stored_files(tmp_data_dir) == set()
+
+    app.state.settings = app.state.settings.model_copy(update={"max_photo_bytes": len(data)})
+    assert (await upload(client, consented, kind, data)).status_code == 201
+
+
+async def test_the_pixel_cap_comes_from_settings(app, client, consented, tmp_data_dir):
+    app.state.settings = app.state.settings.model_copy(update={"max_photo_pixels": 32 * 24 - 1})
+    assert (await upload(client, consented, "profile-photos")).status_code == 422
+
+
+@pytest.mark.parametrize("kind", KINDS)
 async def test_a_file_that_is_not_an_image_is_refused(client, consented, tmp_data_dir, kind):
     response = await upload(client, consented, kind, b"%PDF-1.7 not a photo")
 

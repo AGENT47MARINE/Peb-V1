@@ -10,20 +10,30 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from pebblin_core.config import Settings
+from pebblin_core.config import MAX_PHOTO_PIXELS, Settings
+
+FORMATS = ("JPEG", "PNG", "WEBP")  # Pillow tries no other plugin
+
+# `reencode` applies its own, lower cap. Pillow's check would only warn first: it cannot
+# be silenced for one call in a thread-safe way, and it runs inside `Image.open`.
+Image.MAX_IMAGE_PIXELS = None
 
 
 class UnsupportedImage(ValueError):
-    """The bytes are not a whole image that Pillow can read."""
+    """The bytes are not a whole JPEG, PNG or WebP of at most `max_pixels`."""
 
 
-def reencode(data: bytes, max_side: int = 768) -> bytes:
+def reencode(data: bytes, max_side: int = 768, max_pixels: int = MAX_PHOTO_PIXELS) -> bytes:
     """The picture as an upright WebP of at most `max_side`, with all metadata dropped."""
     try:
-        with Image.open(io.BytesIO(data)) as source:
+        with Image.open(io.BytesIO(data), formats=FORMATS) as source:
+            if source.width * source.height > max_pixels:  # from the header: nothing decoded yet
+                raise UnsupportedImage("too many pixels")
             img = ImageOps.exif_transpose(source)
             img = img.convert("RGBA" if img.has_transparency_data else "RGB")
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+    except UnsupportedImage:
+        raise
+    except (OSError, ValueError, SyntaxError) as exc:
         raise UnsupportedImage(type(exc).__name__) from exc
     img.thumbnail((max_side, max_side))
     img.info.clear()  # Pillow would copy EXIF, XMP and the colour profile from here

@@ -1,4 +1,5 @@
 import io
+import warnings
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,57 @@ def test_reencode_keeps_transparency():
 def test_reencode_rejects_what_is_not_a_whole_image(data):
     with pytest.raises(UnsupportedImage):
         reencode(data)
+
+
+def encoded(format: str, size=(40, 20), mode="RGB", **save) -> bytes:
+    out = io.BytesIO()
+    Image.new(mode, size).save(out, format, **save)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("format", ["JPEG", "PNG", "WEBP"])
+def test_reencode_accepts_the_three_photo_formats(format):
+    assert Image.open(io.BytesIO(reencode(encoded(format)))).format == "WEBP"
+
+
+def test_reencode_accepts_a_multi_picture_jpeg():
+    """Many phones write these; Pillow reads them as MPO."""
+    data = encoded("MPO", save_all=True, append_images=[Image.new("RGB", (40, 20))])
+    assert Image.open(io.BytesIO(data)).format == "MPO"
+    reencode(data)
+
+
+@pytest.mark.parametrize("format", ["GIF", "TIFF", "BMP", "PPM", "ICO"])
+def test_reencode_refuses_other_formats(format):
+    with pytest.raises(UnsupportedImage):
+        reencode(encoded(format))
+
+
+@pytest.mark.parametrize("size", [(8000, 5001), (10_000, 10_000), (15_000, 15_000)])
+def test_reencode_refuses_too_many_pixels_without_decoding(monkeypatch, size):
+    data = encoded("PNG", size, mode="1")
+
+    def decode(self):
+        raise AssertionError("decoded")
+
+    monkeypatch.setattr("PIL.ImageFile.ImageFile.load", decode)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(UnsupportedImage):
+            reencode(data)
+    assert caught == []
+
+
+def test_reencode_pixel_cap_is_inclusive():
+    data = encoded("PNG", (40, 20))
+    reencode(data, max_pixels=800)
+    with pytest.raises(UnsupportedImage):
+        reencode(data, max_pixels=799)
+
+
+def test_photo_caps(settings):
+    assert settings.max_photo_bytes == 10 * 1024 * 1024
+    assert settings.max_photo_pixels == 40_000_000
 
 
 def test_save_photo_writes_under_data_dir(settings, tmp_path):

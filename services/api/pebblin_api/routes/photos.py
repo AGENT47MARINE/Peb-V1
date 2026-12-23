@@ -12,6 +12,8 @@ from pydantic import BaseModel
 
 from pebblin_api import deps
 from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
+from pebblin_api.limits import too_large
+from pebblin_core.config import Settings
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents
 from pebblin_core.photos.store import (
@@ -35,9 +37,14 @@ class Photo(BaseModel):
     url: str
 
 
-async def _reencoded(file: UploadFile) -> bytes:
+async def _reencoded(file: UploadFile, settings: Settings) -> bytes:
+    # `UploadLimit` bounds the request; this is the limit on the photo inside it.
+    if file.size > settings.max_photo_bytes:
+        raise HTTPException(413, too_large(settings.max_photo_bytes))
     try:
-        return await asyncio.to_thread(reencode, await file.read())
+        return await asyncio.to_thread(
+            reencode, await file.read(), max_pixels=settings.max_photo_pixels
+        )
     except UnsupportedImage:
         raise HTTPException(422, "That file isn't a photo we can read") from None
 
@@ -63,7 +70,7 @@ async def _enqueue_tagging(conn: AsyncConnection, photo_id: int) -> None:
 async def add_profile_photo(
     file: UploadFile, user: ConsentedUser, conn: Conn, request: Request
 ) -> Photo:
-    img = await _reencoded(file)
+    img = await _reencoded(file, request.app.state.settings)
     if await asyncio.to_thread(request.app.state.nsfw.is_nsfw, img):
         raise HTTPException(422, "This photo can't be used")
 
@@ -91,7 +98,7 @@ async def add_profile_photo(
 async def add_interest_photo(
     file: UploadFile, user: CurrentUser, conn: Conn, request: Request
 ) -> Photo:
-    img = await _reencoded(file)
+    img = await _reencoded(file, request.app.state.settings)
     if not await _lock_user(conn, user.id):
         raise HTTPException(403, "Photo analysis is off")
     cur = await conn.execute("SELECT count(*) FROM interest_photos WHERE user_id = %s", (user.id,))

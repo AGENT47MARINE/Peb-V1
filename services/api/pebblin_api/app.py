@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from pebblin_api.limits import UploadLimit
 from pebblin_api.routes import auth, me, photos
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
@@ -25,6 +26,7 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="PEBBLIN", lifespan=lifespan)
     app.state.settings = settings
     app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # loads on first use
+    app.add_middleware(UploadLimit)
     app.include_router(auth.router)
     app.include_router(me.router)
     app.include_router(me.cities_router)
