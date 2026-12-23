@@ -1,0 +1,63 @@
+"""The activity stream: one SSE connection per phone while the app is in the foreground."""
+
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Request
+from fastapi.responses import StreamingResponse
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from pebblin_api import sse
+from pebblin_api.deps import Conn, CurrentUser
+
+router = APIRouter()
+
+PAGE = 100
+
+
+async def _activity_after(conn: AsyncConnection, user_id: int, after: int) -> list[dict]:
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        "SELECT id, kind, payload, created_at FROM activity WHERE user_id = %s AND id > %s "
+        "ORDER BY id LIMIT %s",
+        (user_id, after, PAGE),
+    )
+    return [{**row, "created_at": row["created_at"].isoformat()} for row in await cur.fetchall()]
+
+
+async def _activity_events(request: Request, user_id: int, after: int) -> AsyncIterator[bytes]:
+    hub, pool = request.app.state.hub, request.app.state.pool
+    channel = f"user:{user_id}"
+    queue = hub.subscribe(channel)  # before the first read, so nothing falls between
+    try:
+        yield sse.comment("connected")
+        while True:
+            async with pool.connection() as conn:
+                rows = await _activity_after(conn, user_id, after)
+            for row in rows:
+                yield sse.event(row, id=row["id"])
+                after = row["id"]
+            if len(rows) < PAGE and not await sse.woken(queue):
+                yield sse.comment("keep-alive")
+    finally:
+        hub.unsubscribe(channel, queue)
+
+
+@router.get("/events")
+async def events(
+    request: Request,
+    user: CurrentUser,
+    conn: Conn,
+    after_id: int | None = None,
+    last_event_id: Annotated[int | None, Header()] = None,
+) -> StreamingResponse:
+    """The caller's activity after a reconnect's `Last-Event-ID`, else after `after_id`;
+    with neither, only what happens from now on. Unnamed events; ids are activity ids."""
+    after = last_event_id if last_event_id is not None else after_id
+    if after is None:
+        cur = await conn.execute(
+            "SELECT coalesce(max(id), 0) FROM activity WHERE user_id = %s", (user.id,)
+        )
+        (after,) = await cur.fetchone()
+    return sse.response(_activity_events(request, user.id, after))

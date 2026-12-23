@@ -55,7 +55,11 @@ def load_scenarios() -> dict[str, Scenario]:
     return {e["id"]: Scenario(**e, beat_pool=pools[e["id"]]) for e in entries}
 
 
-def energy_for(card: DateCard) -> Energy:
+def energy_for(card: DateCard | None) -> Energy:
+    """`None`, a card not built yet, counts as chatty: the runner sets energies again at
+    turn 0, from the cards the date runs on."""
+    if card is None:
+        return "chatty"
     if card.hot_takes:
         return "dry"
     if len(card.interests) >= 3:
@@ -64,7 +68,12 @@ def energy_for(card: DateCard) -> Energy:
 
 
 def make_spec(
-    kind: DateKind, rng: Random, card_a: DateCard, card_b: DateCard, *, scenario: str | None = None
+    kind: DateKind,
+    rng: Random,
+    card_a: DateCard | None,
+    card_b: DateCard | None,
+    *,
+    scenario: str | None = None,
 ) -> DateSpec:
     """Short and practice dates are a first hello with one beat; a premiere draws one of
     four scenarios, with a friction beat early and more after it. `scenario` forces one."""

@@ -1,0 +1,323 @@
+"""Turn lists, date streams, the activity stream and the shared event hub."""
+
+import asyncio
+import json
+from contextlib import AsyncExitStack
+from datetime import date
+
+import httpx
+import psycopg
+import pytest
+
+from date_fixtures import SseReader, auth, insert_date, parse_sse, session_for
+from helpers import TEST_DSN, all_, save_fresh_card
+from pebblin_api import sse
+from pebblin_api.hub import EventHub
+from pebblin_api.privacy import assert_no_private
+from pebblin_core import activity
+from pebblin_core.config import Settings
+from pebblin_core.dates import runner
+from pebblin_core.dates.engine import TurnGuards, TurnOutput
+from pebblin_core.geo import snap
+from pebblin_core.guards.output import OutputChecker
+from pebblin_core.guards.pii import RegexPiiDetector
+from pebblin_core.llm.fake import FakeLLM
+from pebblin_worker.handlers import Deps
+from pebblin_worker.main import run_once
+
+WITHHELD = "[message withheld]"
+
+
+async def push(pool, user_id: int, kind: str = "liked_you", payload: dict | None = None) -> int:
+    """An activity row, committed."""
+    async with pool.connection() as conn:
+        return await activity.push(conn, user_id, kind, payload or {"n": 1})
+
+
+async def listen_backends(db) -> int:
+    [(n,)] = await all_(
+        db,
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+        "AND query ILIKE 'LISTEN%%'",
+    )
+    return n
+
+
+# --- /dates/{id}/turns and /dates/{id}/stream on saved turns ---
+
+
+async def test_stream_replay_after(client, db, done_date):
+    date_id = done_date.params["date_id"]
+    response = await client.get(f"/dates/{date_id}/stream?after=3", headers=auth(done_date.token))
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    events = parse_sse(response.text)
+    for event in events:
+        assert_no_private(event["data"])
+    assert "secret thought" not in response.text
+
+    *turns, done = events
+    assert [e["id"] for e in turns] == ["4", "5", "6", "7"]
+    assert all("event" not in e for e in turns)  # the default "message" type
+    [(turn_id,)] = await all_(
+        db, "SELECT id FROM date_turns WHERE date_id = %s AND idx = 4", (date_id,)
+    )
+    assert turns[0]["data"] == {
+        "id": turn_id, "idx": 4, "speaker": "a", "text": "Line 4", "flagged": False, "you": "a"
+    }
+    assert done == {"event": "done", "data": {"you": "a", "status": "done"}}
+
+    # A reconnect's Last-Event-ID resumes after that turn.
+    headers = {**auth(done_date.token), "Last-Event-ID": "6"}
+    resumed = parse_sse((await client.get(f"/dates/{date_id}/stream", headers=headers)).text)
+    assert [e.get("id") for e in resumed] == ["7", None]
+
+
+async def test_turns_carry_row_ids_and_flags(client, db, done_date):
+    date_id = done_date.params["date_id"]
+    # The editor flagged line 5; line 2 was withheld from the next speaker as an injection.
+    await db.execute(
+        "UPDATE date_turns SET flagged_invented = true WHERE date_id = %s AND idx = 5", (date_id,)
+    )
+    await db.execute(
+        "UPDATE date_turns SET withheld_input = true WHERE date_id = %s AND idx = 3", (date_id,)
+    )
+    response = await client.get(f"/dates/{date_id}/turns", headers=auth(done_date.token))
+    turns = response.json()
+    ids = dict(await all_(db, "SELECT idx, id FROM date_turns WHERE date_id = %s", (date_id,)))
+    assert [t["idx"] for t in turns] == list(range(8))
+    assert all(t["id"] == ids[t["idx"]] for t in turns)
+    assert [t["text"] for t in turns][1:4] == ["Line 1", WITHHELD, "Line 3"]
+    assert [t["flagged"] for t in turns] == [i == 5 for i in range(8)]
+    assert {t["you"] for t in turns} == {"a"}
+    after = await client.get(f"/dates/{date_id}/turns?after=5", headers=auth(done_date.token))
+    assert [t["idx"] for t in after.json()] == [6, 7]
+
+
+async def test_practice_turns_are_for_the_owner_only(client, db, done_date, make_users):
+    date_id = done_date.params["date_id"]
+    [(persona,)] = await all_(db, "SELECT user_b FROM dates WHERE id = %s", (date_id,))
+    [stranger] = await make_users(1)
+    for token in (await session_for(db, persona), await session_for(db, stranger)):
+        for path in ("turns", "stream"):
+            response = await client.get(f"/dates/{date_id}/{path}", headers=auth(token))
+            assert response.status_code == 404
+
+
+async def test_short_date_turns_wait_for_the_trailer(client, db, token, tester_id, make_users):
+    [other, stranger] = await make_users(2)
+    date_id = await insert_date(db, "short", other, tester_id, turns=6)
+    for path in ("turns", "stream"):
+        response = await client.get(f"/dates/{date_id}/{path}", headers=auth(token))
+        assert response.status_code == 409
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(token))).json()
+    assert [t["idx"] for t in turns] == list(range(6))
+    assert {t["you"] for t in turns} == {"b"}
+    other_token = await session_for(db, other)
+    response = await client.get(f"/dates/{date_id}/turns", headers=auth(other_token))
+    assert response.status_code == 200
+    stranger_token = await session_for(db, stranger)
+    response = await client.get(f"/dates/{date_id}/turns", headers=auth(stranger_token))
+    assert response.status_code == 404
+
+
+async def test_a_running_date_holds_back_its_newest_line(client, db, token, tester_id, make_users):
+    """The newest line is checked for injection only when the next turn runs, so it waits."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "premiere", tester_id, other, status="running", turns=3)
+    turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(token))).json()
+    assert [t["idx"] for t in turns] == [0, 1]
+
+
+# --- live streams over real HTTP ---
+
+
+def stub_guards() -> TurnGuards:
+    class Zero:
+        def score(self, text):
+            return 0.0
+
+    return TurnGuards(OutputChecker(RegexPiiDetector()), Zero(), Zero())
+
+
+def lines(n: int) -> list[TurnOutput]:
+    """Lines that pass every guard: no two share most of their words."""
+    words = "tea rain trains hiking jazz monsoon kites chess museums samosas gardens".split()
+    return [
+        TurnOutput(
+            inner_thought=f"private {i}", response=f"Honestly, {words[i]} beats {words[i + 3]}.",
+            interest_delta=1, wants_to_end=False,
+        )
+        for i in range(n)
+    ]
+
+
+async def test_stream_follows_live_turns(live_url, pool, db, token, tester_id, make_users):
+    mumbai = snap(19.0760, 72.8777).h3_cell
+    await db.execute(
+        "UPDATE users SET first_name = 'Tess', birth_date = %s, h3_cell = %s WHERE id = %s",
+        (date(1997, 3, 2), mumbai, tester_id),
+    )
+    [persona] = await make_users(1, is_synthetic=True, birth_date=date(1996, 5, 9), h3_cell=mumbai)
+    await save_fresh_card(db, tester_id)
+    await save_fresh_card(db, persona)
+    async with pool.connection() as conn:
+        date_id = await runner.start_date(conn, "practice", tester_id, persona)
+    deps = Deps(Settings(_env_file=None), llm=FakeLLM(lines(8)), turn_guards=stub_guards())
+
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.connected()
+        assert await run_once(pool, deps, "test")
+        assert await run_once(pool, deps, "test")
+        # Turn 1 has checked line 0, so line 0 arrives while the date is still running.
+        first = await stream.next_event()
+        assert (first["id"], first["data"]["idx"], first["data"]["you"]) == ("0", 0, "a")
+        while await run_once(pool, deps, "test"):
+            pass
+        events = [await stream.next_event() for _ in range(8)]
+    *turns, done = events
+    assert [e["data"]["idx"] for e in turns] == list(range(1, 8))
+    assert done == {"event": "done", "data": {"you": "a", "status": "done"}}
+    for event in [first, *events]:
+        assert_no_private(event["data"])
+        assert "private" not in json.dumps(event["data"])
+
+
+async def test_stream_ends_when_the_date_is_aborted(
+    live_url, pool, db, token, tester_id, make_users
+):
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "premiere", tester_id, other, status="running", turns=2)
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        assert (await stream.next_event())["data"]["idx"] == 0
+        async with pool.connection() as conn:
+            await runner.abort_date(conn, date_id)
+        # The held-back line is still the date's, and goes out before the end.
+        assert (await stream.next_event())["data"]["idx"] == 1
+        assert await stream.next_event() == {
+            "event": "done", "data": {"you": "a", "status": "aborted"}
+        }
+
+
+async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_id, make_users):
+    [other] = await make_users(1)
+    old = await push(pool, tester_id, payload={"n": 0})
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with http.stream("GET", "/events", headers=auth(token)) as response:
+            stream = SseReader(response)
+            await stream.connected()
+            first = await push(pool, tester_id, payload={"n": 1})
+            event = await stream.next_event()  # not `old`: no cursor means live only
+        assert event["id"] == str(first) and "event" not in event
+        assert event["data"]["id"] == first
+        assert (event["data"]["kind"], event["data"]["payload"]) == ("liked_you", {"n": 1})
+        assert_no_private(event["data"])
+
+        # Missed while away, around someone else's activity.
+        second = await push(pool, tester_id, "chat_opened", {"n": 2})
+        await push(pool, other, payload={"n": 99})
+        third = await push(pool, tester_id, "message", {"n": 3})
+        headers = {**auth(token), "Last-Event-ID": str(first)}
+        async with http.stream("GET", "/events", headers=headers) as response:
+            stream = SseReader(response)
+            replayed = [await stream.next_event() for _ in range(2)]
+            fourth = await push(pool, tester_id, payload={"n": 4})
+            replayed.append(await stream.next_event())
+        assert [e["data"]["id"] for e in replayed] == [second, third, fourth]
+
+        async with http.stream("GET", f"/events?after_id={old}", headers=auth(token)) as response:
+            assert (await SseReader(response).next_event())["data"]["id"] == first
+
+
+async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", "/events", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.connected()
+        assert await stream.next_comment() == ": keep-alive"
+
+
+async def test_events_need_a_session(client):
+    assert (await client.get("/events")).status_code == 401
+
+
+async def test_hub_single_listen_connection(app, live_url, pool, db, token, tester_id):
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http, AsyncExitStack() as stack:
+        streams = []
+        for _ in range(3):
+            response = await stack.enter_async_context(
+                http.stream("GET", "/events", headers=auth(token))
+            )
+            streams.append(SseReader(response))
+        for stream in streams:
+            await stream.connected()
+        assert await listen_backends(db) == 1
+        assert app.state.hub.subscribers(f"user:{tester_id}") == 3
+        activity_id = await push(pool, tester_id)
+        for stream in streams:
+            assert (await stream.next_event())["data"]["id"] == activity_id
+    # Closed streams let go of their subscriptions.
+    async with asyncio.timeout(5):
+        while app.state.hub.subscribers(f"user:{tester_id}"):
+            await asyncio.sleep(0.05)
+
+
+# --- the hub on its own ---
+
+
+@pytest.fixture
+async def hub(db):
+    hub = EventHub(TEST_DSN, retry_seconds=0.05)
+    await hub.start()
+    try:
+        yield hub
+    finally:
+        await hub.stop()
+
+
+async def notify(db, payload) -> None:
+    await db.execute("SELECT pg_notify('pebblin', %s)", (json.dumps(payload),))
+
+
+async def test_hub_fans_out_by_channel(db, hub):
+    one, two = hub.subscribe("date:1"), hub.subscribe("date:1")
+    other = hub.subscribe("date:2")
+    await db.execute("SELECT pg_notify('pebblin', 'not json')")  # ignored
+    await notify(db, {"ch": "date:1", "idx": 0})
+    async with asyncio.timeout(5):
+        assert await one.get() == await two.get() == {"ch": "date:1", "idx": 0}
+    assert other.empty()
+    hub.unsubscribe("date:1", one)
+    await notify(db, {"ch": "date:1", "idx": 1})
+    async with asyncio.timeout(5):
+        assert await two.get() == {"ch": "date:1", "idx": 1}
+    assert one.empty() and hub.subscribers("date:1") == 1
+
+
+async def test_hub_reconnects_after_losing_its_connection(db, hub):
+    queue = hub.subscribe("user:7")
+    await db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE application_name = 'pebblin-hub' AND datname = current_database()"
+    )
+    async with asyncio.timeout(5):
+        # Subscribers are woken after a reconnect, since events may have been missed.
+        assert await queue.get() == {"ch": "user:7", "resync": True}
+    await notify(db, {"ch": "user:7", "id": 3})
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "id": 3}
+    assert await listen_backends(db) == 1

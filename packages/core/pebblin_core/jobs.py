@@ -9,6 +9,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import class_row, tuple_row
 from psycopg.types.json import Jsonb
 
+from pebblin_core.activity import notify
+
 log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
@@ -113,6 +115,8 @@ async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int
                 "WHERE id = %s AND status IN ('queued', 'running')",
                 (payload["date_id"],),
             )
+            if cur.rowcount:  # so open streams of the date end
+                await notify(conn, f"date:{payload['date_id']}", status="failed")
 
 
 async def recover_stale(conn: AsyncConnection, now: datetime) -> None:
