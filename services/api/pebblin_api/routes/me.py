@@ -25,6 +25,11 @@ from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
 from pebblin_core.persona.build import Readiness, age_on, readiness
 from pebblin_core.persona.card import DateCard
+from pebblin_core.persona.refresh import (
+    profile_changed,
+    request_card_build,
+    request_vectors_refresh,
+)
 from pebblin_core.persona.store import (
     Choice,
     Pair,
@@ -192,6 +197,7 @@ async def put_basics(body: Basics, user: ConsentedUser, conn: Conn, guards: Guar
         ),
     )
     await deps.advance_onboarding(conn, user.id, "basics")
+    await profile_changed(conn, user.id)
     return saved
 
 
@@ -244,6 +250,7 @@ async def put_location(
                 user.id,
             ),
         )
+        await profile_changed(conn, user.id)  # the card names the region
     await deps.advance_onboarding(conn, user.id, "location")
 
 
@@ -271,6 +278,7 @@ async def _save(conn: Conn, user_id: int, path: str, value, step: str | None = N
     await set_field(conn, user_id, path, value, "user")
     if step:
         await deps.advance_onboarding(conn, user_id, step)
+    await profile_changed(conn, user_id)
 
 
 class PromptAnswer(BaseModel):
@@ -457,6 +465,7 @@ async def review_tag(photo_tag_id: int, body: TagReview, user: CurrentUser, conn
     row = await cur.fetchone()
     if row is None:
         raise HTTPException(404, "No such tag")
+    await profile_changed(conn, user.id)
     return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == row[0])
 
 
@@ -480,6 +489,7 @@ async def add_tag(body: NewTag, user: ConsentedUser, conn: Conn) -> MyTag:
         "AND source = 'manual')",
         {"user": user.id, "tag": body.tag_id},
     )
+    await profile_changed(conn, user.id)
     return next(tag for tag in await _my_tags(conn, user.id) if tag.tag_id == body.tag_id)
 
 
@@ -497,13 +507,7 @@ class CardBuild(BaseModel):
 
 @router.post("/date-card/build", status_code=202)
 async def build_card(body: CardBuild, user: ConsentedUser, conn: Conn) -> None:
-    await enqueue(
-        conn,
-        "card.build",
-        {"user_id": user.id, "provisional": body.provisional},
-        Priority.CARD_BUILD,
-        dedupe_key=f"card:{user.id}",
-    )
+    await request_card_build(conn, user.id, provisional=body.provisional)
 
 
 @router.get("/date-card")
@@ -511,9 +515,9 @@ async def get_card(user: CurrentUser, conn: Conn) -> DateCard:
     """404 while a build is waiting or running, so a card about to be replaced is not shown."""
     cur = await conn.execute(
         "SELECT card FROM date_cards WHERE user_id = %(user)s AND NOT EXISTS "
-        "(SELECT 1 FROM jobs WHERE dedupe_key = %(key)s AND status IN ('queued', 'running')) "
-        "ORDER BY version DESC LIMIT 1",
-        {"user": user.id, "key": f"card:{user.id}"},
+        "(SELECT 1 FROM jobs WHERE kind = 'card.build' AND payload->>'user_id' = %(user)s::text "
+        "AND status IN ('queued', 'running')) ORDER BY version DESC LIMIT 1",
+        {"user": user.id},
     )
     row = await cur.fetchone()
     if row is None:
@@ -527,11 +531,12 @@ async def confirm_card(user: ConsentedUser, conn: Conn) -> None:
         raise HTTPException(409, "Finish your profile first")
     await conn.execute("UPDATE users SET onboarding_complete = true WHERE id = %s", (user.id,))
     await deps.advance_onboarding(conn, user.id, "date-card")
-    payload = {"user_id": user.id}
-    await enqueue(
-        conn, "vectors.refresh", payload, Priority.VECTORS_REFRESH, dedupe_key=f"vectors:{user.id}"
-    )
+    await request_vectors_refresh(conn, user.id)
     # Task 23 adds the handler.
     await enqueue(
-        conn, "drop.first", payload, Priority.DROP_PREP, dedupe_key=f"first-drop:{user.id}"
+        conn,
+        "drop.first",
+        {"user_id": user.id},
+        Priority.DROP_PREP,
+        dedupe_key=f"first-drop:{user.id}",
     )

@@ -70,7 +70,7 @@ def _region(h3_cell: str | None) -> str:
     return min(cities, key=lambda c: h3.great_circle_distance(centre, (c.lat, c.lon))).name
 
 
-def _leaks(text: str, never_share: list[str]) -> bool:
+def leaks(text: str, never_share: list[str]) -> bool:
     """The output checker's match, plus whole words for the values too short for it."""
     line = text.casefold()
     values = [value.casefold() for value in never_share]
@@ -95,7 +95,7 @@ async def card_inputs(conn: AsyncConnection, user_id: int) -> tuple[dict, list[s
         accepted = {tag_id for (tag_id,) in await cur.fetchall()}
 
     def shareable(text: str) -> bool:
-        return not _leaks(text, never_share)
+        return not leaks(text, never_share)
 
     prompts, pairs, peeves = load_prompts(), load_quickfire(), load_pet_peeves()
     inputs = {
@@ -136,6 +136,11 @@ def _input_hash(inputs: dict, never_share: list[str]) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+async def current_input_hash(conn: AsyncConnection, user_id: int) -> str:
+    """The hash a card built now would carry. No model call. A card with another is stale."""
+    return _input_hash(*await card_inputs(conn, user_id))
+
+
 async def _style_summary(llm: "LLM", inputs: dict, never_share: list[str]) -> str:
     from pebblin_core.llm.types import Role
 
@@ -150,7 +155,7 @@ async def _style_summary(llm: "LLM", inputs: dict, never_share: list[str]) -> st
         ],
     )
     summary = " ".join(reply.split()[:SUMMARY_WORDS])
-    return "" if _leaks(summary, never_share) else summary
+    return "" if leaks(summary, never_share) else summary
 
 
 async def _reuse_latest(

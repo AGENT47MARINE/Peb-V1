@@ -77,6 +77,16 @@ async def test_vectors_are_built_from_the_right_text(db, uid):
     assert (self_vec[0], seek_vec[1]) == (1, 1)
 
 
+async def test_stored_summary_that_names_a_secret_is_not_embedded(db, uid):
+    await db.execute("""UPDATE date_cards SET card = '{"style_summary": "Loves Infosys."}'""")
+    embedder = StubEmbedder()
+
+    await refresh_user_vectors(db, uid, embedder)
+
+    assert "Infosys" not in str(embedder.texts)
+    assert embedder.texts[0].endswith("Pet peeve: Being late without saying so")
+
+
 async def test_worker_refreshes_vectors_from_the_job(pool, db, uid, settings):
     from pebblin_worker.handlers import Deps
     from pebblin_worker.main import run_once

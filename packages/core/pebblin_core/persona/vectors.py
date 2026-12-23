@@ -15,7 +15,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
 from pebblin_core.config import Settings
-from pebblin_core.persona.build import card_inputs
+from pebblin_core.persona.build import card_inputs, leaks
 from pebblin_core.persona.store import load_prompts
 
 BGE_MODEL = "BAAI/bge-m3"
@@ -74,7 +74,7 @@ def _texts(inputs: dict, style_summary: str) -> tuple[str, str]:
 
 async def refresh_user_vectors(conn: AsyncConnection, user_id: int, embedder: Embedder) -> None:
     """Replace the user's two vectors. A side with no text is left empty."""
-    inputs, _ = await card_inputs(conn, user_id)
+    inputs, never_share = await card_inputs(conn, user_id)
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
@@ -83,7 +83,9 @@ async def refresh_user_vectors(conn: AsyncConnection, user_id: int, embedder: Em
             (user_id,),
         )
         row = await cur.fetchone()
-    texts = _texts(inputs, row[0] if row else "")
+    summary = (row and row[0]) or ""
+    # The card may be older than the latest never-share value.
+    texts = _texts(inputs, "" if leaks(summary, never_share) else summary)
     # No transaction is open while the model runs.
     filled = [text for text in texts if text]
     embedded = iter(await asyncio.to_thread(embedder.embed, filled) if filled else [])
