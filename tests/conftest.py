@@ -1,18 +1,17 @@
-import os
+import itertools
 import socket
 
 import psycopg
 import pytest
-from psycopg.conninfo import conninfo_to_dict
+from pgvector.psycopg import register_vector_async
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from helpers import TEST_DSN, all_
+from pebblin_core.db import migrate
 from pebblin_core.winloop import use_selector_loop
 
 use_selector_loop()
-
-TEST_DSN = os.environ.get(
-    "PEBBLIN_TEST_DATABASE_URL",
-    "postgresql://pebblin:pebblin@127.0.0.1:5433/pebblin_test",
-)
 
 
 def _skip_if_refused(dsn: str) -> None:
@@ -26,8 +25,60 @@ def _skip_if_refused(dsn: str) -> None:
         pytest.skip("database not reachable")
 
 
+async def _create_database_if_missing(dsn: str) -> None:
+    name = conninfo_to_dict(dsn)["dbname"]
+    maintenance = make_conninfo(dsn, dbname="postgres")
+    async with await psycopg.AsyncConnection.connect(maintenance, autocommit=True) as conn:
+        if not await all_(conn, "SELECT 1 FROM pg_database WHERE datname = %s", (name,)):
+            await conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+
+
+async def truncate_all(conn) -> None:
+    """Empty every application table. spatial_ref_sys belongs to PostGIS."""
+    rows = await all_(
+        conn,
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+        "AND tablename NOT IN ('schema_migrations', 'spatial_ref_sys')",
+    )
+    tables = sql.SQL(", ").join(sql.Identifier(name) for (name,) in rows)
+    await conn.execute(sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(tables))
+
+
 @pytest.fixture
 async def raw_conn():
     _skip_if_refused(TEST_DSN)
+    await _create_database_if_missing(TEST_DSN)
     async with await psycopg.AsyncConnection.connect(TEST_DSN, autocommit=True) as conn:
         yield conn
+
+
+@pytest.fixture
+async def db(raw_conn):
+    """A migrated, empty database on an autocommit connection."""
+    await migrate(raw_conn)
+    await register_vector_async(raw_conn)
+    await truncate_all(raw_conn)
+    yield raw_conn
+
+
+@pytest.fixture
+def make_users(db):
+    """`await make_users(2, ai_mode="scout")` inserts users and returns their ids.
+
+    Keyword arguments are `users` columns, applied to every user made by that call.
+    """
+    numbers = itertools.count(1)
+
+    async def make(n: int = 1, **columns) -> list[int]:
+        ids = []
+        for _ in range(n):
+            i = next(numbers)
+            row = {"username": f"user{i}", "pin_hash": "x", "first_name": f"User {i}", **columns}
+            query = sql.SQL("INSERT INTO users ({}) VALUES ({}) RETURNING id").format(
+                sql.SQL(", ").join(map(sql.Identifier, row)),
+                sql.SQL(", ").join(sql.Placeholder() * len(row)),
+            )
+            ids.append((await all_(db, query, list(row.values())))[0][0])
+        return ids
+
+    return make
