@@ -129,7 +129,7 @@ async def test_new_routes_need_a_session(client):
 
 
 async def test_onboarding_step_advances_and_never_goes_back(client, consented):
-    assert (await put(client, consented, "basics", BASICS)).status_code == 204
+    assert (await put(client, consented, "basics", BASICS)).status_code == 200
     assert await step(client, consented) == "basics"
     await put(client, consented, "location", {"lat": LAT, "lon": LON})
     assert await step(client, consented) == "location"
@@ -142,7 +142,7 @@ async def test_onboarding_step_advances_and_never_goes_back(client, consented):
 
 
 async def test_basics_are_stored(client, db, consented):
-    assert (await put(client, consented, "basics", BASICS)).status_code == 204
+    assert (await put(client, consented, "basics", BASICS)).status_code == 200
     columns = ", ".join(BASICS)
     stored = {**BASICS, "birth_date": date(1998, 7, 14)}
     assert await all_(db, f"SELECT {columns} FROM users") == [tuple(stored.values())]
@@ -156,7 +156,7 @@ async def test_emoji_first_name_kept(client, db, consented):
 
 @pytest.mark.parametrize("name", ["अ", "🌸" * 30])
 async def test_first_name_counts_characters(client, consented, name):
-    assert (await put(client, consented, "basics", {**BASICS, "first_name": name})).status_code == 204
+    assert (await put(client, consented, "basics", {**BASICS, "first_name": name})).status_code == 200
 
 
 async def basics_on(client, clock, today: str, birth_date: str) -> int:
@@ -171,18 +171,18 @@ async def basics_on(client, clock, today: str, birth_date: str) -> int:
 @pytest.mark.parametrize(
     "today,birth_date,status",
     [
-        ("2027-01-15T12:00", "2009-01-15", 204),  # 18th birthday today
+        ("2027-01-15T12:00", "2009-01-15", 200),  # 18th birthday today
         ("2027-01-15T12:00", "2009-01-16", 422),  # 18th birthday tomorrow
         ("2027-01-15T12:00", "2009-12-31", 422),  # turns 18 later this year
         ("2027-01-15T23:59", "2009-01-16", 422),  # the date counts, not the hour
-        ("2027-02-28T12:00", "2008-02-29", 204),  # 18 (19 on 1 March)
+        ("2027-02-28T12:00", "2008-02-29", 200),  # 18 (19 on 1 March)
         ("2026-02-28T12:00", "2008-02-29", 422),  # no 29 February: still 17
-        ("2026-03-01T12:00", "2008-02-29", 204),
+        ("2026-03-01T12:00", "2008-02-29", 200),
     ],
 )
 async def test_must_be_18_today(client, db, frozen_time, today, birth_date, status):
     assert await basics_on(client, frozen_time, today, birth_date) == status
-    saved = date.fromisoformat(birth_date) if status == 204 else None
+    saved = date.fromisoformat(birth_date) if status == 200 else None
     assert await all_(db, "SELECT birth_date FROM users") == [(saved,)]
 
 
@@ -218,7 +218,7 @@ async def test_bad_basics_422(client, db, consented, bad):
 
 async def test_basics_limits_accepted(client, consented):
     body = {**BASICS, "age_min": 18, "age_max": 99, "max_km": 100}
-    assert (await put(client, consented, "basics", body)).status_code == 204
+    assert (await put(client, consented, "basics", body)).status_code == 200
 
 
 # Location

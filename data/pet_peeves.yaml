@@ -1,0 +1,31 @@
+# Pet peeves. A user picks exactly 3. Ids are stored, so never rename one.
+- {id: late, text: "Being late without saying so"}
+- {id: phone_at_table, text: "Phones out at the table"}
+- {id: one_word_replies, text: "One-word replies"}
+- {id: cancel_last_minute, text: "Cancelling at the last minute"}
+- {id: rude_to_waiters, text: "Being rude to waiters"}
+- {id: loud_videos, text: "Videos playing without headphones"}
+- {id: interrupting, text: "Interrupting mid-sentence"}
+- {id: littering, text: "Littering"}
+- {id: queue_jumping, text: "Cutting the queue"}
+- {id: honking, text: "Pointless honking"}
+- {id: humblebrag, text: "Humblebragging"}
+- {id: spoilers, text: "Spoilers"}
+- {id: chewing_loudly, text: "Loud chewing"}
+- {id: left_on_read, text: "Being left on read for days"}
+- {id: voice_notes, text: "Five-minute voice notes"}
+- {id: forwards, text: "Forwarded messages that aren't true"}
+- {id: always_agreeing, text: "Agreeing with everything"}
+- {id: never_asking, text: "Never asking a question back"}
+- {id: name_dropping, text: "Name-dropping"}
+- {id: mansplaining, text: "Explaining things nobody asked about"}
+- {id: negativity, text: "Complaining about everything"}
+- {id: dishes, text: "Dishes left in the sink"}
+- {id: borrowed_not_returned, text: "Borrowing things and not returning them"}
+- {id: bill_dodging, text: "Vanishing when the bill arrives"}
+- {id: work_talk, text: "Only ever talking about work"}
+- {id: vague_plans, text: "\"Let's meet sometime\" with no plan"}
+- {id: unsolicited_advice, text: "Advice when I just want to vent"}
+- {id: snoozing_alarms, text: "Ten snoozed alarms"}
+- {id: speakerphone, text: "Calls on speaker in public"}
+- {id: gatekeeping, text: "Looking down on other people's taste"}

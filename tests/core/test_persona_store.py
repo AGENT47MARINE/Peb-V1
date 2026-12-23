@@ -1,0 +1,92 @@
+import asyncio
+
+import pytest
+
+from helpers import all_
+from pebblin_core.guards.pii import PiiSpan
+from pebblin_core.persona.store import (
+    add_never_share,
+    current_fields,
+    load_pet_peeves,
+    load_prompts,
+    load_quickfire,
+    never_share_for,
+    set_field,
+)
+
+
+def phone(text: str) -> PiiSpan:
+    return PiiSpan(text, "phone", 0, len(text), False)
+
+
+async def test_set_field_versions(db, make_users):
+    [uid] = await make_users()
+    await set_field(db, uid, "hot_takes", ["chai beats coffee"], "user")
+    await set_field(db, uid, "hot_takes", ["coffee beats chai"], "synthetic")
+    assert await current_fields(db, uid) == {"hot_takes": ["coffee beats chai"]}
+    rows = await all_(
+        db, "SELECT value, source, valid_from, valid_to FROM persona_fields ORDER BY id"
+    )
+    assert [(value, source) for value, source, _, _ in rows] == [
+        (["chai beats coffee"], "user"),
+        (["coffee beats chai"], "synthetic"),
+    ]
+    (_, _, _, old_end), (_, _, new_start, new_end) = rows
+    assert old_end == new_start and new_end is None
+
+
+async def test_fields_are_per_user_and_per_path(db, make_users):
+    one, two = await make_users(2)
+    await set_field(db, one, "dealbreakers", {"kids": "open"}, "user")
+    await set_field(db, one, "pet_peeves", ["a", "b", "c"], "user")
+    await set_field(db, two, "dealbreakers", {"kids": "want"}, "user")
+    assert await current_fields(db, one) == {
+        "dealbreakers": {"kids": "open"},
+        "pet_peeves": ["a", "b", "c"],
+    }
+    assert await current_fields(db, two) == {"dealbreakers": {"kids": "want"}}
+
+
+async def test_parallel_saves_leave_one_current_value(pool, db, make_users):
+    [uid] = await make_users()
+
+    async def save(n: int) -> None:
+        async with pool.connection() as conn:
+            await set_field(conn, uid, "hot_takes", [str(n)], "user")
+
+    await asyncio.gather(*(save(n) for n in range(6)))
+    assert await all_(db, "SELECT count(*) FROM persona_fields WHERE valid_to IS NULL") == [(1,)]
+
+
+async def test_never_share_keeps_each_value_once(db, make_users):
+    one, two = await make_users(2)
+    await add_never_share(db, one, [phone("9876543210"), phone("9876543210")])
+    await add_never_share(db, one, [phone("9876543210"), phone("9123456780")])
+    await add_never_share(db, two, [phone("9000000000")])
+    assert await never_share_for(db, one) == ["9876543210", "9123456780"]
+    assert await all_(db, "SELECT DISTINCT kind FROM never_share") == [("phone",)]
+
+
+def test_prompt_bank():
+    assert list(load_prompts()) == [
+        "perfect_sunday",
+        "argue_about",
+        "looking_for",
+        "green_flag",
+        "weekend_plan",
+        "cant_live_without",
+        "travel_story",
+        "simple_pleasures",
+    ]
+    assert all(p.text for p in load_prompts().values())
+
+
+@pytest.mark.parametrize(
+    "load,fields,size", [(load_quickfire, ("left", "right"), 40), (load_pet_peeves, ("text",), 30)]
+)
+def test_banks_have_unique_ids_and_text(load, fields, size):
+    bank = load()
+    assert len(bank) == size  # a repeated id would collapse two entries into one
+    values = [getattr(item, f) for item in bank.values() for f in fields]
+    assert all(values) and len(set(values)) == len(values)
+    assert all(key == item.id for key, item in bank.items())
