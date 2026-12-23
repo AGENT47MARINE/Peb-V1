@@ -177,8 +177,11 @@ async def get_photo(key: str, user: CurrentUser, conn: Conn, request: Request) -
     """404 both for no such photo and for one the caller may not see."""
     # The key only ever reaches the file system after matching a stored path exactly.
     path = photo_path(request.app.state.settings, key)
-    cur = await conn.execute(_VISIBLE, {"path": path, "viewer": user.id})
-    if await cur.fetchone() is None:
+    row = None
+    if key.isalnum():  # keys are hex; Postgres would reject a NUL with an error
+        cur = await conn.execute(_VISIBLE, {"path": path, "viewer": user.id})
+        row = await cur.fetchone()
+    if row is None:
         raise HTTPException(404, "No such photo")
     try:
         # Read at once: on Windows a file held open for streaming cannot be deleted.

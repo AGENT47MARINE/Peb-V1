@@ -271,8 +271,9 @@ async def test_stranger_cannot_see_a_photo(pair):
     assert await pair.sees() == 404
 
 
-async def test_unknown_key_is_404(client, consented):
-    response = await client.get("/photos/0123456789abcdef", headers=auth(consented))
+@pytest.mark.parametrize("key", ["0123456789abcdef", "%00", "..%5Csecrets"])
+async def test_unknown_or_malformed_key_is_404(client, consented, key):
+    response = await client.get(f"/photos/{key}", headers=auth(consented))
     assert response.status_code == 404
 
 
