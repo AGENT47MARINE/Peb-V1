@@ -93,3 +93,9 @@ async def pool(db):
         yield pool
     finally:
         await pool.close()
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Settings from defaults and `PEBBLIN_*` variables only, so a local `.env` cannot sway a test."""
+    return Settings(_env_file=None)
