@@ -241,9 +241,13 @@ _NOT_CLAIMS = frozenset(
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
-_PAIR_WORDS = re.compile(r"\b(?:both|you two|each of you|neither)\b", re.IGNORECASE)
-"""Words that make a clause about the pair: each claim in it must hold for each side."""
+_PAIR_WORDS = re.compile(r"\b(?:both|you two|each of you|neither|in common)\b", re.IGNORECASE)
+"""Words that make a clause about the pair: each claim in it must hold for each side. The
+verb "share" and the two first names joined ("Asha and Ravi") do too (A33 e)."""
 _VERBS = ("VERB", "AUX")
+_SUBJECTS = ("nsubj", "nsubjpass")
+_REPORTED = ("relcl", "acl", "ccomp")
+"""Clauses inside another: a pair word in one covers the clause it sits in (A33 b2)."""
 
 
 def _sentences(text: str) -> list[str]:
@@ -302,32 +306,65 @@ def _head_verb(token):
     return token
 
 
-def _has_own_subject(token) -> bool:
-    return token.pos_ in _VERBS and any(c.dep_ in ("nsubj", "nsubjpass") for c in token.children)
+def _joins_names(token, names: set[str]) -> bool:
+    """A first name joined to the other one ("Asha and Ravi"): the pair, not one person."""
+    return (
+        token.lower_ in names
+        and token.dep_ != "poss"
+        and any(c.dep_ == "conj" and c.lower_ in names for c in token.children)
+    )
 
 
-def _clause(verb) -> set[int]:
-    """The token indices of `verb`'s clause: its subtree, less any clause inside it with a
-    subject of its own ("with Asha planning a trek" is about Asha, not the pair)."""
+def _about_one_person(verb, names: set[str]) -> bool:
+    """Whether `verb`'s subject names one person: a first name on its own, he or she. A
+    subject like "you", "who", "that" or a thing leaves the clause about the pair."""
+    return verb.pos_ in _VERBS and any(
+        c.dep_ in _SUBJECTS
+        and (c.lower_ in ("he", "she") or (c.lower_ in names and not _joins_names(c, names)))
+        for c in verb.children
+    )
+
+
+def _clause(verb, names: set[str]) -> set[int]:
+    """The token indices of `verb`'s clause: its subtree, less any clause inside it about one
+    person ("with Asha planning a trek")."""
     kept: set[int] = set()
     stack = [verb]
     while stack:
         token = stack.pop()
         kept.add(token.i)
-        stack += [child for child in token.children if not _has_own_subject(child)]
+        stack += [child for child in token.children if not _about_one_person(child, names)]
     return kept
 
 
-def _pair_scope(doc) -> set[int]:
-    """The token indices that pair words govern: empty without a pair word, the whole
-    sentence when the parse gives no verb to hang one on (fail safe)."""
-    scope: set[int] = set()
+def _pair_clause(token, names: set[str]) -> set[int] | None:
+    """The clause a pair word governs, climbing out of a relative or reported clause to the
+    one it sits in ("cricket is something you both love"). None when the parse gives no verb
+    to hang it on."""
+    verb = _head_verb(token)
+    while verb is not None and verb.dep_ in _REPORTED:
+        verb = _head_verb(verb.head)
+    return None if verb is None else _clause(verb, names)
+
+
+def _pair_scope(doc, names: set[str]) -> set[int]:
+    """The token indices that pair words govern: empty without one, the whole sentence when
+    the parse leaves one hanging (fail safe). `names` holds the words of both first names."""
+    anchors = []
     for match in _PAIR_WORDS.finditer(doc.text):
         span = doc.char_span(match.start(), match.end(), alignment_mode="expand")
-        verb = _head_verb(span.root) if span is not None else None
-        if verb is None:
+        anchors.append(span.root if span is not None else None)
+    anchors += [t for t in doc if _joins_names(t, names)]
+    anchors += [
+        t for t in doc
+        if t.lemma_.lower() == "share" and t.pos_ == "VERB" and not _about_one_person(t, names)
+    ]
+    scope: set[int] = set()
+    for anchor in anchors:
+        clause = _pair_clause(anchor, names) if anchor is not None else None
+        if clause is None:
             return set(range(len(doc)))
-        scope |= _clause(verb)
+        scope |= clause
     return scope
 
 
@@ -356,11 +393,12 @@ def unsupported_claims(
     """The claim words of `why_click` (nouns, gerunds, describing adjectives) without
     support, case-insensitively and singular or plural. A word is supported when it is on
     both cards or in the transcript; in a clause about the pair ("both", "you two", "each
-    of you", "neither"), it must be on each side's own card or in its own lines. Whether
-    the word is meant the same way ("you both hate chai") is not checked."""
-    skip = {"a", "b"} | {
-        w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)
-    }
+    of you", "neither", "in common", "share", "Asha and Ravi"), it must be on each side's
+    own card or in its own lines. A sub-clause leaves the pair only when its subject names
+    one person (A33 b2). Whether the word is meant the same way ("you both hate chai") is
+    not checked."""
+    names = {w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)}
+    skip = {"a", "b"} | names
     card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}
     said = {s: _Evidence(*(t.response for t in turns if t.speaker == s)) for s in ("a", "b")}
 
@@ -373,7 +411,7 @@ def unsupported_claims(
     found: list[str] = []
     for sentence in _sentences(why_click):
         doc = _nlp()(sentence)
-        paired = _pair_scope(doc)
+        paired = _pair_scope(doc, names)
         for token in _claims(doc, skip):
             if not supported(token, token.i in paired) and token.text not in found:
                 found.append(token.text)

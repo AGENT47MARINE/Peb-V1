@@ -416,6 +416,43 @@ def test_pair_rule_covers_only_the_clause_the_pair_word_governs():
     assert unsupported_claims("Ravi loves cricket.", A_chai, B_chai, []) == ["cricket"]
 
 
+@pytest.mark.parametrize(
+    ("sentence", "turns", "unsupported"),
+    [
+        # A sub-clause whose subject is "you", "who", "that" or a thing stays about the pair
+        # (A33 b2). Cricket, pineapple, pizza and the sunrise are on b's side only.
+        ("You both said you love Sinhagad.", TREK, ["Sinhagad"]),
+        ("You both admitted you'd rather watch cricket.", T, ["cricket"]),
+        ("You both mentioned how much you love cricket.", T, ["cricket"]),
+        ("You both think pineapple belongs on pizza.", T, ["pineapple", "pizza"]),
+        ("You both agreed that pineapple belongs on pizza.", T, ["pineapple", "pizza"]),
+        # A pair word inside a relative clause covers the clause it modifies.
+        ("Cricket is something you both love.", T, ["Cricket"]),
+        ("There's a love of cricket that you both share.", T, ["cricket"]),
+        ("You're both people who love cricket.", T, ["cricket"]),
+        ("You're both the kind of people who'd rather watch the sunrise.", T, ["sunrise"]),
+        # "Share", "in common" and the two first names together speak of the pair (A33 e).
+        ("You share a love of cricket.", T, ["cricket"]),
+        ("You have cricket in common.", T, ["cricket"]),
+        ("Asha and Ravi love cricket.", T, ["cricket"]),
+    ],
+)
+def test_pair_rule_covers_sub_clauses_about_the_pair(sentence, turns, unsupported):
+    assert unsupported_claims(sentence, A_chai, B_chai, turns) == unsupported
+
+
+def test_pair_rule_leaves_out_a_sub_clause_about_one_person():
+    # Only a subject naming one person (a first name, he or she) takes a sub-clause out.
+    for sentence in (
+        "You both love chai, while Ravi is more into cricket.",
+        "You both love chai, and he would rather watch cricket.",
+        "You both love chai, but she plans her treks to Sinhagad.",
+    ):
+        assert unsupported_claims(sentence, A_chai, B_chai, T) == [], sentence
+    # "Share" with one person as its subject is telling, not having in common.
+    assert unsupported_claims("Asha shared her Sinhagad plan.", A_chai, B_chai, TREK) == []
+
+
 def test_output_models_are_light():
     # The API's views may import them (A10, A33): no language-model package, no spaCy.
     code = (
