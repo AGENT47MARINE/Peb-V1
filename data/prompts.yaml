@@ -1,0 +1,9 @@
+# Profile prompts. A user answers at least 3. Ids are stored, so never rename one.
+- {id: perfect_sunday, text: "My perfect Sunday"}
+- {id: argue_about, text: "I'll happily argue about"}
+- {id: looking_for, text: "I'm looking for someone who"}
+- {id: green_flag, text: "A green flag I always notice"}
+- {id: weekend_plan, text: "This weekend you'll probably find me"}
+- {id: cant_live_without, text: "I can't live without"}
+- {id: travel_story, text: "A travel story I keep telling"}
+- {id: simple_pleasures, text: "My simple pleasures"}

@@ -1,0 +1,41 @@
+# This-or-that pairs. A user answers 15. Ids are stored, so never rename one.
+- {id: plan_or_wing, left: "plan it", right: "wing it"}
+- {id: morning_or_night, left: "early mornings", right: "late nights"}
+- {id: chai_or_coffee, left: "chai", right: "coffee"}
+- {id: mountains_or_beach, left: "mountains", right: "beach"}
+- {id: in_or_out, left: "night in", right: "night out"}
+- {id: text_or_call, left: "texting", right: "calling"}
+- {id: books_or_films, left: "a book", right: "a film"}
+- {id: cook_or_order, left: "cooking at home", right: "ordering in"}
+- {id: sweet_or_spicy, left: "something sweet", right: "something spicy"}
+- {id: dogs_or_cats, left: "dogs", right: "cats"}
+- {id: big_or_small_group, left: "a big group", right: "a few close people"}
+- {id: talk_or_listen, left: "talking", right: "listening"}
+- {id: save_or_spend, left: "saving up", right: "treating myself"}
+- {id: early_or_late, left: "ten minutes early", right: "ten minutes late"}
+- {id: street_or_sitdown, left: "street food", right: "a sit-down dinner"}
+- {id: train_or_flight, left: "the long train ride", right: "the quick flight"}
+- {id: itinerary_or_wander, left: "a full itinerary", right: "wandering around"}
+- {id: new_or_favourite, left: "trying somewhere new", right: "the usual favourite place"}
+- {id: rain_or_sun, left: "rainy days", right: "sunny days"}
+- {id: city_or_quiet, left: "a busy city", right: "a quiet town"}
+- {id: gym_or_walk, left: "a hard workout", right: "a long walk"}
+- {id: playlist_or_album, left: "a shuffled playlist", right: "one album start to finish"}
+- {id: live_or_headphones, left: "live music", right: "headphones at home"}
+- {id: cricket_or_football, left: "cricket", right: "football"}
+- {id: board_or_video_games, left: "board games", right: "video games"}
+- {id: museum_or_market, left: "a museum", right: "a local market"}
+- {id: tidy_or_chaos, left: "everything in its place", right: "organised chaos"}
+- {id: reply_now_or_later, left: "replying right away", right: "replying when ready"}
+- {id: settle_or_sleep, left: "sorting an argument out now", right: "sleeping on it first"}
+- {id: advice_or_ear, left: "giving advice", right: "just hearing someone out"}
+- {id: head_or_gut, left: "thinking it through", right: "going with my gut"}
+- {id: dance_or_watch, left: "first on the dance floor", right: "happily watching"}
+- {id: surprise_or_know, left: "surprises", right: "knowing the plan"}
+- {id: series_binge_or_weekly, left: "binge the whole series", right: "one episode at a time"}
+- {id: subtitles_or_dub, left: "subtitles", right: "dubbing"}
+- {id: drive_or_passenger, left: "driving", right: "riding along"}
+- {id: home_food_or_eating_out, left: "home food", right: "eating out"}
+- {id: window_or_aisle, left: "window seat", right: "aisle seat"}
+- {id: hobby_deep_or_wide, left: "one hobby, deeply", right: "many hobbies, lightly"}
+- {id: banter_or_deep_talk, left: "silly banter", right: "deep conversations"}

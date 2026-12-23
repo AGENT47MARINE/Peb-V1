@@ -21,7 +21,7 @@ def test_settings_defaults(monkeypatch):
     assert s.model_agent and s.model_editor and s.model_vlm
     assert (s.h3_resolution, s.dev_mode, s.synthetic_mode) == (7, False, "demo")
     assert (s.drop_hour, s.drop_prep_hours) == (21, 2)
-    assert len(s.city_center) == 2 and s.city_radius_km == 15
+    assert s.city_center == (19.0760, 72.8777) and s.city_radius_km == 15  # Mumbai
     assert (s.premiere_line_seconds, s.invite_seconds, s.p50_turn_seconds) == (3.5, 60, 6.0)
 
 

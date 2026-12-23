@@ -1,0 +1,119 @@
+"""Versioned persona fields, the never-share list and the banks of fixed answers.
+
+Current paths and their values:
+- `prompts`: `[{"prompt_id", "answer"}]`
+- `quickfire`: `[{"pair_id", "choice": "left"|"right"}]`
+- `pet_peeves`: `[id]`
+- `hot_takes`: `[text]`
+- `dealbreakers`: `{"kids", "smoking", "intent"}`
+- `topics`: `{"work"|"family"|"past_relationships": {"on", "line"}}`, including topics switched off
+"""
+
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from psycopg import AsyncConnection
+from psycopg.rows import tuple_row
+from psycopg.types.json import Jsonb
+
+from pebblin_core.guards.pii import PiiSpan
+
+_DATA_DIR = Path(__file__).resolve().parents[4] / "data"
+
+
+async def set_field(conn: AsyncConnection, user_id: int, path: str, value: Any, source: str) -> None:
+    """Make `value` the current one. Earlier values are kept, closed by `valid_to`."""
+    async with conn.transaction():
+        # Parallel saves take turns, so only one value is ever current.
+        await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
+        # clock_timestamp(): a save that waited for the lock must not predate the one before it.
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute("SELECT clock_timestamp()")
+        (now,) = await cur.fetchone()
+        await conn.execute(
+            "UPDATE persona_fields SET valid_to = %s "
+            "WHERE user_id = %s AND path = %s AND valid_to IS NULL",
+            (now, user_id, path),
+        )
+        await conn.execute(
+            "INSERT INTO persona_fields (user_id, path, value, source, valid_from) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (user_id, path, Jsonb(value), source, now),
+        )
+
+
+async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT path, value FROM persona_fields WHERE user_id = %s AND valid_to IS NULL",
+        (user_id,),
+    )
+    return dict(await cur.fetchall())
+
+
+async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:
+    """Add the values not already listed. They are for the output checker only, and never logged.
+
+    The user's own stored first name is left out, so that their agent can say it.
+    """
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT first_name FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,)
+        )
+        (first_name,) = await cur.fetchone()
+        own = first_name.casefold() if first_name else None
+        for span in spans:
+            if span.kind == "person" and span.self_ref and span.text.casefold() == own:
+                continue
+            await conn.execute(
+                "INSERT INTO never_share (user_id, value, kind) SELECT %(user)s, %(value)s, %(kind)s "
+                "WHERE NOT EXISTS (SELECT 1 FROM never_share "
+                "WHERE user_id = %(user)s AND value = %(value)s)",
+                {"user": user_id, "value": span.text, "kind": span.kind},
+            )
+
+
+async def never_share_for(conn: AsyncConnection, user_id: int) -> list[str]:
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute("SELECT value FROM never_share WHERE user_id = %s ORDER BY id", (user_id,))
+    return [value for (value,) in await cur.fetchall()]
+
+
+@dataclass(frozen=True)
+class Choice:
+    """A prompt or a pet peeve."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Pair:
+    id: str
+    left: str
+    right: str
+
+
+def _bank(name: str, kind: type) -> dict:
+    entries = yaml.safe_load((_DATA_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
+    return {entry["id"]: kind(**entry) for entry in entries}
+
+
+@cache
+def load_prompts() -> dict[str, Choice]:
+    """`data/prompts.yaml` by id, in file order. The other two banks likewise."""
+    return _bank("prompts", Choice)
+
+
+@cache
+def load_quickfire() -> dict[str, Pair]:
+    return _bank("quickfire", Pair)
+
+
+@cache
+def load_pet_peeves() -> dict[str, Choice]:
+    return _bank("pet_peeves", Choice)

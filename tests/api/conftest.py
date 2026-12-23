@@ -2,6 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from pebblin_api.entry_guards import EntryGuards, get_guards
+from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, RegexPiiDetector
+
 
 class FrozenClock:
     """The API's clock, stopped. `advance` moves it."""
@@ -18,3 +21,45 @@ def frozen_time(monkeypatch) -> FrozenClock:
     clock = FrozenClock()
     monkeypatch.setattr("pebblin_api.deps.utcnow", lambda: clock.now)
     return clock
+
+
+class NoAnalyzer:
+    def analyze(self, **kwargs):
+        return []
+
+
+class KnownWords:
+    """Stands in for GLiNER: labels these words."""
+
+    LABELS = {"Infosys": "organization", "Netflix": "organization", "Asha": "person"}
+
+    def predict_entities(self, text, labels):
+        return [
+            {"start": text.index(w), "end": text.index(w) + len(w), "label": label}
+            for w, label in self.LABELS.items()
+            if w in text
+        ]
+
+
+class WordScore:
+    """Stands in for a classifier: certain when `word` is in the text."""
+
+    def __init__(self, word: str):
+        self.word = word
+
+    def score(self, text: str) -> float:
+        return float(self.word in text.lower())
+
+
+def stub_models():
+    """(detector, injection, toxicity) with the real regexes and no model files."""
+    ml = MlPiiDetector(analyzer=NoAnalyzer(), gliner=KnownWords())
+    return CompositePiiDetector(RegexPiiDetector(), ml), WordScore("jailbreak"), WordScore("idiot")
+
+
+@pytest.fixture
+def app(app):
+    """No API test loads the CPU models."""
+    guards = EntryGuards(stub_models)
+    app.dependency_overrides[get_guards] = lambda: guards
+    return app

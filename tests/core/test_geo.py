@@ -41,5 +41,5 @@ def test_cities():
     assert len({city.name for city in cities.values()}) == len(cities)
     for city in cities.values():  # India's bounding box, which also catches swapped values
         assert 6 < city.lat < 36 and 68 < city.lon < 98, city.id
-    bengaluru = cities["bengaluru"]
-    assert (bengaluru.lat, bengaluru.lon) == Settings(_env_file=None).city_center
+    mumbai = cities["mumbai"]  # the test city (A31)
+    assert (mumbai.lat, mumbai.lon) == Settings(_env_file=None).city_center
