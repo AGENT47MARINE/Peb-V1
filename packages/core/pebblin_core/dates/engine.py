@@ -38,8 +38,12 @@ _RETRY_OUTPUT = "That reply shared something that isn't yours to share. Say some
 
 
 def count_sentences(text: str) -> int:
-    """One-word pieces such as "Hey!" or "Ha." are interjections, not sentences."""
-    return len([s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if len(s.split()) >= 2])
+    """Pieces split at [.!?] before whitespace, and at newlines. One leading one-word
+    interjection ("Hey!", "Haha.") is exempt, unless it is the whole reply."""
+    pieces = [p for p in re.split(r"(?<=[.!?])\s+|\s*\n\s*", text.strip()) if p.strip()]
+    if len(pieces) > 1 and len(pieces[0].split()) == 1:
+        pieces = pieces[1:]
+    return len(pieces)
 
 
 class TurnOutput(BaseModel):

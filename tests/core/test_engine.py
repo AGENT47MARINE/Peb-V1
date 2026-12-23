@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from random import Random
@@ -358,8 +359,37 @@ def test_turn_output_limits():
     with pytest.raises(ValidationError):
         turn("Fine.", thought="t" * 301)
     assert turn("It's one. It's two? It's three!", delta=-2).interest_delta == -2
-    # An interjection is not a sentence.
-    assert turn("Hey! I'm Asha. I love chai. What's your perfect Sunday?").response.startswith("Hey")
+
+
+FIVE_LINES = "I like chai\nI like treks\nI like rain\nI like books\nI like jazz"
+
+
+@pytest.mark.parametrize(
+    "text, n",
+    [
+        ("Sure.", 1),  # a one-word reply is still one sentence
+        ("Hey! I love chai. You?", 2),  # one leading interjection is exempt
+        ("Hey! I'm Asha. I love chai. What's your perfect Sunday?", 3),
+        ("Okay, I love chai. You?", 2),
+        ("Haha. Wow. Okay.", 2),  # only the first one-word piece is exempt
+        ("Yes. No. Really? Wow. I am Asha. I love chai. What is up?", 6),
+        (FIVE_LINES, 5),  # newlines split sentences too
+    ],
+)
+def test_count_sentences(text, n):
+    assert count_sentences(text) == n
+
+
+def test_turn_output_sentence_limit():
+    for fine in ("Sure.", "Hey! I love chai. You?", "Hey! I'm Asha. I love chai. What's up?"):
+        assert turn(fine).response == fine
+    for too_long in (
+        "Yes. No. Really? Wow. I am Asha. I love chai. What is up?",
+        FIVE_LINES,
+        "Hey! Wow. I love chai. You? Me too.",
+    ):
+        with pytest.raises(ValidationError):
+            turn(too_long)
 
 
 def test_date_card_limits():
@@ -458,6 +488,48 @@ def test_fallback_lines_pass_every_text_guard():
         TurnOutput(inner_thought="", response=line, interest_delta=0, wants_to_end=False)
     assert len(banlist()) >= 30
     assert not [line for line in lines if any(p.search(line) for p in banlist())]
+
+
+# A beat that asks the speaker for a personal preference, habit or opinion. Keyword
+# heuristic: hypotheticals about "you", things "of yours", and "your <trait>".
+_PERSONAL = re.compile(
+    r"\byou(?:'d|'ll|'re an?|\s+(?:would|will|won't|have|are an?))\b"
+    r"|\b(?:of yours|your own)\b"
+    r"|\byour\s+(?:[\w-]+\s+){0,2}(?:opinions?|views?|takes?|preferences?|habits?|tastes?"
+    r"|favou?rites?|interests?|peeves?|quick-fire|answers?|week|side|stance|position|reasons?"
+    r"|job|work|family|past|stor(?:y|ies))\b"
+    r"|\b(?:opinions?|habits?|preferences?|favou?rites?|unpopular)\b"
+    r"|\b(?:offer|share|give)\s+an?\s+(?:[\w-]+\s+)?takes?\b",
+    re.IGNORECASE,
+)
+_ON_CARD = "if it's on your card"
+
+
+def test_beats_ask_for_personal_facts_only_from_the_card():
+    # Controls: the heuristic catches the beats the review found inventing facts.
+    for old in (
+        "A song you have opinions about starts playing in the cafe.",
+        "Say what you'd honestly order here next time, and why.",
+        "Say whether you're a plan-it or a wing-it traveller, and stick to it.",
+        "Insist on one activity you won't skip.",
+        "Bring up where you'd stay, and why the other options are worse.",
+        "Admit a travel habit of yours that might annoy them.",
+        "Offer a take about dating apps, in character.",
+    ):
+        assert _PERSONAL.search(old), old
+    # ...and spares scene, reaction and question beats.
+    for scene in (
+        "The barista calls out the wrong name for your order. React to it.",
+        "Ask them what they'd do with a completely free Saturday.",
+        "Rate their last take out of ten and explain the score.",
+    ):
+        assert not _PERSONAL.search(scene), scene
+    for sid, scenario in load_scenarios().items():
+        pool = scenario.beat_pool
+        assert len(pool) >= 14 and len(set(pool)) == len(pool), sid
+        for beat in pool:
+            if _PERSONAL.search(beat):
+                assert _ON_CARD in beat, (sid, beat)
 
 
 def test_card_scenarios_and_prompts_do_not_import_llm():
