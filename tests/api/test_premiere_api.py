@@ -1,18 +1,22 @@
 """The premiere routes: nothing shown before the editor's review, Watch together paced by the
 server's clock, solo playback, reactions and the recap."""
 
+import asyncio
 from datetime import datetime, timedelta
 
 import httpx
 
 from date_fixtures import SseReader, auth, parse_sse, session_for
 from helpers import all_
+from pebblin_core import premiere
 from pebblin_core.premiere import current_line
 from premiere_fixtures import ASK, insert_premiere, insert_session, review
 
 UNAVAILABLE = "Watch together isn't available for this chat"
 WITHHELD = "[message withheld]"
 N = 12
+RAVI = {"first_name": "Ravi", "is_synthetic": False}
+TESS = {"first_name": "Tess", "is_synthetic": False}
 
 
 def parse(stamp: str) -> datetime:
@@ -41,6 +45,7 @@ async def test_premiere_lines_wait_for_the_review(client, db, premiere_pair):
     assert response.json() == {
         "status": "generating",
         "title": "Planning a weekend trip",
+        "them": RAVI,
         "eta_min": 2,
         "can_watch_together": True,
         "note": None,
@@ -76,6 +81,7 @@ async def test_premiere_view_when_ready(client, ready_premiere):
     assert response.json() == {
         "status": "ready",
         "title": "Planning a weekend trip",
+        "them": RAVI,
         "eta_min": None,
         "can_watch_together": True,
         "note": None,
@@ -171,13 +177,52 @@ async def test_rejoin_shows_reactions_made_meanwhile(
             replay = [await reader.next_event() for _ in missed]
             assert [int(e["id"]) for e in replay] == missed
             assert [e["data"] for e in replay] == [
-                {"type": "reaction", "id": rid, "turn_idx": i, "kind": "laugh", "by": "them"}
+                {
+                    "type": "reaction", "id": rid, "turn_idx": i, "kind": "laugh", "by": "them",
+                    "them": TESS,
+                }
                 for rid, i in zip(missed, (2, 4))
             ]
             # A reaction made now arrives live.
             live = (await react(http, d, p.token, 6, "cringe")).json()["id"]
             event = await reader.next_event()
             assert (int(event["id"]), event["data"]["by"]) == (live, "them")
+
+
+async def react_and_commit(pool, date_id: int, user_id: int, turn_idx: int, kind: str) -> int:
+    async with pool.connection() as conn:
+        return await premiere.add_reaction(conn, date_id, user_id, turn_idx, kind)
+
+
+async def test_concurrent_reactions_both_reach_the_stream(
+    live_url, pool, premiere_pair, playing_session
+):
+    """Tess's reaction draws its id first, but Ravi's would commit first. A stream that saw
+    Ravi's id first would skip Tess's for good, so Ravi's waits for hers."""
+    p, d = premiere_pair, playing_session.params["date_id"]
+    async with (
+        httpx.AsyncClient(base_url=live_url) as http,
+        http.stream("GET", f"/premieres/{d}/stream", headers=auth(p.token)) as response,
+    ):
+        reader = SseReader(response)
+        await reader.connected()
+        assert (await reader.next_event())["data"]["type"] == "session"
+
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                tess = await premiere.add_reaction(conn, d, p.tester, 0, "laugh")
+                ravi_reacts = asyncio.create_task(react_and_commit(pool, d, p.other, 1, "love"))
+                first = asyncio.create_task(reader.next_event())
+                await asyncio.wait([first], timeout=1)
+                # Had Ravi's committed now, the stream would have sent it, and moved past
+                # Tess's id for good.
+                assert not first.done()
+                assert not ravi_reacts.done()  # it waits for Tess's to commit
+        ravi = await ravi_reacts
+
+        seen = [await first, await reader.next_event()]
+        assert tess < ravi
+        assert [(int(e["id"]), e["data"]["by"]) for e in seen] == [(tess, "me"), (ravi, "them")]
 
 
 async def test_invite_lapse_reaches_the_inviter_stream(
@@ -216,11 +261,14 @@ async def test_persona_joins_at_once(client, db, premiere_pair, make_users, froz
     ).json()
     assert session["status"] == "playing"
     assert parse(session["started_at"]) == frozen_time.now + timedelta(seconds=2)
+    view = (await client.get(f"/premieres/{date_id}", headers=auth(premiere_pair.token))).json()
+    assert view["them"] == {"first_name": "Mira", "is_synthetic": True}  # the AI badge
     reactions = (
         await client.get(f"/premieres/{date_id}/reactions", headers=auth(premiere_pair.token))
     ).json()
     assert {r["kind"] for r in reactions} == {"love", "laugh", "so_me"}
     assert {r["by"] for r in reactions} == {"them"}
+    assert all(r["them"]["is_synthetic"] for r in reactions)
     assert all(r["turn_idx"] % 2 == 1 for r in reactions)  # the persona's own agent's lines
     assert await all_(db, "SELECT id FROM activity") == []
 
@@ -243,11 +291,13 @@ async def test_solo_reactions_visible_to_other(client, db, premiere_pair, ready_
     assert {t["you"] for t in body["turns"]} == {"a"}
 
     made = (await react(client, date_id, p.token, 3, "love")).json()
-    assert made == {"id": made["id"], "turn_idx": 3, "kind": "love", "by": "me"}
+    assert made == {"id": made["id"], "turn_idx": 3, "kind": "love", "by": "me", "them": RAVI}
 
     url = f"/premieres/{date_id}/reactions"
     theirs = (await client.get(url, headers=auth(p.other_token))).json()
-    assert theirs == [{"id": made["id"], "turn_idx": 3, "kind": "love", "by": "them"}]
+    assert theirs == [
+        {"id": made["id"], "turn_idx": 3, "kind": "love", "by": "them", "them": TESS}
+    ]
     mine = (await client.get(url, headers=auth(p.token))).json()
     assert mine == [made]
 
@@ -341,10 +391,21 @@ async def test_gone_premiere_410(client, db, premiere_pair):
         react(client, date_id, p.token, 0, "laugh"),
         client.get(f"/premieres/{date_id}/stream", headers=me),
         client.post(f"/premieres/sessions/{session_id}/join", headers=auth(p.other_token)),
+        # Its lines, through the date routes, too.
+        client.get(f"/dates/{date_id}/turns", headers=me),
+        client.get(f"/dates/{date_id}/stream", headers=me),
     ]
     for call in calls:
         assert (await call).status_code == 410
     assert await all_(db, "SELECT id FROM reactions") == []
+
+
+async def test_failed_premiere_lines_410(client, db, premiere_pair):
+    p = premiere_pair
+    date_id = await insert_premiere(db, p.tester, p.other, status="failed", reviewed=False)
+    me = auth(p.token)
+    for url in (f"/premieres/{date_id}", f"/dates/{date_id}/turns", f"/dates/{date_id}/stream"):
+        assert (await client.get(url, headers=me)).status_code == 410
 
 
 async def test_strangers_and_other_dates_get_404(

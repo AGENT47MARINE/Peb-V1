@@ -32,6 +32,7 @@ from pebblin_core.premiere import (
     MomentTurn,
     NotNow,
     ReviewPicks,
+    card_status,
     compute_recap,
     current_line,
 )
@@ -190,6 +191,21 @@ def test_current_line():
     # The lead-in before the first line, A23.
     assert current_line(t0, t0 - timedelta(seconds=2), 12, 3.5) == 0
     assert current_line(t0, t0 + timedelta(seconds=3.5), 12, 3.5) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "reviewed", "card"),
+    [
+        ("queued", False, "generating"),
+        ("running", False, "generating"),
+        ("done", False, "generating"),  # the editor has not read it yet
+        ("done", True, "ready"),
+        ("failed", False, "unavailable"),
+        ("aborted", False, "unavailable"),
+    ],
+)
+def test_card_status(status, reviewed, card):
+    assert card_status(status, reviewed) == card
 
 
 # --- made when the chat opens ---
@@ -458,6 +474,17 @@ async def test_synthetic_auto_joins_with_rule_reactions(pool, db, people):
     assert len(await all_(db, "SELECT id FROM reactions")) == 3
 
 
+async def test_persona_saves_its_emoji_for_lines_its_interest_rose(pool, db, people):
+    [a] = await people(1)
+    [persona] = await people(1, is_synthetic=True)
+    date_id = await insert_premiere(db, a, persona, deltas=[1, 0, 1, -1, 1, 0])
+
+    await invite(pool, date_id, a, T0)
+
+    reactions = await all_(db, "SELECT turn_idx, kind FROM reactions")
+    assert reactions == [(1, "so_me")]  # its interest never rose: no 🥰 or 😂
+
+
 async def test_watch_together_off_cancels_invite(pool, db, people):
     a, b = await people(2)
     date_id = await insert_premiere(db, a, b)
@@ -491,6 +518,44 @@ async def test_block_aborts_a_running_premiere(pool, db, people):
     assert status == "aborted"
 
 
+@pytest.mark.parametrize(("joined", "ended"), [(False, "lapsed"), (True, "done")])
+async def test_block_ends_watch_together_and_tells_nobody(pool, db, people, joined, ended):
+    a, b = await people(2)
+    date_id = await insert_premiere(db, a, b)
+    session = await invite(pool, date_id, a, T0)
+    if joined:
+        await join_at(pool, session.id, b, dt(5))
+
+    async def block_them():
+        async with pool.connection() as conn:
+            await block(conn, a, b)
+
+    notes = await notes_during(block_them())
+
+    assert [row[3] for row in await sessions(db)] == [ended]
+    assert notes == [{"ch": f"premiere:{date_id}", "session": session.id, "status": ended}]
+    await scheduler.tick_lapse(pool, worker(FakeLLM([])), dt(120))
+    assert await activity(db, b) == [  # no "you missed it" from someone who blocked them
+        ("watch_invite", {"date_id": date_id, "session_id": session.id})
+    ]
+    assert await activity(db, a) == []
+
+
+async def test_an_invite_in_a_closed_chat_lapses_quietly(pool, db, people):
+    """As an unmatch leaves it until it closes the sessions itself (Task 24)."""
+    a, b = await people(2)
+    date_id = await insert_premiere(db, a, b)
+    session = await invite(pool, date_id, a, T0)
+    await db.execute("UPDATE chats SET status = 'closed'")
+
+    await scheduler.tick_lapse(pool, worker(FakeLLM([])), dt(61))
+
+    assert [row[3] for row in await sessions(db)] == ["lapsed"]
+    assert await activity(db, b) == [
+        ("watch_invite", {"date_id": date_id, "session_id": session.id})
+    ]
+
+
 @pytest.mark.parametrize("how", ["closed_chat", "aborted"])
 async def test_a_gone_premiere_refuses_invites_and_reactions(pool, db, people, how):
     a, b = await people(2)
@@ -511,6 +576,98 @@ async def test_a_gone_premiere_refuses_invites_and_reactions(pool, db, people, h
         with pytest.raises(Gone):
             await premiere.add_reaction(conn, date_id, a, 0, "laugh")
     assert await all_(db, "SELECT id FROM reactions") == []
+
+
+# --- a premiere that fails, and the next try ---
+
+
+async def premiere_rows(db, chat_id: int) -> list[tuple]:
+    return await all_(
+        db, "SELECT status FROM dates WHERE chat_id = %s AND kind = 'premiere' ORDER BY id",
+        (chat_id,),
+    )
+
+
+async def test_a_review_that_never_finishes_fails_the_premiere(pool, db, people):
+    users = await people(8)
+    pairs = iter(zip(users[::2], users[1::2]))
+    deps = worker(FakeLLM([]))
+    stuck = await insert_premiere(db, *next(pairs), reviewed=False)  # its review job died
+    waiting = await insert_premiere(db, *next(pairs), reviewed=False)  # its job is queued
+    never = await insert_premiere(db, *next(pairs), reviewed=False)  # no review job saved
+    reviewed = await insert_premiere(db, *next(pairs))
+    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    for date_id, status, updated in [(stuck, "dead", dt(300)), (waiting, "queued", T0)]:
+        await db.execute(
+            "INSERT INTO jobs (kind, payload, priority, status, updated_at) "
+            "VALUES ('premiere.review', %s, %s, %s, %s)",
+            (Jsonb({"date_id": date_id}), Priority.PREMIERE_REVIEW, status, updated),
+        )
+
+    await scheduler.tick_premiere_retry(pool, deps, dt(599))
+    assert await all_(db, "SELECT status FROM dates ORDER BY id") == [("done",)] * 4
+
+    await scheduler.tick_premiere_retry(pool, deps, dt(601))  # 10 min after it ended
+    assert await all_(db, "SELECT id, status FROM dates ORDER BY id") == [
+        (stuck, "done"), (waiting, "done"), (never, "failed"), (reviewed, "done")
+    ]
+    assert scheduler.tick_premiere_retry in scheduler.TICKS
+    await scheduler.tick_premiere_retry(pool, deps, dt(901))  # 10 min after its job died
+    [(status, ended_at)] = await all_(
+        db, "SELECT status, ended_at FROM dates WHERE id = %s", (stuck,)
+    )
+    assert (status, ended_at) == ("failed", dt(901))
+    assert [s for (s,) in await all_(db, "SELECT status FROM dates WHERE id = %s", (waiting,))] == [
+        "done"
+    ]
+
+
+async def test_a_failed_premiere_is_tried_again_up_to_three_times(pool, db, people):
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    deps = worker(FakeLLM([]))
+    async with pool.connection() as conn:
+        await premiere.start_premiere(conn, chat_id)
+
+    async def fail_newest(at: datetime) -> None:
+        await db.execute(
+            "UPDATE dates SET status = 'failed', ended_at = %s WHERE id = "
+            "(SELECT max(id) FROM dates WHERE chat_id = %s)",
+            (at, chat_id),
+        )
+
+    await fail_newest(T0)
+    await scheduler.tick_premiere_retry(pool, deps, dt(599))
+    assert await premiere_rows(db, chat_id) == [("failed",)]
+    await scheduler.tick_premiere_retry(pool, deps, dt(600))
+    assert await premiere_rows(db, chat_id) == [("failed",), ("queued",)]
+    [(payload,)] = await all_(
+        db, "SELECT payload FROM jobs WHERE kind = 'date.turn' AND status = 'queued' "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    assert payload["date_id"] == (await all_(db, "SELECT max(id) FROM dates"))[0][0]
+
+    await fail_newest(dt(1000))
+    await scheduler.tick_premiere_retry(pool, deps, dt(1600))
+    assert await premiere_rows(db, chat_id) == [("failed",), ("failed",), ("queued",)]
+    await fail_newest(dt(2000))
+    await scheduler.tick_premiere_retry(pool, deps, dt(9000))
+    assert await premiere_rows(db, chat_id) == [("failed",)] * 3  # no fourth try
+
+
+@pytest.mark.parametrize("how", ["closed_chat", "aborted"])
+async def test_no_retry_after_a_closed_chat_or_an_abort(pool, db, people, how):
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    status = "aborted" if how == "aborted" else "failed"
+    await insert_premiere(db, a, b, status=status, reviewed=False, chat_id=chat_id)
+    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    if how == "closed_chat":
+        await db.execute("UPDATE chats SET status = 'closed'")
+
+    await scheduler.tick_premiere_retry(pool, worker(FakeLLM([])), dt(3600))
+
+    assert await premiere_rows(db, chat_id) == [(status,)]
 
 
 # --- reactions ---

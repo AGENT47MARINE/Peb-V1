@@ -24,7 +24,7 @@ from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import AiMode
 from pebblin_core.matching.synthetic import response_delay, synthetic_interested
 from pebblin_core.persona.vectors import nudge
-from pebblin_core.premiere import start_premiere
+from pebblin_core.premiere import close_sessions, start_premiere
 from pebblin_core.recs.picks import PASS_DAYS, harmonic
 
 Action = Literal["like", "interested", "pass"]
@@ -299,7 +299,8 @@ async def persona_decides(
 async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
     """Block someone, in effect both ways: their chat closes, any date between them stops,
     their open drop items about each other are withdrawn, and neither can act on the other
-    again. The picks leave out blocked pairs. Nobody is told."""
+    again, and Watch together in their chat ends. The picks leave out blocked pairs.
+    Nobody is told."""
     if blocker == blocked:
         raise ValueError("a user cannot block themselves")
     pair = {"a": blocker, "b": blocked}
@@ -320,9 +321,12 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
             await abort_date(conn, date_id)
         await cur.execute(
             "UPDATE chats SET status = 'closed' WHERE status = 'open' AND match_id IN "
-            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR})",
+            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR}) RETURNING id",
             pair,
         )
+        for (chat_id,) in await cur.fetchall():
+            # After the chat's row: the order Watch together takes them in.
+            await close_sessions(conn, chat_id)
         # Unlinked, so a trailer written for a date later cannot bring a card back.
         await cur.execute(
             "UPDATE drop_items SET status = 'withdrawn', date_id = NULL "

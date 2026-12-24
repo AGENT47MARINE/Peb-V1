@@ -10,6 +10,7 @@ transaction its caller opened; those whose writes must go together run in a tran
 block of their own, which is a savepoint inside the caller's transaction.
 """
 
+import logging
 import math
 from collections import Counter
 from collections.abc import Iterable
@@ -40,12 +41,21 @@ if TYPE_CHECKING:
     from pebblin_core.dates.engine import TurnGuards
     from pebblin_core.llm.types import LLM
 
+log = logging.getLogger(__name__)
+
 LEAD_IN = timedelta(seconds=2)
 """From a join to the first line, so both phones are ready for it."""
 UNAVAILABLE = "Watch together isn't available for this chat"
 ReactionKind = Literal["so_me", "not_me", "laugh", "love", "cringe"]
+CardStatus = Literal["generating", "ready", "unavailable"]
 OWN_LINES_ONLY = ("so_me", "not_me")
 LIVE_SESSION = ("inviting", "playing")
+REVIEW_GRACE = timedelta(minutes=10)
+"""How long a finished premiere may wait with no review job alive before it fails."""
+RETRY_AFTER = timedelta(minutes=10)
+"""From a premiere failing to the next try for its chat."""
+MAX_FAILED = 3
+"""A chat whose premiere has failed this many times gets no more tries."""
 
 
 class NoPremiere(LookupError):
@@ -65,6 +75,14 @@ def current_line(started_at: datetime, now: datetime, n_turns: int, line_s: floa
     and stays at 0 during the lead-in."""
     elapsed = (now - started_at).total_seconds()
     return max(0, min(n_turns - 1, math.floor(elapsed / line_s)))
+
+
+def card_status(date_status: str, reviewed: bool) -> CardStatus:
+    """The premiere card in a chat: being made until the editor has read it, ready after,
+    and unavailable once it failed or was aborted."""
+    if date_status in ("failed", "aborted"):
+        return "unavailable"
+    return "ready" if date_status == "done" and reviewed else "generating"
 
 
 # --- the premiere and who may see it ---
@@ -98,7 +116,12 @@ class Premiere:
 
     @property
     def gone(self) -> bool:
-        return self.status in ("failed", "aborted") or not self.chat_open
+        return card_status(self.status, self.reviewed) == "unavailable" or not self.chat_open
+
+    def them(self, user_id: int) -> tuple[str, bool]:
+        """The other person's first name, and whether they are an AI persona."""
+        i = 1 if user_id == self.users[0] else 0
+        return self.names[i], self.synthetic[i]
 
     @property
     def can_watch_together(self) -> bool:
@@ -255,6 +278,57 @@ async def run_review(
         await notify(conn, f"premiere:{date_id}", status="ready")
 
 
+# --- premieres that fail, and the next try ---
+
+
+async def fail_unreviewed(conn: AsyncConnection, now: datetime) -> list[int]:
+    """Finished premieres whose review is not coming fail, so their chat can try again:
+    no review saved, and no `premiere.review` job queued, running, or ended in the last
+    `REVIEW_GRACE`. A review job that died leaves its premiere here. Returns their ids."""
+    cutoff = now - REVIEW_GRACE
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "UPDATE dates d SET status = 'failed', end_reason = 'no_review', ended_at = %(now)s "
+            "WHERE d.kind = 'premiere' AND d.status = 'done' AND d.ended_at < %(cutoff)s "
+            "AND NOT EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id) "
+            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'premiere.review' "
+            "AND j.payload->>'date_id' = d.id::text "
+            "AND (j.status IN ('queued', 'running') OR j.updated_at >= %(cutoff)s)) "
+            "RETURNING d.id",
+            {"now": now, "cutoff": cutoff},
+        )
+        failed = [date_id for (date_id,) in await cur.fetchall()]
+    for date_id in failed:
+        log.warning("premiere %s failed: its review never finished", date_id)
+    return failed
+
+
+async def retry_failed(conn: AsyncConnection, now: datetime) -> list[int]:
+    """Open chats whose newest premiere failed at least `RETRY_AFTER` ago get a new one,
+    until `MAX_FAILED` have failed. An aborted premiere is not tried again: only its
+    chat closing aborts it. Returns the new premieres' ids."""
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT c.id FROM chats c "
+            "JOIN LATERAL (SELECT d.status, coalesce(d.ended_at, d.created_at) AS ended "
+            "FROM dates d WHERE d.chat_id = c.id AND d.kind = 'premiere' "
+            "ORDER BY d.id DESC LIMIT 1) newest ON true "
+            "WHERE c.status = 'open' AND newest.status = 'failed' AND newest.ended <= %s "
+            "AND (SELECT count(*) FROM dates d WHERE d.chat_id = c.id "
+            "AND d.kind = 'premiere' AND d.status = 'failed') < %s ORDER BY c.id",
+            (now - RETRY_AFTER, MAX_FAILED),
+        )
+        chats = [chat_id for (chat_id,) in await cur.fetchall()]
+    started = []
+    for chat_id in chats:  # each in a transaction of its own
+        async with conn.transaction():
+            if (date_id := await start_premiere(conn, chat_id)) is not None:
+                started.append(date_id)
+    return started
+
+
 # --- Watch together sessions ---
 
 
@@ -295,23 +369,26 @@ async def lapse_invites(
     conn: AsyncConnection, now: datetime, invite_seconds: float, *, date_id: int | None = None
 ) -> int:
     """Invites older than the window lapse: the inviter's stream hears of it, and the
-    other person gets `watch_missed`. Every premiere's, or one's. Returns how many."""
+    other person gets `watch_missed` while their chat is open. Every premiere's, or one's.
+    Returns how many."""
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "UPDATE premiere_sessions s SET status = 'lapsed' "
-            "FROM dates d JOIN users ua ON ua.id = d.user_a JOIN users ub ON ub.id = d.user_b "
+            "FROM dates d JOIN chats c ON c.id = d.chat_id "
+            "JOIN users ua ON ua.id = d.user_a JOIN users ub ON ub.id = d.user_b "
             "WHERE d.id = s.date_id AND s.status = 'inviting' "
             "AND s.invited_at < %(now)s - make_interval(secs => %(window)s) "
             "AND (%(date)s::bigint IS NULL OR s.date_id = %(date)s) "
             "RETURNING s.id, s.date_id, "
             "CASE WHEN s.invited_by = d.user_a THEN d.user_b ELSE d.user_a END, "
-            "CASE WHEN s.invited_by = d.user_a THEN ub.is_synthetic ELSE ua.is_synthetic END",
+            "CASE WHEN s.invited_by = d.user_a THEN ub.is_synthetic ELSE ua.is_synthetic END, "
+            "c.status = 'open'",
             {"now": now, "window": invite_seconds, "date": date_id},
         )
         rows = await cur.fetchall()
-        for session_id, lapsed_date, invitee, synthetic in rows:
-            if not synthetic:
+        for session_id, lapsed_date, invitee, synthetic, chat_open in rows:
+            if chat_open and not synthetic:
                 await push(conn, invitee, "watch_missed",
                            {"date_id": lapsed_date, "session_id": session_id})
             await notify(conn, f"premiere:{lapsed_date}", session=session_id, status="lapsed")
@@ -335,6 +412,28 @@ async def finish_sessions(
         rows = await cur.fetchall()
         for session_id, done_date in rows:
             await notify(conn, f"premiere:{done_date}", session=session_id, status="done")
+    return len(rows)
+
+
+async def close_sessions(conn: AsyncConnection, chat_id: int) -> int:
+    """The chat has closed, by a block or an unmatch: its premieres' live sessions end, an
+    invite lapsing and playback stopping. Nobody is told; the streams hear it and close.
+    Returns how many.
+
+    Call it after closing the chat, in the same transaction: the chat's row first, then
+    the sessions, the order `invite` and `join` take them in.
+    """
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "UPDATE premiere_sessions s "
+        "SET status = CASE s.status WHEN 'inviting' THEN 'lapsed' ELSE 'done' END "
+        "FROM dates d WHERE d.id = s.date_id AND d.chat_id = %s "
+        "AND s.status IN ('inviting', 'playing') RETURNING s.id, s.date_id, s.status",
+        (chat_id,),
+    )
+    rows = await cur.fetchall()
+    for session_id, date_id, status in rows:
+        await notify(conn, f"premiere:{date_id}", session=session_id, status=status)
     return len(rows)
 
 
@@ -385,8 +484,8 @@ async def invite(
 
 async def _persona_reacts(conn: AsyncConnection, premiere: Premiere, persona: int) -> None:
     """An AI persona's reactions are rule-based, never written by a model: 🥰 on its agent's
-    line with the highest interest, 😂 on the next, and "So me" on its first line. Lines
-    withheld or flagged as invented are left alone."""
+    line with the highest interest, 😂 on the next, both only where its interest rose, and
+    "So me" on its first line. Lines withheld or flagged as invented are left alone."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
         "SELECT t.idx, t.interest_delta FROM date_turns t WHERE t.date_id = %(date)s "
@@ -398,10 +497,12 @@ async def _persona_reacts(conn: AsyncConnection, premiere: Premiere, persona: in
     lines = await cur.fetchall()
     if not lines:
         return
-    ranked = sorted(lines, key=lambda line: (-line[1], line[0]))
-    picks = [(ranked[0][0], "love"), (lines[0][0], "so_me")]
-    if len(ranked) > 1:
-        picks.append((ranked[1][0], "laugh"))
+    strongest = sorted(
+        (line for line in lines if line[1] > 0), key=lambda line: (-line[1], line[0])
+    )
+    picks = [(lines[0][0], "so_me")]
+    picks += [(line[0], kind) for line, kind in zip(strongest, ("love", "laugh"))]
+    await _reactions_in_turn(conn, premiere.id)
     for turn_idx, kind in picks:
         await cur.execute(
             "INSERT INTO reactions (date_id, turn_idx, user_id, kind) VALUES (%s, %s, %s, %s) "
@@ -421,13 +522,15 @@ async def join(
     """
     async with conn.transaction():
         cur = conn.cursor(row_factory=class_row(Session))
-        await cur.execute(
-            f"{_SESSION} WHERE id = %s AND mode = 'together' FOR UPDATE", (session_id,)
-        )
-        session = await cur.fetchone()
-        if session is None:
+        query = f"{_SESSION} WHERE id = %s AND mode = 'together'"
+        await cur.execute(query, (session_id,))
+        if (found := await cur.fetchone()) is None:
             raise NoPremiere("no such session")
-        premiere = await load_premiere(conn, session.date_id, user_id, lock="chat")
+        # The chat before the session, as `invite` and a block take them.
+        premiere = await load_premiere(conn, found.date_id, user_id, lock="chat")
+        await cur.execute(query + " FOR UPDATE", (session_id,))
+        if (session := await cur.fetchone()) is None:
+            raise NoPremiere("no such session")
         if premiere.gone:
             raise Gone("This premiere is no longer available")
         if session.status == "playing":
@@ -470,6 +573,16 @@ CONSENT_HANDLERS.append(on_watch_together_change)
 # --- reactions ---
 
 
+async def _reactions_in_turn(conn: AsyncConnection, date_id: int) -> None:
+    """Reactions to one premiere, and refreshes of its recap, take turns until the
+    transaction ends. A reaction's id is drawn while this is held, so ids commit in order,
+    and a stream that has seen one id has seen every smaller one. Taking it again in the
+    same transaction is free."""
+    await conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"reactions:{date_id}",)
+    )
+
+
 async def add_reaction(
     conn: AsyncConnection, date_id: int, user_id: int, turn_idx: int, kind: ReactionKind
 ) -> int:
@@ -484,6 +597,7 @@ async def add_reaction(
         # `style_notes_upto` relies on.
         await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
         check_watchable(await load_premiere(conn, date_id, user_id, lock="chat"))
+        await _reactions_in_turn(conn, date_id)
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "INSERT INTO reactions (date_id, turn_idx, user_id, kind) VALUES (%s, %s, %s, %s) "
@@ -582,10 +696,9 @@ async def refresh_recap(
     """Compute the recap from every reaction so far and save it. `create` makes the first
     one, when the first viewer finishes; otherwise only an existing recap is updated, and
     None is returned when there is none. `lines` are the ones that may be moments."""
-    # Refreshes of one premiere take turns, so the last to save has read every reaction.
-    await conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"recap:{date_id}",)
-    )
+    # Refreshes take turns with each other and with new reactions, so the last to save
+    # has read every reaction.
+    await _reactions_in_turn(conn, date_id)
     cur = conn.cursor(row_factory=tuple_row)
     if not create:
         await cur.execute("SELECT 1 FROM recaps WHERE date_id = %s", (date_id,))

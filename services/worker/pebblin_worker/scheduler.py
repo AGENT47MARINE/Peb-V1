@@ -7,7 +7,7 @@ from datetime import datetime
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core.jobs import recover_stale
-from pebblin_core.premiere import finish_sessions, lapse_invites
+from pebblin_core.premiere import fail_unreviewed, finish_sessions, lapse_invites, retry_failed
 from pebblin_worker.handlers import Deps
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,17 @@ async def tick_lapse(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> No
 
 
 TICKS.append(tick_lapse)
+
+
+async def tick_premiere_retry(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
+    """A finished premiere whose review is not coming fails, and an open chat whose
+    premiere failed gets another, a few times."""
+    async with pool.connection() as conn:
+        await fail_unreviewed(conn, now)
+        await retry_failed(conn, now)
+
+
+TICKS.append(tick_premiere_retry)
 
 
 async def tick(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:

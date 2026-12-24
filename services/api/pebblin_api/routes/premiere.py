@@ -56,9 +56,17 @@ class SessionView(BaseModel):
     """Who sent the invite."""
 
 
+class Them(BaseModel):
+    """The other person, so the app can badge an AI persona."""
+
+    first_name: str
+    is_synthetic: bool
+
+
 class PremiereView(BaseModel):
     status: Literal["generating", "ready"]
     title: str
+    them: Them
     """The scenario: "Your agents went on a date: {title}"."""
     eta_min: int | None
     """While generating: "Your agents are still on their date, about {eta_min} min"."""
@@ -78,6 +86,7 @@ class ReactionView(BaseModel):
     turn_idx: int
     kind: ReactionKind
     by: By
+    them: Them
 
 
 class NewReaction(BaseModel):
@@ -126,17 +135,25 @@ def _session_view(
     )
 
 
+def _them(found: Premiere, user_id: int) -> Them:
+    first_name, is_synthetic = found.them(user_id)
+    return Them(first_name=first_name, is_synthetic=is_synthetic)
+
+
 async def _reactions(
-    conn: AsyncConnection, date_id: int, user_id: int, after: int = 0
+    conn: AsyncConnection, found: Premiere, user_id: int, after: int = 0
 ) -> list[ReactionView]:
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
         "SELECT id, turn_idx, kind, user_id FROM reactions WHERE date_id = %s AND id > %s "
         "ORDER BY id",
-        (date_id, after),
+        (found.id, after),
     )
+    them = _them(found, user_id)
     return [
-        ReactionView(id=rid, turn_idx=idx, kind=kind, by="me" if uid == user_id else "them")
+        ReactionView(
+            id=rid, turn_idx=idx, kind=kind, by="me" if uid == user_id else "them", them=them
+        )
         for rid, idx, kind, uid in await cur.fetchall()
     ]
 
@@ -167,13 +184,15 @@ async def get_premiere(
     settings = _settings(request)
     with _http_errors():
         found = await premiere.load_premiere(conn, date_id, user.id)
-    if found.gone:
+    if found.gone:  # its card is unavailable, or the chat has closed
         raise HTTPException(410, "This premiere is no longer available")
+    status = premiere.card_status(found.status, found.reviewed)
     latest = await premiere.latest_session(conn, date_id)
     session = _session_view(latest, found, user.id, settings, deps.utcnow()) if latest else None
     return PremiereView(
-        status="ready" if found.reviewed else "generating",
+        status=status,
         title=found.title,
+        them=_them(found, user.id),
         eta_min=None if found.reviewed else found.eta_minutes(settings.p50_turn_seconds),
         can_watch_together=found.can_watch_together,
         note=None if found.can_watch_together else UNAVAILABLE,
@@ -225,8 +244,8 @@ async def solo(date_id: int, request: Request, user: CurrentUser, conn: Conn) ->
 @router.get("/{date_id}/reactions")
 async def reactions(date_id: int, user: CurrentUser, conn: Conn) -> list[ReactionView]:
     """Both people's reactions, including those saved while one watched alone."""
-    await _watchable(conn, date_id, user.id)
-    return await _reactions(conn, date_id, user.id)
+    found = await _watchable(conn, date_id, user.id)
+    return await _reactions(conn, found, user.id)
 
 
 @router.post("/{date_id}/reactions", status_code=201)
@@ -244,7 +263,10 @@ async def react(date_id: int, body: NewReaction, user: CurrentUser, conn: Conn) 
     with _http_errors():
         reaction_id = await premiere.add_reaction(conn, date_id, user.id, body.turn_idx, body.kind)
     await _refresh_recap(conn, found)
-    return ReactionView(id=reaction_id, turn_idx=body.turn_idx, kind=body.kind, by="me")
+    return ReactionView(
+        id=reaction_id, turn_idx=body.turn_idx, kind=body.kind, by="me",
+        them=_them(found, user.id),
+    )
 
 
 async def _session_events(
@@ -263,7 +285,7 @@ async def _session_events(
                 except premiere.NoPremiere:  # deleted with its user
                     found = None
                 session = await premiere.latest_session(conn, date_id)
-                new = await _reactions(conn, date_id, user_id, after)
+                new = [] if found is None else await _reactions(conn, found, user_id, after)
             if found is None or found.gone or session is None:
                 yield sse.event({"you": you, "status": "closed"}, name="done")
                 return

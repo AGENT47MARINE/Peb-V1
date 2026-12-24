@@ -17,6 +17,7 @@ from pebblin_api import sse
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core.dates.prompts import WITHHELD
 from pebblin_core.dates.runner import WITHHELD_LINE
+from pebblin_core.premiere import card_status
 
 router = APIRouter(prefix="/dates")
 
@@ -39,24 +40,29 @@ class TurnView(BaseModel):
 async def _side(conn: AsyncConnection, date_id: int, user_id: int) -> Side:
     """The caller's side of a date they may read. 404 for anyone else, and for the persona
     of a practice date; 409 for a short date until its trailer is written, and for a
-    premiere until the editor has reviewed it."""
+    premiere until the editor has reviewed it; 410 for a premiere once its chat has closed
+    or it failed, as on the premiere's own routes."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
         "SELECT kind, user_a, user_b, EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
-        "EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id) "
-        "FROM dates d WHERE id = %s",
+        "EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id), d.status, "
+        "coalesce(c.status = 'open', false) "
+        "FROM dates d LEFT JOIN chats c ON c.id = d.chat_id WHERE d.id = %s",
         (date_id,),
     )
     row = await cur.fetchone()
     if row is None:
         raise HTTPException(404, "Date not found")
-    kind, user_a, user_b, has_trailer, reviewed = row
+    kind, user_a, user_b, has_trailer, reviewed, status, chat_open = row
     if user_id not in (user_a, user_b) or (kind == "practice" and user_id != user_a):
         raise HTTPException(404, "Date not found")
     if kind == "short" and not has_trailer:
         raise HTTPException(409, "The trailer isn't ready yet")
-    if kind == "premiere" and not reviewed:
-        raise HTTPException(409, "The premiere isn't ready yet")
+    if kind == "premiere":
+        if card_status(status, reviewed) == "unavailable" or not chat_open:
+            raise HTTPException(410, "This premiere is no longer available")
+        if not reviewed:
+            raise HTTPException(409, "The premiere isn't ready yet")
     return "a" if user_id == user_a else "b"
 
 
