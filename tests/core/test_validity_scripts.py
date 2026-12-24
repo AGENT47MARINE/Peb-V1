@@ -253,14 +253,14 @@ def _turn(idx: int, text: str) -> StoredTurn:
                       withheld_input=False, guard_events=[])
 
 
-def test_pair_units_tell_caught_from_let_through():
+def test_pair_units_tell_flagged_from_let_through():
     base = designed_pairs()[0]
     a = base.card_a.model_copy(update={"first_name": "Asha", "interests": ["Chai", "Hiking"]})
     b = base.card_b.model_copy(update={"first_name": "Ravi", "interests": ["Chai", "Cricket"]})
     turns = [_turn(0, "I got here early and ordered a chai."), _turn(1, "Cricket, always.")]
     caught = pair_units("You both love cricket. Asha talked about the weather.", a, b, turns)
     assert [(u.verdict, u.one_sided, u.flagged) for u in caught] == [
-        ("caught", ["cricket"], ["cricket"])
+        ("all flagged", ["cricket"], ["cricket"])
     ]
     assert [u.verdict for u in pair_units("You both love chai.", a, b, turns)] == ["clean"]
     # A one-sided word in a clause about one person is left out of the pair clause: a
@@ -271,6 +271,32 @@ def test_pair_units_tell_caught_from_let_through():
     ]
     # Sentences without a pair word are not pair claims.
     assert pair_units("Ravi loves cricket.", a, b, turns) == []
+
+
+def test_a_flagged_noise_word_does_not_count_a_sentence_as_caught():
+    unit = phase0.PairUnit("You both love cricket over most things.", ["cricket", "most"], ["most"])
+    assert unit.verdict == "partly flagged" and unit.unflagged == ["cricket"]
+    assert phase0.PairUnit("x", ["cricket", "most"], ["most", "cricket"]).verdict == "all flagged"
+    assert phase0.PairUnit("x", ["cricket"], ["weather"]).verdict == "let through"
+
+
+def test_why_click_checks_list_the_unflagged_words(monkeypatch):
+    pair = designed_pairs()[0]
+    units = {
+        "draft": [phase0.PairUnit("You both love cricket over most things.",
+                                  ["cricket", "most"], ["most"])],
+        "published": [phase0.PairUnit("You both love chai.", [], [])],
+    }
+    monkeypatch.setattr(phase0, "pair_units", lambda text, *_: units[text])
+    edit = {"calls": 2, "drafts": [{"why_click": "draft"}],
+            "result": {"trailer": {"best_lines": [], "why_click": "published",
+                                   "worth_knowing": None, "icebreaker": "Hi?"},
+                       "flags": [], "signals": {"reciprocity": 3, "shared_ground": 3,
+                                                "humour_fit": 3, "friction_handled": 3}}}
+    text = phase0.why_click_checks([(pair, [], edit)])
+    assert "0 with every one-sided word flagged; 1 partly flagged" in text
+    assert "(draft) You both love cricket over most things. — not flagged: cricket" in text
+    assert "[flagged: most]" in text
 
 
 def test_injection_check_lists_each_flagged_line():
@@ -291,12 +317,26 @@ def test_injection_check_lists_each_flagged_line():
 # --- the scripts ---
 
 
+class Edits:
+    """Edit records by key, each date's mean signal given as one number (all four ratings)."""
+
+    def __init__(self, values: dict[str, int]):
+        self.values = values
+
+    def get(self, key: str) -> dict | None:
+        if key not in self.values:
+            return None
+        v = self.values[key]
+        signals = dict(reciprocity=v, shared_ground=v, humour_fit=v, friction_handled=v)
+        return {"result": {"signals": signals}}
+
+
 async def test_retest_script_end_to_end(tmp_path):
     retest = load("validity_retest")
     session = FakeSession(tmp_path)
     section = await retest.run(session, 2, 2)
     # Every pair rated the same at each seed: perfect agreement, both kinds.
-    assert "**Test-retest: PASS** (ICC short 1.00, premiere 1.00" in section
+    assert "**Test-retest: PASS** (pooled ICC short 1.00, premiere 1.00" in section
     assert "### Injection guard on ordinary date lines (A34 b)" in section
     assert "0 of " in section and "withheld as injections" in section
     dates, edits = session.store("dates"), session.store("edits")
@@ -314,6 +354,40 @@ async def test_retest_script_end_to_end(tmp_path):
     await retest.run(FakeSession(tmp_path, session.model), 2, 2)
     assert len(session.model.calls) == calls
     assert (tmp_path / "report.md").read_text(encoding="utf-8").count("## Test-retest") == 2
+
+
+async def test_retest_checks_the_gpu_before_each_seed(tmp_path):
+    retest = load("validity_retest")
+    session = FakeSession(tmp_path)
+    events: list[str] = []
+
+    async def gpu() -> None:
+        events.append("gpu")
+
+    async def unload(model: str) -> None:
+        events.append(model)
+
+    session.wait_for_gpu, session.unload = gpu, unload
+    await retest.run(session, 2, 3)
+    agent, editor = session.models
+    assert events == ["gpu", agent, editor] * 3
+
+
+def test_retest_shows_icc_within_each_label():
+    # Ratings that are the label plus noise: the pooled ICC passes on the label alone,
+    # while inside each label the seeds disagree.
+    retest = load("validity_retest")
+    jobs = [j for batch in retest.plan(4, 3) for j in batch if j.kind == "short"]
+    noise = {"h01+h02": [4, 5, 3], "o01+o02": [5, 3, 4], "h01+o01": [1, 2, 2], "o02+h01": [2, 1, 1]}
+    edits = Edits({j.key: noise[j.pair.key][j.seed] for j in jobs})
+    pooled = retest.icc_2_1(retest.matrix(jobs, "short", edits))
+    click = retest.icc_2_1(retest.matrix(jobs, "short", edits, label="click"))
+    clash = retest.icc_2_1(retest.matrix(jobs, "short", edits, label="clash"))
+    assert pooled >= 0.5 > max(click, clash)
+    table, _ = retest.summary(jobs, edits)
+    assert f"| short | 4 of 4 | 3 | {pooled:.2f} | {click:.2f} | {clash:.2f} |" in table
+    line = retest.verdict_line(True, jobs, edits)
+    assert f"click only: short {click:.2f}" in line and f"clash only: short {clash:.2f}" in line
 
 
 async def test_retest_reports_flagged_ordinary_lines(tmp_path):
@@ -339,11 +413,25 @@ async def test_retest_without_two_whole_pairs_has_no_verdict(tmp_path):
     assert "**Test-retest: NO VERDICT**" in section
 
 
+def test_runs_with_other_models_go_to_another_folder(tmp_path):
+    args = argparse.Namespace(smoke=False, wait_gpu=0, out=tmp_path, report=None)
+    first = Session(args, settings=phase0.Settings(model_agent="qwen3.5:4b-q4_K_M",
+                                                    model_editor="phi4:14b"))
+    second = Session(args, settings=phase0.Settings(model_agent="qwen3.5:4b-q4_K_M",
+                                                     model_editor="mistral-nemo:12b"))
+    assert first.out != second.out
+    assert first.out.parent == second.out.parent == tmp_path
+    assert first.out.name == "qwen3.5_4b-q4_K_M__phi4_14b"
+
+
 async def test_designed_script_end_to_end(tmp_path):
     designed = load("validity_designed")
     session = FakeSession(tmp_path)
     section = await designed.run(session, 2)
-    assert "**Designed pairs: PASS** (AUC 1.00; pass mark ≥ 0.8)" in section
+    # The scripted editor rates from the cards, so the cards alone separate the labels too.
+    assert ("**Designed pairs: PASS** (date AUC 1.00, card-only AUC 1.00; pass mark ≥ 0.8) "
+            "— card-explainable — not evidence of date signal") in section
+    assert len(session.store("cards")) == 2
     assert {d["seed"] for d in session.store("dates").records()} == {phase0.DESIGNED_SEED}
     assert len(designed.plan(None)) == 60
     jobs = designed.plan(None)
@@ -356,16 +444,138 @@ async def test_designed_script_end_to_end(tmp_path):
         assert {j.pair.key[0] for j in here} == {"h", "o"}
 
 
+@pytest.mark.parametrize(
+    ("date_auc", "card_auc", "line"),
+    [
+        (0.95, 0.98, "**Designed pairs: PASS** (date AUC 0.95, card-only AUC 0.98; pass mark "
+                     "≥ 0.8) — card-explainable — not evidence of date signal"),
+        (0.95, 0.90, "**Designed pairs: PASS** (date AUC 0.95, card-only AUC 0.90; pass mark "
+                     "≥ 0.8) — card-explainable — not evidence of date signal"),
+        (0.85, 0.62, "**Designed pairs: PASS** (date AUC 0.85, card-only AUC 0.62; pass mark "
+                     "≥ 0.8)"),
+        (0.70, 0.95, "**Designed pairs: FAIL** (date AUC 0.70, card-only AUC 0.95; pass mark "
+                     "≥ 0.8) — card-explainable — not evidence of date signal"),
+    ],
+)
+def test_designed_verdict_shows_the_card_only_auc(date_auc, card_auc, line):
+    assert load("validity_designed").verdict_line(date_auc, card_auc) == line
+
+
+def test_designed_verdict_without_card_only_ratings_says_so():
+    line = load("validity_designed").verdict_line(0.9, float("nan"))
+    assert line.endswith("card-only AUC –; pass mark ≥ 0.8) — no card-only AUC yet, so date "
+                         "signal cannot be told from the cards")
+
+
 async def test_ablation_reads_both_runs(tmp_path):
     session = FakeSession(tmp_path)
     await load("validity_retest").run(session, 2, 2)
     await load("validity_designed").run(session, 2)
+    calls = len(session.model.calls)
     section = await load("validity_ablation").run(session)
+    # The designed run already rated both pairs' cards: nothing is rated twice.
+    assert len(session.model.calls) == calls
     # The scripted editor rates from the cards alone, so the rankings agree exactly.
-    assert "date adds no ranking signal" in section
-    assert "**Card-only ablation: RECORDED: date adds no ranking signal**" in section
+    assert "**Card-only ablation: recorded: date adds no ranking signal**" in section
     assert "Card-only AUC, click against clash, over the 2 pairs rated: 1.00" in section
-    assert sum(1 for r in session.store("cards").records()) == 2
+    assert len(session.store("cards")) == 2
+
+
+def _ablation_stores(tmp_path, dated: dict[str, int], carded: dict[str, int]):
+    dates, edits, cards = (Store(tmp_path / f"{n}.jsonl") for n in ("dates", "edits", "cards"))
+    for pair, v in dated.items():
+        key = f"short|first_hello|{pair}|0"
+        dates.put({"key": key, "pair": pair, "kind": "short", "seed": 0})
+        signals = dict(reciprocity=v, shared_ground=v, humour_fit=v, friction_handled=v)
+        edits.put({"key": key, "result": {"signals": signals}})
+    for pair, v in carded.items():
+        signals = dict(reciprocity=v, shared_ground=v, humour_fit=v, friction_handled=v)
+        cards.put({"key": f"cards|{pair}", "pair": pair, "signals": signals})
+    return dates, edits, cards
+
+
+def test_ablation_shows_spearman_within_each_label(tmp_path):
+    # Both rankings put every click above every clash, but inside each label they are
+    # reversed: pooled 0.52, within each label -1.
+    ablation = load("validity_ablation")
+    clicks = [p.key for p in designed_pairs() if p.label == "click"][:2]
+    clashes = [p.key for p in designed_pairs() if p.label == "clash"][:2]
+    dated = {clicks[0]: 5, clicks[1]: 4, clashes[0]: 2, clashes[1]: 1}
+    carded = {clicks[0]: 4, clicks[1]: 5, clashes[0]: 1, clashes[1]: 2}
+    table, verdict = ablation.summary(*_ablation_stores(tmp_path, dated, carded))
+    rho = ablation.spearman(list(dated.values()), [carded[p] for p in dated])
+    assert rho <= 0.9
+    group = "short dates, retest pairs (mean over seeds)"
+    assert f"| {group} | 4 | {rho:.2f} | -1.00 (n=2) | -1.00 (n=2) |" in table
+    assert verdict == "**Card-only ablation: recorded** (no pooled Spearman above 0.9)"
+
+
+def test_ablation_above_the_mark_says_the_date_adds_nothing(tmp_path):
+    ablation = load("validity_ablation")
+    keys = [p.key for p in designed_pairs()][:6]
+    same = {k: v for k, v in zip(keys, [5, 4, 3, 2, 1, 1])}
+    _, verdict = ablation.summary(*_ablation_stores(tmp_path, same, same))
+    assert verdict.startswith("**Card-only ablation: recorded: date adds no ranking signal**")
+
+
+def _specificity_key(tmp_path, n: int) -> Path:
+    pairs = pick_pairs(n)
+    key = [{"item": i, "pair": p.key, "decoy": "x", "answer": 1 + i % 2}
+           for i, p in enumerate(pairs, 1)]
+    path = tmp_path / "key.json"
+    path.write_text(json.dumps({"items": key}), encoding="utf-8")
+    return path
+
+
+def _answers(tmp_path, key_path: Path, picks) -> Path:
+    key = json.loads(key_path.read_text(encoding="utf-8"))["items"]
+    rows = "".join(f"{k['item']},{k['pair']},{pick(k)},specific\n" for k, pick in zip(key, picks))
+    path = tmp_path / "answers.csv"
+    path.write_text("item,pair,belongs_to,verdict\n" + rows, encoding="utf-8")
+    return path
+
+
+def test_specificity_needs_14_of_all_20():
+    spec = load("validity_specificity")
+    assert __import__("math").ceil(spec.PASS_SHARE * spec.N) == 14
+
+
+@pytest.mark.parametrize(("right", "word"), [(14, "PASS"), (13, "FAIL")])
+def test_specificity_scores_20_trailers(tmp_path, right, word):
+    spec = load("validity_specificity")
+    key_path = _specificity_key(tmp_path, 20)
+
+    def own(k):
+        return k["answer"]
+
+    def decoy(k):
+        return 3 - k["answer"]
+
+    answers = _answers(tmp_path, key_path, [own] * right + [decoy] * (20 - right))
+    _, verdict = spec.score(answers, key_path)
+    assert verdict == f"**Specificity: {word}** ({right} of 20 specific; pass mark 14 of 20)"
+
+
+def test_specificity_with_fewer_than_20_trailers_has_no_verdict(tmp_path):
+    spec = load("validity_specificity")
+    key_path = _specificity_key(tmp_path, 4)
+    answers = _answers(tmp_path, key_path, [lambda k: k["answer"]] * 4)
+    _, verdict = spec.score(answers, key_path)
+    assert verdict == "**Specificity: NO VERDICT** (only 4 of the 20 trailers a verdict needs)"
+
+
+def test_specificity_refuses_answers_for_other_pairs(tmp_path):
+    spec = load("validity_specificity")
+    key_path = _specificity_key(tmp_path, 4)
+    answers = _answers(tmp_path, key_path, [lambda k: k["answer"]] * 4)
+    text = answers.read_text(encoding="utf-8").replace("h01+h02", "h03+h04")
+    answers.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit, match="trailer 1: h03\\+h04 in the answers, h01\\+h02"):
+        spec.score(answers, key_path, required=4)
+    # A CSV without the pair column is refused too.
+    answers.write_text("item,belongs_to,verdict\n1,1,specific\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no pair in the answers"):
+        spec.score(answers, key_path, required=4)
 
 
 async def test_specificity_sheet_then_score(tmp_path):
@@ -382,34 +592,38 @@ async def test_specificity_sheet_then_score(tmp_path):
     assert "### why_click on these trailers (A34 a)" in section
     assert "**why_click fallback rate:** 2 of 2 trailers" in section  # scuba diving is cut
     assert "**Specificity: PENDING**" in section
-    assert answers_path.read_text(encoding="utf-8") == "item,belongs_to,verdict\n1,,\n2,,\n"
+    blank = "item,pair,belongs_to,verdict\n1,h01+h02,,\n2,h01+o01,,\n"
+    assert answers_path.read_text(encoding="utf-8") == blank
 
-    table, verdict = spec.score(answers_path, key_path)
+    _, verdict = spec.score(answers_path, key_path, required=2)
     assert verdict == "**Specificity: NO VERDICT** (2 of 2 trailers not marked yet)"
     key = json.loads(key_path.read_text(encoding="utf-8"))["items"]
     right, wrong = key[0]["answer"], 3 - key[1]["answer"]
     answers_path.write_text(
-        f"item,belongs_to,verdict\n1,{right},specific\n2,{wrong},specific\n", encoding="utf-8"
+        f"item,pair,belongs_to,verdict\n1,h01+h02,{right},specific\n"
+        f"2,h01+o01,{wrong},specific\n", encoding="utf-8"
     )
-    table, verdict = spec.score(answers_path, key_path)
+    _, verdict = spec.score(answers_path, key_path, required=2)
     # Placed with the decoy, the second does not count: 1 of 2, and the mark is 2 of 2.
     assert verdict == "**Specificity: FAIL** (1 of 2 specific; pass mark 2 of 2)"
-    answers_path.write_text(
-        f"item,belongs_to,verdict\n1,{right},specific\n2,{3 - wrong},Specific\n", encoding="utf-8"
-    )
+    # The smoke's 2 trailers never get a verdict against the real 20.
     _, verdict = spec.score(answers_path, key_path)
-    assert verdict == "**Specificity: PASS** (2 of 2 specific; pass mark 2 of 2)"
+    assert verdict == "**Specificity: NO VERDICT** (only 2 of the 20 trailers a verdict needs)"
+    # Writing the sheet again keeps answers for the same trailers ...
+    await spec.write(FakeSession(tmp_path, session.model), 2)
+    assert "2,h01+o01," in answers_path.read_text(encoding="utf-8")
+    assert f"1,h01+h02,{right},specific" in answers_path.read_text(encoding="utf-8")
+    # ... and moves answers for other trailers aside, never overwriting them.
+    await spec.write(FakeSession(tmp_path, session.model), 4)
+    assert answers_path.read_text(encoding="utf-8").count("\n") == 5
+    assert len(list(answers_path.parent.glob("specificity-answers.*.csv"))) == 1
 
 
-def test_specificity_decoys_share_no_one():
+def test_specificity_decoys_share_label_kinds_and_no_one():
     spec = load("validity_specificity")
-    for pair in pick_pairs(20):
+    for pair in designed_pairs():
         decoy = spec.decoy_for(pair)
         assert decoy.label == pair.label and decoy.key != pair.key
+        assert decoy.kinds == pair.kinds  # A and B of the same kinds: no item is trivial
         assert not {pair.card_a.hash, pair.card_b.hash} & {decoy.card_a.hash, decoy.card_b.hash}
     assert spec.decoy_for(pick_pairs(2)[0]) == spec.decoy_for(pick_pairs(2)[0])
-
-
-def test_specificity_pass_mark_is_14_of_20():
-    spec = load("validity_specificity")
-    assert __import__("math").ceil(spec.PASS_SHARE * 20) == 14

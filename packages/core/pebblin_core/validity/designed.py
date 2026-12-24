@@ -35,6 +35,12 @@ class DesignedPair:
     card_b: DateCard
     label: Label
 
+    @property
+    def kinds(self) -> tuple[str, str]:
+        """Each person's kind, a then b: "h" (home) or "o" (out), from their ids."""
+        a, b = self.key.split("+")
+        return a[0], b[0]
+
 
 def _card(person_id: str, person: dict, core: dict[str, dict[str, str]]) -> DateCard:
     prompts, pairs, peeves = load_prompts(), load_quickfire(), load_pet_peeves()

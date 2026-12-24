@@ -7,10 +7,12 @@
    `docs/eval/specificity-answers.csv` to fill in, and appends the A34 (a) checks of the
    trailers' why_click to the report.
 2. A person reads the sheet and fills in the CSV: for each trailer, `belongs_to` (1 or 2)
-   and `verdict` (`specific` or `generic`).
+   and `verdict` (`specific` or `generic`). Each row names its trailer's pair; `--score`
+   refuses answers whose pairs are not this run's.
 3. `uv run python scripts/validity_specificity.py --score` reads the answers back. A trailer
    counts as specific when it is marked specific and placed with its own pair. PASS if at
-   least 14 of 20 are. Appends a section to `docs/eval/phase0-<date>.md`.
+   least 14 of 20 are; fewer than 20 trailers give NO VERDICT. Appends a section to
+   `docs/eval/phase0-<date>.md`.
 
 Dates and trailers are saved as they end; run the same command again to resume. Models come
 from Settings (`PEBBLIN_MODEL_AGENT`, `PEBBLIN_MODEL_EDITOR`). `--smoke`: 2 trailers, apart.
@@ -60,12 +62,15 @@ def plan(n: int) -> list[Job]:
 
 
 def decoy_for(pair: DesignedPair) -> DesignedPair:
-    """Another designed pair of the same label with neither person in common, so the cards
-    differ throughout. Fixed per pair."""
+    """Another designed pair of the same label and the same kinds of person, A and B, with
+    neither person in common: the cards differ throughout, but not in the way the label or
+    a kind would give away. Fixed per pair."""
     people = {pair.card_a.hash, pair.card_b.hash}
     pool = [
         p for p in designed_pairs()
-        if p.label == pair.label and not people & {p.card_a.hash, p.card_b.hash}
+        if p.label == pair.label
+        and p.kinds == pair.kinds
+        and not people & {p.card_a.hash, p.card_b.hash}
     ]
     return random.Random(f"decoy|{pair.key}").choice(pool)
 
@@ -180,9 +185,7 @@ async def write(session: Session, n: int) -> str:
            for i, (p, _, own) in enumerate(entries, 1)]
     key_path.parent.mkdir(parents=True, exist_ok=True)
     key_path.write_text(json.dumps({"items": key}, indent=2), encoding="utf-8")
-    if not answers_path.exists():
-        rows = "".join(f"{i},,\n" for i in range(1, len(entries) + 1))
-        answers_path.write_text("item,belongs_to,verdict\n" + rows, encoding="utf-8")
+    blank_answers(answers_path, key)
 
     checked = [(j.pair, turns_of(dates.get(j.key)), edits.get(j.key)) for j in ready]
     every = [r for r in edits.records() if r["type"] == "trailer"]
@@ -209,6 +212,28 @@ async def write(session: Session, n: int) -> str:
     return section
 
 
+def blank_answers(answers_path: Path, key: list[dict]) -> None:
+    """The CSV to fill in, a row per trailer with its pair. One already there is kept if it
+    is for the same trailers (its answers too), else moved aside, never overwritten."""
+    if answers_path.exists():
+        if _pairs_in(answers_path) == {k["item"]: k["pair"] for k in key}:
+            return
+        aside = answers_path.with_name(f"specificity-answers.{datetime.now():%Y%m%d-%H%M%S}.csv")
+        answers_path.rename(aside)
+        say(f"the answers there were for other trailers: moved to {aside.name}")
+    rows = "".join(f"{k['item']},{k['pair']},,\n" for k in key)
+    answers_path.write_text("item,pair,belongs_to,verdict\n" + rows, encoding="utf-8")
+
+
+def _rows(answers_path: Path) -> list[dict]:
+    with answers_path.open(encoding="utf-8", newline="") as file:
+        return [r for r in csv.DictReader(file) if (r.get("item") or "").strip()]
+
+
+def _pairs_in(answers_path: Path) -> dict[int, str]:
+    return {int(r["item"]): (r.get("pair") or "").strip() for r in _rows(answers_path)}
+
+
 def _fell_back(edit: dict, dates) -> bool:
     """Whether a saved trailer published the editor's fallback why_click."""
     pair = {p.key: p for p in designed_pairs()}[dates.get(edit["key"])["pair"]]
@@ -217,13 +242,23 @@ def _fell_back(edit: dict, dates) -> bool:
     return is_fallback(trailer_of(edit).trailer.why_click, a, b, drafts)
 
 
-def score(answers_path: Path, key_path: Path) -> tuple[str, str]:
-    """The table and the verdict line from the filled-in answers."""
+def score(answers_path: Path, key_path: Path, required: int = N) -> tuple[str, str]:
+    """The table and the verdict line from the filled-in answers. Refuses answers whose
+    rows name other pairs than this run's trailers. A verdict needs all `required`
+    trailers: fewer give NO VERDICT, never a pass mark scaled down."""
     if not key_path.exists():
         raise SystemExit("No answer key: run validity_specificity.py without --score first.")
     key = {k["item"]: k for k in json.loads(key_path.read_text(encoding="utf-8"))["items"]}
-    with answers_path.open(encoding="utf-8", newline="") as file:
-        given = {int(r["item"]): r for r in csv.DictReader(file) if (r.get("item") or "").strip()}
+    given = {int(r["item"]): r for r in _rows(answers_path)}
+    wrong = [
+        f"trailer {n}: {(r.get('pair') or '').strip() or 'no pair'} in the answers, "
+        f"{key[n]['pair'] if n in key else 'none'} in this run"
+        for n, r in sorted(given.items())
+        if n not in key or (r.get("pair") or "").strip() != key[n]["pair"]
+    ]
+    if wrong:
+        raise SystemExit("These answers are for other trailers than this run's: "
+                         + "; ".join(wrong))
     rows, specific, right, blank = [], 0, 0, 0
     for n, k in sorted(key.items()):
         r = given.get(n, {})
@@ -240,7 +275,7 @@ def score(answers_path: Path, key_path: Path) -> tuple[str, str]:
         rows.append(f"| {n} | {k['pair']} | {'yes' if correct else 'no'} | {verdict} | "
                     f"{'specific' if counts else 'not specific'} |")
     total = len(key)
-    needed = math.ceil(PASS_SHARE * total)
+    needed = math.ceil(PASS_SHARE * required)
     table = "\n".join([
         "| Trailer | Pair | Placed with its own pair | Marked | Counts as |",
         "|---|---|---|---|---|",
@@ -248,7 +283,10 @@ def score(answers_path: Path, key_path: Path) -> tuple[str, str]:
         "",
         f"{specific} of {total} specific; {right} of {total - blank} placed with their own pair.",
     ])
-    if blank:
+    if total < required:
+        verdict_line = (f"**Specificity: NO VERDICT** (only {total} of the {required} "
+                        "trailers a verdict needs)")
+    elif blank:
         verdict_line = f"**Specificity: NO VERDICT** ({blank} of {total} trailers not marked yet)"
     else:
         word = "PASS" if specific >= needed else "FAIL"

@@ -31,6 +31,7 @@ from pebblin_core.validity.stats import auc, mean_signal, spearman
 from pebblin_core.winloop import use_selector_loop
 
 NO_SIGNAL_ABOVE = 0.9
+LABELS = ("click", "clash")
 GROUPS = {
     "short dates, retest pairs (mean over seeds)": lambda d: d["kind"] == "short",
     "premieres, retest pairs (mean over seeds)":
@@ -55,29 +56,40 @@ def card_means(cards) -> dict[str, float]:
     return {r["pair"]: mean_signal(Signals.model_validate(r["signals"])) for r in cards.records()}
 
 
-def compare(dated: dict[str, float], rated: dict[str, float]) -> tuple[int, float]:
-    both = [p for p in dated if p in rated]
+def compare(dated: dict[str, float], rated: dict[str, float], keep=None) -> tuple[int, float]:
+    """Pairs in both rankings (those `keep` picks, if given) and their Spearman."""
+    both = [p for p in dated if p in rated and (keep is None or keep(p))]
     return len(both), spearman([dated[p] for p in both], [rated[p] for p in both])
 
 
 def summary(dates, edits, cards) -> tuple[str, str]:
+    """The table and the verdict line. The 0.9 mark is on the pooled Spearman (spec §9);
+    the Spearman within each label is shown beside it, because two rankings that each put
+    every click above every clash correlate strongly on that alone."""
     rated = card_means(cards)
+    label = {p.key: p.label for p in designed_pairs()}
     rows, flagged, measured = [], [], []
     for name, keep in GROUPS.items():
-        n, rho = compare(date_means(dates, edits, keep), rated)
+        dated = date_means(dates, edits, keep)
+        n, rho = compare(dated, rated)
+        within = [compare(dated, rated, lambda p, lb=lb: label.get(p) == lb) for lb in LABELS]
         if rho == rho:
             measured.append(name)
             if rho > NO_SIGNAL_ABOVE:
                 flagged.append(name)
         note = "date adds no ranking signal" if name in flagged else ""
-        rows.append(f"| {name} | {n} | {fmt(rho)} | {note} |")
-    labels = {p.key: int(p.label == "click") for p in designed_pairs()}
-    known = [p for p in rated if p in labels]
-    card_auc = auc([labels[p] for p in known], [rated[p] for p in known])
+        cells = " | ".join(f"{fmt(r)} (n={k})" for k, r in within)
+        rows.append(f"| {name} | {n} | {fmt(rho)} | {cells} | {note} |")
+    known = [p for p in rated if p in label]
+    card_auc = auc([int(label[p] == "click") for p in known], [rated[p] for p in known])
     table = "\n".join([
-        "| Date-based ranking | Pairs | Spearman with card-only | |",
-        "|---|---|---|---|",
+        "| Date-based ranking | Pairs | Spearman with card-only | Click only | Clash only | |",
+        "|---|---|---|---|---|---|",
         *rows,
+        "",
+        "The pooled Spearman counts the click/clash difference both rankings share by design; "
+        "the Spearman within each label compares how the date and the cards rank pairs of "
+        "the same label.",
         "",
         f"Card-only AUC, click against clash, over the {len(known)} pairs rated: "
         f"{fmt(card_auc)}. Compare it with the designed-pairs AUC of the dates: if the cards "
@@ -86,11 +98,10 @@ def summary(dates, edits, cards) -> tuple[str, str]:
     if not measured:
         verdict = "**Card-only ablation: NO VERDICT** (no edited dates to compare)"
     elif flagged:
-        verdict = ("**Card-only ablation: RECORDED: date adds no ranking signal** "
-                   f"(Spearman > {NO_SIGNAL_ABOVE} for: {'; '.join(flagged)})")
+        verdict = ("**Card-only ablation: recorded: date adds no ranking signal** "
+                   f"(pooled Spearman > {NO_SIGNAL_ABOVE} for: {'; '.join(flagged)})")
     else:
-        verdict = (f"**Card-only ablation: RECORDED** (every Spearman ≤ {NO_SIGNAL_ABOVE}: "
-                   "the dates rank pairs differently from the cards alone)")
+        verdict = f"**Card-only ablation: recorded** (no pooled Spearman above {NO_SIGNAL_ABOVE})"
     return table, verdict
 
 

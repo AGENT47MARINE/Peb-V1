@@ -328,10 +328,19 @@ class PairUnit:
     """What the editor's check listed for it."""
 
     @property
+    def unflagged(self) -> list[str]:
+        """One-sided words the check did not list."""
+        return [w for w in self.one_sided if w not in self.flagged]
+
+    @property
     def verdict(self) -> str:
+        """clean; all flagged; partly flagged (some one-sided word not listed, so a flagged
+        noise word does not count the sentence as caught); or let through (none listed)."""
         if not self.one_sided:
             return "clean"
-        return "caught" if set(self.flagged) & set(self.one_sided) else "let through"
+        if not self.unflagged:
+            return "all flagged"
+        return "partly flagged" if set(self.flagged) & set(self.one_sided) else "let through"
 
 
 def pair_units(
@@ -402,23 +411,27 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
         f"- **why_click fallback rate:** {fallbacks} of {n} trailers"
         f" ({pct(fallbacks, n)}) published the editor's fallback line instead of the model's"
         f" words. {retried} of {n} needed the one regeneration.",
-        f"- **Pair claims in the model's drafts:** {len(drafted)} pair sentences; "
-        f"{count(drafted, 'clean')} clean, {count(drafted, 'caught')} with a one-sided word that "
-        f"the check flagged (so cut), {count(drafted, 'let through')} with one-sided words it "
-        "left out of the pair clause.",
-        f"- **Published pair sentences:** {len(published)}; one-sided words left in: "
-        f"{count(published, 'let through')}. A person checks each below: a slip if the word is "
-        "said of the pair, fine if its clause is about one person.",
+        f"- **Pair claims in the model's drafts:** {len(drafted)} pair sentences: "
+        f"{count(drafted, 'clean')} clean; {count(drafted, 'all flagged')} with every "
+        f"one-sided word flagged; {count(drafted, 'partly flagged')} partly flagged (cut for "
+        f"another word, but a one-sided word was not listed); {count(drafted, 'let through')} "
+        "with no one-sided word listed (left out of the pair clause).",
+        f"- **Published pair sentences:** {len(published)}; with one-sided words left in: "
+        f"{sum(bool(u.unflagged) for u in published)}. A person checks each below: a slip if "
+        "the word is said of the pair, fine if its clause is about one person.",
     ]
-    caught = [u for u in drafted if u.verdict == "caught"]
-    if caught:
-        lines += ["", "Draft pair sentences cut (one-sided words; what was flagged):", ""]
-        lines += [f"- {md(u.text)} (one-sided: {', '.join(u.one_sided)}; flagged: "
-                  f"{', '.join(u.flagged)})" for u in caught]
-    loose = [u for u in published if u.verdict == "let through"]
+    flagged = [u for u in drafted if u.verdict == "all flagged"]
+    if flagged:
+        lines += ["", "Draft pair sentences cut, every one-sided word flagged:", ""]
+        lines += [f"- {md(u.text)} (one-sided: {', '.join(u.one_sided)})" for u in flagged]
+    loose = [("draft", u) for u in drafted if u.unflagged]
+    loose += [("published", u) for u in published if u.unflagged]
     if loose:
-        lines += ["", "Published pair sentences with one-sided words left in:", ""]
-        lines += [f"- {md(u.text)} (one-sided: {', '.join(u.one_sided)})" for u in loose]
+        lines += ["", "Pair sentences with one-sided words not flagged (flagged words in "
+                  "brackets):", ""]
+        lines += [f"- ({where}) {md(u.text)} — not flagged: {', '.join(u.unflagged)}"
+                  + (f" [flagged: {', '.join(u.flagged)}]" if u.flagged else "")
+                  for where, u in loose]
     return "\n".join(lines)
 
 

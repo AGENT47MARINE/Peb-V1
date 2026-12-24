@@ -60,10 +60,20 @@ def plan(n_pairs: int, n_seeds: int, both_scenarios: bool = False) -> list[list[
     ]
 
 
-def matrix(jobs: list[Job], kind: str, edits, scenario: str | None = None) -> np.ndarray:
+LABELS = ("click", "clash")
+
+
+def matrix(
+    jobs: list[Job], kind: str, edits, scenario: str | None = None, label: str | None = None
+) -> np.ndarray:
     """Mean signal by pair and scenario (rows, in pick order) and seed (columns); NaN where
-    missing."""
-    chosen = [j for j in jobs if j.kind == kind and (scenario is None or j.scenario == scenario)]
+    missing. Only one scenario's or one label's rows if given."""
+    chosen = [
+        j for j in jobs
+        if j.kind == kind
+        and (scenario is None or j.scenario == scenario)
+        and (label is None or j.pair.label == label)
+    ]
     rows = list(dict.fromkeys((j.pair.key, j.scenario) for j in chosen))
     seeds = sorted({j.seed for j in chosen})
     m = np.full((len(rows), len(seeds)), np.nan)
@@ -78,36 +88,51 @@ def matrix(jobs: list[Job], kind: str, edits, scenario: str | None = None) -> np
 
 def summary(jobs: list[Job], edits) -> tuple[str, bool | None]:
     """The ICC table and the verdict: True, False, or None while a kind lacks two whole
-    pairs."""
+    pairs. The verdict is on the pooled ICC (spec §9); the ICC within each label is shown
+    beside it, because the click/clash difference built into the designed pairs alone lifts
+    the pooled value."""
     rows, verdicts = [], []
     for kind in KINDS:
         m = matrix(jobs, kind, edits)
         complete = m[~np.isnan(m).any(axis=1)]
         icc = icc_2_1(m)
         verdicts.append(None if icc != icc else icc >= PASS_MARK)
+        within = " | ".join(fmt(icc_2_1(matrix(jobs, kind, edits, label=lb))) for lb in LABELS)
         spread = f"{complete.mean():.2f} ({complete.std():.2f})" if complete.size else "–"
         rows.append(f"| {kind} | {len(complete)} of {m.shape[0]} | {m.shape[1]} | {fmt(icc)} "
-                    f"| {spread} | ≥ {PASS_MARK} |")
+                    f"| {within} | {spread} |")
     by_scenario = ", ".join(
         f"{s} {fmt(icc_2_1(matrix(jobs, 'premiere', edits, s)))}" for s in SCENARIOS
     )
     verdict = None if None in verdicts else all(verdicts)
     lines = [
-        "| Kind | Whole rows (pair, scenario) | Seeds | ICC(2,1) | Mean signal (sd) | Pass |",
-        "|---|---|---|---|---|---|",
+        "| Kind | Whole rows (pair, scenario) | Seeds | ICC pooled | ICC click only "
+        "| ICC clash only | Mean signal (sd) |",
+        "|---|---|---|---|---|---|---|",
         *rows,
         "",
-        f"Premiere ICC by scenario: {by_scenario}.",
+        f"Pass mark: pooled ICC ≥ {PASS_MARK} for each kind. The pooled ICC counts the "
+        "click/clash difference the designed pairs were built with, so a date that only "
+        "tells the labels apart can pass on it; the ICC within each label says whether the "
+        "ratings also rank pairs consistently inside a label.",
+        "",
+        f"Premiere ICC by scenario (pooled): {by_scenario}.",
     ]
     return "\n".join(lines), verdict
 
 
 def verdict_line(verdict: bool | None, jobs, edits) -> str:
-    iccs = ", ".join(f"{kind} {fmt(icc_2_1(matrix(jobs, kind, edits)))}" for kind in KINDS)
+    def iccs(label: str | None) -> str:
+        return ", ".join(
+            f"{kind} {fmt(icc_2_1(matrix(jobs, kind, edits, label=label)))}" for kind in KINDS
+        )
+
+    within = "; ".join(f"{lb} only: {iccs(lb)}" for lb in LABELS)
     if verdict is None:
-        return f"**Test-retest: NO VERDICT** (too few whole pairs; ICC {iccs})"
+        return f"**Test-retest: NO VERDICT** (too few whole pairs; ICC {iccs(None)})"
     word = "PASS" if verdict else "FAIL"
-    return f"**Test-retest: {word}** (ICC {iccs}; pass mark ≥ {PASS_MARK} for each kind)"
+    return (f"**Test-retest: {word}** (pooled ICC {iccs(None)}; pass mark ≥ {PASS_MARK} for "
+            f"each kind. Within label: {within})")
 
 
 async def run(
