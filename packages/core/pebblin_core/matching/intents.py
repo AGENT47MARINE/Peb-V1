@@ -323,10 +323,12 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
         for (chat_id,) in await cur.fetchall():
             # After the chat's row: the order Watch together takes them in.
             await close_sessions(conn, chat_id)
-        # Unlinked, so a trailer written for a date later cannot bring a card back.
+        # Unlinked, so a trailer written for a date later cannot bring a card back. Locked
+        # in id order, as every update of several drop items is.
         await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn', date_id = NULL "
-            f"WHERE (user_id, target_id) IN {_PAIR} AND status = ANY(%(open)s)",
+            "UPDATE drop_items SET status = 'withdrawn', date_id = NULL WHERE id IN "
+            f"(SELECT id FROM drop_items WHERE (user_id, target_id) IN {_PAIR} "
+            "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
 

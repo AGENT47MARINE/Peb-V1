@@ -286,9 +286,9 @@ async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
         )
         await close_sessions(conn, chat_id)
         await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn' "
+            "UPDATE drop_items SET status = 'withdrawn' WHERE id IN (SELECT id FROM drop_items "
             "WHERE (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
-            "AND status = ANY(%(open)s)",
+            "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             pair,
         )
 

@@ -333,8 +333,12 @@ async def _close_batch(conn: AsyncConnection, drop_id: int, now: datetime) -> No
     # reads whether the drop is prepared. This share lock waits for that turn to commit, so
     # the select below sees the date done; or the turn waits for this commit, and then sees
     # the drop prepared and queues its trailer itself. Either way the trailer is queued.
+    # Only live dates: a done one has no final turn to wait for, and a mode change may hold
+    # a live date while it updates a done one (the deadlock of the final review).
     await conn.execute(
-        f"SELECT 1 FROM dates WHERE id IN ({_BATCH}) ORDER BY id FOR SHARE", {"drop": drop_id}
+        f"SELECT 1 FROM dates WHERE id IN ({_BATCH}) AND status = ANY(%(live)s) "
+        "ORDER BY id FOR SHARE",
+        {"drop": drop_id, "live": list(LIVE)},
     )
     cur = await conn.execute(
         f"SELECT id FROM dates d WHERE id IN ({_BATCH}) AND status = 'done' "
@@ -503,14 +507,16 @@ async def follow_up(conn: AsyncConnection, actor: int, target: int, result: Inte
     if result.start_short_date:
         pair["date"] = await start_date(conn, "short", actor, target)
         await conn.execute(
-            "UPDATE drop_items SET date_id = %(date)s WHERE status IN ('plain', 'preparing') "
-            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))",
+            "UPDATE drop_items SET date_id = %(date)s WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status IN ('plain', 'preparing') "
+            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) ORDER BY id FOR UPDATE)",
             pair,
         )
     if result.chat_id is not None:
         await conn.execute(
-            "UPDATE drop_items SET status = 'acted' WHERE status = ANY(%(open)s) "
-            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))",
+            "UPDATE drop_items SET status = 'acted' WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status = ANY(%(open)s) "
+            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
 
@@ -822,7 +828,8 @@ async def tick_expire(conn: AsyncConnection, settings: Settings, now: datetime) 
     """Open items nobody acted on expire, silently, 7 days after they were added."""
     async with conn.transaction():
         await conn.execute(
-            "UPDATE drop_items SET status = 'expired' WHERE status = ANY(%s) AND expires_at <= %s",
+            "UPDATE drop_items SET status = 'expired' WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status = ANY(%s) AND expires_at <= %s ORDER BY id FOR UPDATE)",
             (OPEN_ITEMS, now),
         )
 

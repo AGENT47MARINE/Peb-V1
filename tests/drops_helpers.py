@@ -212,3 +212,20 @@ async def open_chat(db, a: int, b: int) -> int:
         db, "INSERT INTO chats (match_id, status) VALUES (%s, 'open') RETURNING id", (match_id,)
     )
     return chat_id
+
+
+async def blocked(db, conn, task) -> bool:
+    """Whether `task`, running on `conn`, comes to wait on a lock (True) or ends first."""
+    import asyncio
+
+    for _ in range(250):
+        if task.done():
+            return False
+        [(waiting,)] = await all_(
+            db, "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+            (conn.info.backend_pid,),
+        )
+        if waiting:
+            return True
+        await asyncio.sleep(0.02)
+    raise AssertionError("the task neither ended nor waited on a lock")
