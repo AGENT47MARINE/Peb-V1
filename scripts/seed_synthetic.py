@@ -163,9 +163,9 @@ async def seed(
 
 
 def load_check() -> Callable[[str], EntryResult]:
-    """`check_entry` on the models the API uses, on the CPU."""
+    """`check_entry` for a profile answer, on the models the API uses, on the CPU."""
     models = load_models()
-    return lambda text: check_entry(text, *models)
+    return lambda text: check_entry(text, *models, kind="profile")
 
 
 async def run(count: int, seed_value: int) -> int:
