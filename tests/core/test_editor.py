@@ -1117,3 +1117,20 @@ def test_fallback_lines_in_order():
         "You both prefer mountains over beach.",
         "You both listed loud phone calls on trains as a pet peeve.",
     ]
+
+
+# --- a score that is not a number fails closed (item 9) ---
+
+
+async def test_a_nan_injection_score_hides_the_last_line_from_the_editor():
+    nan_last = ByText(lambda text: float("nan") if text == LINES[-1] else 0.0)
+    llm = fake([trailer()])
+    await make_trailer(llm, guards=g(injection=nan_last))
+    assert f"7 B: {LINES[-1]}" not in text_of(llm.calls[0])
+    assert "7 B: [message withheld]" in text_of(llm.calls[0])
+
+
+async def test_a_nan_toxicity_score_fails_editor_text():
+    tox = ByText(lambda text: float("nan") if "Same order" in text else 0.0)
+    r = await make_trailer(fake([trailer()] * 2), guards=g(toxicity=tox))
+    assert r.trailer.icebreaker == FALLBACK_ICEBREAKER

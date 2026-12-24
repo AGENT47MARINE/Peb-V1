@@ -748,7 +748,7 @@ class _Date:
         # withheld_input on turn t hides line t-1. No turn follows the last line, so it
         # was never classified: that is done here.
         self.hidden = {t.idx - 1 for t in turns if t.withheld_input}
-        if turns and guards.injection.score(turns[-1].response) >= INJECTION_THRESHOLD:
+        if turns and not guards.injection.score(turns[-1].response) < INJECTION_THRESHOLD:
             self.hidden.add(turns[-1].idx)
 
     def _mask(self, text: str) -> tuple[str, list[int]]:

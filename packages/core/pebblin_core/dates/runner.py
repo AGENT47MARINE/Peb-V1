@@ -365,7 +365,7 @@ async def run_turn(
         llm, guards, spec, card_a, card_b, ns_a, ns_b, history, turn_rng(spec, idx)
     )
     end = stop_reason(spec, [*history, turn])
-    if end is not None and guards.injection.score(turn.response) >= INJECTION_THRESHOLD:
+    if end is not None and not guards.injection.score(turn.response) < INJECTION_THRESHOLD:
         # Saved in the transaction that ends the date.
         turn = turn.model_copy(update={"guard_events": [*turn.guard_events, WITHHELD_LINE]})
     if await _save_turn(conn, date, spec, turn, end):

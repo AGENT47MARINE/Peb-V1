@@ -305,6 +305,20 @@ async def test_a_clean_final_line_is_not_marked(pool, db, pair):
     assert len(events) == 8 and all(runner.WITHHELD_LINE not in e for (e,) in events)
 
 
+async def test_a_final_line_the_classifier_cannot_score_is_marked(pool, db, pair):
+    # FW-A item 9: a NaN score fails closed (runner.py's end-of-date check).
+    last = line(7)
+    injection = Score(lambda text: float("nan") if text == last.response else 0.0)
+    date_id = await start(pool, "short", *pair)
+    await run_all(pool, worker(FakeLLM([*map(line, range(7)), last]), stub_guards(injection)))
+    marked = await all_(
+        db,
+        "SELECT idx FROM date_turns WHERE date_id = %s AND guard_events ? %s",
+        (date_id, runner.WITHHELD_LINE),
+    )
+    assert marked == [(7,)]
+
+
 async def test_worker_and_run_date_pick_the_same_fallbacks(pool, db, pair):
     a, b = pair
     for uid in pair:

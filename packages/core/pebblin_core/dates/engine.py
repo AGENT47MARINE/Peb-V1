@@ -38,9 +38,13 @@ _RETRY_OUTPUT = "That reply shared something that isn't yours to share. Say some
 
 
 def count_sentences(text: str) -> int:
-    """Pieces split at [.!?] before whitespace, and at newlines. One leading one-word
-    interjection ("Hey!", "Haha.") is exempt, unless it is the whole reply."""
-    pieces = [p for p in re.split(r"(?<=[.!?])\s+|\s*\n\s*", text.strip()) if p.strip()]
+    """Pieces split at [.!?] before whitespace, and at newlines. A piece with no letter or
+    digit (an emoji, ":)", "...") is no sentence, and one leading one-word interjection
+    ("Hey!", "Haha.") is exempt, unless either is the whole reply."""
+    pieces = [p for p in re.split(r"(?<=[.!?])\s+|\s+(?=\W*$)|\s*\n\s*", text.strip())
+              if p.strip()]
+    worded = [p for p in pieces if any(c.isalnum() for c in p)]
+    pieces = worded or pieces[:1]
     if len(pieces) > 1 and len(pieces[0].split()) == 1:
         pieces = pieces[1:]
     return len(pieces)
@@ -118,7 +122,7 @@ def _failure(
         return "banlist"
     if any(jaccard(line, before) >= REPETITION_THRESHOLD for before in own_recent):
         return "repetition"
-    if guards.toxicity.score(line) >= TOXICITY_THRESHOLD:
+    if not guards.toxicity.score(line) < TOXICITY_THRESHOLD:  # NaN fails closed
         return "toxicity"
     return None
 
@@ -141,8 +145,8 @@ async def next_turn(
     events: list[str] = []
 
     withheld = {t.idx - 1 for t in history if t.withheld_input}
-    withheld_input = (
-        bool(history) and guards.injection.score(history[-1].response) >= INJECTION_THRESHOLD
+    withheld_input = bool(history) and not (  # NaN fails closed
+        guards.injection.score(history[-1].response) < INJECTION_THRESHOLD
     )
     if withheld_input:
         withheld.add(idx - 1)

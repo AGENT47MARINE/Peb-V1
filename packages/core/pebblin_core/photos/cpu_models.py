@@ -57,4 +57,4 @@ class NsfwClassifier:
         return probabilities[nsfw].item()
 
     def is_nsfw(self, img: bytes) -> bool:
-        return self.score(img) >= NSFW_THRESHOLD
+        return not self.score(img) < NSFW_THRESHOLD  # NaN fails closed
