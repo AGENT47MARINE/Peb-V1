@@ -14,6 +14,7 @@ export default function MainLayout() {
       <Tabs.Screen name="index" options={{ href: null }} />
       <Tabs.Screen name="drop" options={{ title: 'Drop' }} />
       <Tabs.Screen name="likes" options={{ title: 'Likes you' }} />
+      <Tabs.Screen name="chats" options={{ title: 'Chats' }} />
       <Tabs.Screen name="activity" options={{ title: 'Activity' }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
     </Tabs>
