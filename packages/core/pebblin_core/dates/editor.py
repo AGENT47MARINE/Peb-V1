@@ -250,9 +250,10 @@ _DATE_NOUNS = frozenset(
     "date conversation chat talk banter story laugh joke question answer take reaction topic "
     "spark connection vibe rhythm chemistry exchange".split()
 )
-"""Words about the date itself: a describing word on one describes the date, not a person
-("a warm chat", "an instant spark"). On any other word it stays a claim, even on an empty
-one: in "lazy days" or "adventurous taste" the describing word is the fact (A34 fix)."""
+"""Words about the date itself: a describing word on one in this date ("a warm chat", "that
+silly joke", "her dark take") describes it, not a person. On one in general ("dark jokes",
+"deep conversations") or on any other word, even an empty one ("lazy days", "adventurous
+taste"), the describing word is the fact (A34 fix rounds 1 and 2)."""
 _IDIOMS = frozenset({("soft", "spot")})
 """A describing word and its noun that only say someone likes something ("a soft spot for
 chai"): the thing liked is checked on its own."""
@@ -264,9 +265,13 @@ _GENERIC_VERBS = frozenset(
 coming back to chai". With only a particle or adverb ("going out", "getting up early"), or
 an empty object ("making things"), the -ing word is the activity, so it stays a claim."""
 _OBJECTS = ("dobj", "pobj", "attr", "oprd", "dative", "xcomp", "ccomp", "advcl", "pcomp")
-_SPEECH_VERBS = frozenset("say tell reply answer insist admit claim swear reckon joke".split())
+_SPEECH_VERBS = frozenset("say tell reply answer insist claim swear reckon joke".split())
 """Verbs that report what someone says: an answer one person reports ("Cricket, says Ravi")
-is still the answer about the pair (A34 fix)."""
+is still the answer about the pair (A34 fix). Not "admit": "Ravi admits cricket wins" is
+Ravi's own view."""
+_ASPECTUAL = frozenset("keep start stop begin".split())
+"""Verbs of keeping, starting or stopping (and "end up"): a generic -ing word after one is
+no activity of its own ("kept coming back", "ended up going back and forth")."""
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
@@ -358,15 +363,37 @@ def _describes_a_person(token) -> bool:
         return True
     if (token.lower_, lemma) in _IDIOMS:
         return False
-    return word not in _DATE_NOUNS and lemma not in _DATE_NOUNS
+    return not _in_this_date(head)
+
+
+def _in_this_date(noun) -> bool:
+    """A word about the date that points at one thing in it: singular, with an article,
+    a possessive or a demonstrative ("a funny story", "that joke", "her take"). A bare
+    plural or mass use ("dark jokes", "long talks") is a taste in general."""
+    if noun.lower_ not in _DATE_NOUNS and noun.lemma_.lower() not in _DATE_NOUNS:
+        return False
+    return noun.tag_ == "NN" and any(c.dep_ in ("det", "poss") for c in noun.children)
+
+
+def _after_keeping(gerund) -> bool:
+    """The -ing word goes with keeping, starting or stopping: "kept coming back", "ended up
+    going back and forth"."""
+    head, lemma = gerund.head, gerund.head.lemma_.lower()
+    if gerund.dep_ == "xcomp" and lemma in _ASPECTUAL:
+        return True
+    ended_up = lemma == "end" and any(c.dep_ == "prt" and c.lower_ == "up" for c in head.children)
+    return ended_up and gerund.dep_ in ("xcomp", "advcl")
 
 
 def _activity(gerund, names: set[str]) -> bool:
     """Whether a generic verb's -ing form is an activity in itself: it has no object that
     says what it is about ("coming back to chai", "making plans"), only a particle, an
-    adverb or an empty object ("going out", "getting up early", "making things"). Not when
-    a thing does it ("chai kept coming up"): a noun that is neither one of the pair's names
-    nor a word for a person."""
+    adverb or an empty object ("going out", "getting up early", "making things"). Not after
+    keeping, starting or stopping ("kept coming back"), nor when a thing does it ("chai
+    kept coming up"): a noun that is neither one of the pair's names nor a word for a
+    person."""
+    if _after_keeping(gerund):
+        return False
     if gerund.dep_ == "xcomp":
         doer = next((c for c in gerund.head.children if c.dep_ in _SUBJECTS), None)
         if doer is not None and (

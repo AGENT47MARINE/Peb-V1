@@ -611,6 +611,55 @@ def test_empty_heads_and_phrasal_gerunds_are_still_claims(sentence, word):
     assert word in unsupported_claims(sentence, A_chai, B_chai, T)
 
 
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        # A bare plural or mass word about talk states a taste in general: still a claim.
+        ("You both love scary stories.", "scary"),
+        ("You both love dark jokes.", "dark"),
+        ("You both tell silly jokes.", "silly"),
+        ("You both love deep conversations.", "deep"),
+        ("You both love long talks.", "long"),
+    ],
+)
+def test_a_describing_word_on_talk_in_general_is_a_claim(sentence, word):
+    assert word in unsupported_claims(sentence, A_chai, B_chai, T)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # One story or joke in this date ("a", "that", "her"): the describing word is about it.
+        "You both laughed at a silly joke.",
+        "Ravi told a funny story.",
+        "They had an easy, warm chat about chai.",
+    ],
+)
+def test_a_describing_word_on_something_said_in_this_date_is_not(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # Keeping, starting or stopping is no activity of its own (A34).
+        "You both kept coming back.",
+        "You two kept going back and forth.",
+        "You both kept coming back to the same topic.",
+        "You both kept circling back to the same thing.",
+        "You both ended up going back and forth.",
+    ],
+)
+def test_a_generic_verb_after_keep_start_or_stop_is_not_a_claim(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+    assert unsupported_claims("You both love going out.", A_chai, B_chai, T) == ["going"]
+
+
+def test_admitting_is_not_reporting_the_answer():
+    sentence = "What do you both love? Chai, though Ravi admits cricket wins."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["wins"]
+
+
 def test_a_topic_coming_up_is_no_ones_activity():
     # "coming up" has a particle, but its subject is the topic, not a person.
     assert unsupported_claims("Chai kept coming up.", A_chai, B_chai, T) == []
