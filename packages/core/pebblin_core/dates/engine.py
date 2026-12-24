@@ -103,10 +103,15 @@ def fallback_lines() -> list[str]:
 
 
 def _failure(
-    line: str, guards: TurnGuards, never_share: list[str], own_recent: list[str]
+    line: str,
+    guards: TurnGuards,
+    never_share: list[str],
+    own_recent: list[str],
+    names: tuple[str, str] = ("", ""),
 ) -> str | None:
-    """The first guard the line fails, or None."""
-    checked = guards.checker.check(line, never_share)
+    """The first guard the line fails, or None. `names`: the two first names, which either
+    agent may say (A31c)."""
+    checked = guards.checker.check(line, never_share, names)
     if not checked.ok:
         return f"output:{checked.reasons[0]}"
     if any(p.search(line) for p in banlist()):
@@ -161,7 +166,8 @@ async def next_turn(
         except LLMOutputError:
             reason = "invalid_output"
         else:
-            reason = _failure(out.response, guards, never_share, own_recent)
+            names = (card_a.first_name, card_b.first_name)
+            reason = _failure(out.response, guards, never_share, own_recent, names)
             if reason is None:
                 return stored(
                     out.response, out.inner_thought, out.interest_delta, out.wants_to_end, False

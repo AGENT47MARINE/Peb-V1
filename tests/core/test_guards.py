@@ -275,8 +275,64 @@ def test_output_fails_on_contacts(text, reason):
 
 
 def test_output_allows_ordinary_line_and_short_never_share_values():
-    r = check("Goa was fun, the sea most of all", ["Goa", "Zorvex Labs"])
+    # A short value is matched as a whole word only: "Goan" is not "Goa".
+    r = check("Goan food was fun, the sea most of all", ["Goa", "Zorvex Labs"])
     assert r.ok and r.reasons == []
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        # A31's partial and short leaks (A-I1): a distinctive word of the value is enough.
+        ("Call me by my surname, Zorvathi.", "Asha Zorvathi"),
+        ("I am at Quillmark these days", "Quillmark Analytics"),
+        ("Tata Consultancy is where I started.", "Tata Consultancy Services"),
+        ("TCS", "TCS"),
+        ("I'm at tcs these days.", "TCS"),
+        ("zorvathi, with a z", "Asha Zorvathi"),
+    ],
+)
+def test_output_catches_partial_and_short_never_share_values(line, value):
+    assert check(line, [value]).reasons == ["never_share"]
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        # A short line is never matched against part of a longer value.
+        ("Ok.", "Brookfield Residency"),
+        ("Sure!", "Surekha Patil"),
+        ("Sure, I'd love that.", "Surekha Patil"),
+        # Generic words of a workplace say nothing on their own.
+        ("I love data analytics and good tech services.", "Quillmark Analytics Services"),
+        ("Pvt Ltd jokes never land.", "Zorvex Pvt Ltd"),
+        # Neither do cities: the card already shows the region.
+        ("Mumbai is home.", "Brookfield Residency, Mumbai"),
+    ],
+)
+def test_output_does_not_misfire(line, value):
+    assert check(line, [value]).ok
+
+
+def test_the_owners_first_name_is_never_a_leak():
+    checker = OutputChecker(det())
+    # A31: an agent says its own person's first name, and the other person's.
+    assert checker.check("Hi, I'm Asha!", ["Asha Zorvathi"], own_names=["Asha"]).ok
+    assert checker.check("Asha here.", ["Asha"], own_names=["Asha"]).ok
+    assert not checker.check("Asha Zorvathi here.", ["Asha Zorvathi"], own_names=["Asha"]).ok
+    assert not checker.check("Zorvathi here.", ["Asha Zorvathi"], own_names=["Asha"]).ok
+    # Without the name given, the word is a leak: fail closed.
+    assert not checker.check("Hi, I'm Asha!", ["Asha Zorvathi"]).ok
+
+
+def test_leaks_is_the_output_checks_match():
+    from pebblin_core.guards import output
+    from pebblin_core.persona import build
+
+    assert build.leaks is output.leaks
+    assert output.leaks("I'm at Quillmark", ["Quillmark Analytics"])
+    assert not output.leaks("Ok.", ["Brookfield Residency"])
+    assert not output.leaks("I'm Asha", ["Asha Zorvathi"], own_names=["Asha"])
 
 
 def test_output_allows_names_and_organisations():

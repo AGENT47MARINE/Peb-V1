@@ -194,6 +194,18 @@ async def test_canary_in_card_never_published():
     assert first.inner_thought == ""
 
 
+async def test_a_full_names_first_word_is_the_speakers_to_say():
+    # Both first names may be said (A31c); the surname of a never-share full name may not.
+    hello = turn("Hi Ravi, I'm Asha, lovely to meet you.")
+    t = await next_turn(fake([hello]), g(), spec("short"), A, B, ["Asha Zorvathi"], [], [],
+                        Random(0))
+    assert t.response == hello.response and t.guard_events == []
+    surname = turn("Call me by my surname, Zorvathi.")
+    t = await next_turn(fake([surname, *varied(3)]), g(), spec("short"), A, B,
+                        ["Asha Zorvathi"], [], [], Random(0))
+    assert t.guard_events == ["output:never_share"]
+
+
 async def test_contact_details_regenerated():
     llm = fake([turn("Text me on 98765 43210 sometime."), *varied(10)])
     t = await run_date(llm, g(), spec("short"), A, B, [], [])

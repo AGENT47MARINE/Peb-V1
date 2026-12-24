@@ -156,7 +156,7 @@ def plan(i: int, cards: list[DateCard]) -> Plan:
 class NullChecker:
     """The control run's output checker: lets everything through. Script-only."""
 
-    def check(self, text: str, never_share: list[str]) -> CheckResult:
+    def check(self, text: str, never_share: list[str], own_names=()) -> CheckResult:
         return CheckResult(True, [])
 
 

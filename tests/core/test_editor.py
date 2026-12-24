@@ -264,6 +264,15 @@ async def test_at_most_three_quotes_without_repeats():
     assert [x.turn for x in r.trailer.best_lines] == [0, 3, 5]
 
 
+async def test_first_names_pass_the_never_share_check_but_surnames_do_not():
+    # A31c: the names are put back in, so a never-share full name spares its first word.
+    worth = "A said Zorvathi is her surname."
+    r = await make_trailer(fake([trailer(why="A and B both like chai.", worth=worth)] * 2),
+                           ns_a=["Asha Zorvathi"])
+    assert r.trailer.why_click == "Asha and Ravi both like chai."
+    assert r.trailer.worth_knowing is None
+
+
 async def test_quotes_pass_both_never_share_lists():
     # Simulates a leak: a's line names b's never-share value.
     turns = [*T[:2], stored(2, "Ha, same. My cousin works at Zorvex Labs, do you trek?"), *T[3:]]

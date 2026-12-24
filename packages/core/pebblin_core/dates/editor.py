@@ -653,6 +653,9 @@ class _Date:
         self.card_a, self.card_b = card_a, card_b
         self._guards = guards
         self._never_share = never_share
+        # Each word of every never-share value: a retry note names none of them, not even a
+        # generic one the output checks would pass ("Systems" of "Quillon Systems").
+        self._secret_words = {w for value in never_share for w in normalise(value).split()}
         self._pattern, self._letters = _name_pattern(card_a, card_b)
         self.lines = {t.idx: _Line(t, *self._mask(t.response)) for t in turns}
         # withheld_input on turn t hides line t-1. No turn follows the last line, so it
@@ -677,9 +680,11 @@ class _Date:
         return [{"role": "system", "content": task}, {"role": "user", "content": content}]
 
     def text_ok(self, text: str) -> bool:
-        """The output checks of a date turn, against both people's never-share lists."""
+        """The output checks of a date turn, against both people's never-share lists. The
+        two first names are not leaks: the editor's text names them (A31c)."""
+        names = (self.card_a.first_name, self.card_b.first_name)
         return (
-            self._guards.checker.check(text, self._never_share).ok
+            self._guards.checker.check(text, self._never_share, names).ok
             and self._guards.toxicity.score(text) < TOXICITY_THRESHOLD
         )
 
@@ -732,7 +737,9 @@ class _Date:
         if units and whole:
             return " ".join(kept), None
         # The words give the model something to change; each passes the checks first.
-        listed = [w for w in unsupported if self.text_ok(w)]
+        listed = [
+            w for w in unsupported if self.text_ok(w) and normalise(w) not in self._secret_words
+        ]
         note = _NOTES["why_click"] + (f" Not supported: {', '.join(listed)}." if listed else "")
         return " ".join(kept[:2]) or None, note
 
