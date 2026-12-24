@@ -307,6 +307,32 @@ _GLINER_KINDS: dict[str, PiiKind] = {
 }
 
 
+# What says that a street named next is where the writer lives (A2). One word may come
+# between when "on", "at" or "in" follows it: "I stay in a flat on X", "I live in Bandra, on X".
+_SELF_ADDRESS = re.compile(
+    r"\b(?:(?:i|we)(?:'m|\s+am|'re|\s+are)?\s+(?:live|living|stay|staying)\s+(?:at|on|in)"
+    r"|my\s+address(?:\s+is|'s)?|my\s+(?:flat|house|home)(?:\s+is|'s)?\s+(?:at|on|in)"
+    r"|(?:come|deliver)\s+to)"
+    r"(?:\s+(?:an?\s+|the\s+)?\w+,?\s+(?:at|on|in))?(?:\s+(?:the|a))?[\s:,-]*$",
+    re.IGNORECASE,
+)
+# "mera ghar Carter Road mein hai": the word for "in" or "on" comes after the street.
+_MERA_GHAR = re.compile(r"\bmera\s+ghar(?:\s+\w+){0,2}[\s:,-]*$", re.IGNORECASE)
+_MEIN_PE = re.compile(r"\s*(?:mein|main|me|pe|par)\b", re.IGNORECASE)
+
+
+def _is_address(text: str, start: int, end: int) -> bool:
+    """Whether a street the model found is somebody's address: it holds a house number or
+    PIN code, or the words around it say that the writer lives there. "Sunset at Carter
+    Road" names a public place (A2)."""
+    if any(c.isdigit() for c in text[start:end]):
+        return True
+    before = text[:start].replace("’", "'")
+    return bool(
+        _SELF_ADDRESS.search(before) or _MERA_GHAR.search(before) and _MEIN_PE.match(text, end)
+    )
+
+
 def _load_analyzer():
     from presidio_analyzer import AnalyzerEngine
     from presidio_analyzer.nlp_engine import NlpEngineProvider
@@ -355,6 +381,7 @@ class MlPiiDetector:
         spans += [
             _span(text, _GLINER_KINDS[e["label"]], e["start"], e["end"])
             for e in self._gliner.predict_entities(text, list(_GLINER_KINDS))
+            if _GLINER_KINDS[e["label"]] != "address" or _is_address(text, e["start"], e["end"])
         ]
         return _dedupe(spans)
 

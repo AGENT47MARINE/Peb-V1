@@ -117,7 +117,8 @@ def test_no_self_ref_without_nearby_phrase(text):
 
 def test_ml_labels_map_to_kinds():
     for label, kind in [("person", "person"), ("organization", "org"), ("street address", "address")]:
-        (span,) = det_with_ml_fake(["Zorvex"], label).find("Zorvex")
+        # A street address needs a digit or a cue such as this one (A2).
+        (span,) = det_with_ml_fake(["Zorvex"], label).find("My address is Zorvex")
         assert span.kind == kind
 
 
@@ -470,6 +471,62 @@ def test_real_addresses(text, address):
 )
 def test_not_a_pin_code_address(text):
     assert all(kind != "address" for kind, _ in found(text))
+
+
+# --- a street the model names is an address only with a number or a self-address cue (A2) ---
+
+LANDMARKS = [
+    ("Sunset at Carter Road with a good book.", "Carter Road"),
+    ("Shopping on Linking Road is my cardio.", "Linking Road"),
+    ("Long Sunday walks along Marine Drive, then filter coffee and a second-hand bookshop.",
+     "Marine Drive"),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "place"),
+    [
+        *LANDMARKS,
+        ("I live in Mumbai and love walks on Marine Drive.", "Marine Drive"),
+        ("I live for sunsets. Marine Drive has the best.", "Marine Drive"),
+        ("My friends live on Carter Road.", "Carter Road"),
+        ("mera ghar chhota hai. Marine Drive mein sukoon hai", "Marine Drive"),
+    ],
+)
+def test_a_public_place_is_no_address(text, place):
+    d = det_with_ml_fake([place], "street address")
+    assert d.find(text) == []
+    r = check_entry(text, d, inj(0), tox(0), kind="profile")
+    assert (r.clean, r.removed, r.rejected) == (text, [], None)
+    assert OutputChecker(d).check(text, []).ok
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ("I live on Carter Road, near the church.", "Carter Road"),
+        ("Flat 4, Carter Road, Mumbai 400050", "Flat 4, Carter Road, Mumbai 400050"),
+        ("Find me at 14 Park Street.", "14 Park Street"),
+        ("I live at Carter Road.", "Carter Road"),
+        ("I'm living in Carter Road.", "Carter Road"),
+        ("I stay in a flat on Carter Road.", "Carter Road"),
+        ("I live in Bandra, on Carter Road.", "Carter Road"),
+        ("My address is Carter Road, Bandra.", "Carter Road, Bandra"),
+        ("my address: Carter Road", "Carter Road"),
+        ("My flat is on Carter Road.", "Carter Road"),
+        ("My house is at the Carter Road end.", "Carter Road"),
+        ("My home\u2019s on Carter Road.", "Carter Road"),
+        ("Come to Carter Road after nine.", "Carter Road"),
+        ("Deliver to Carter Road please.", "Carter Road"),
+        ("mera ghar Carter Road mein hai", "Carter Road"),
+        ("Mera ghar hai Carter Road pe", "Carter Road"),
+    ],
+)
+def test_a_numbered_or_own_street_is_an_address(text, address):
+    d = det_with_ml_fake([address], "street address")
+    assert [(s.kind, s.text) for s in d.find(text)] == [("address", address)]
+    assert address not in check_entry(text, d, inj(0), tox(0)).clean
+    assert OutputChecker(d).check(text, []).reasons == ["address"]
 
 
 # --- "I'm ... at/from/with", and "my office ..." within the window ---
