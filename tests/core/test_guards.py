@@ -547,7 +547,8 @@ def test_address_separators_and_country(text):
         ("ig - asha_k", ("handle", "asha_k")),
         ("telegram id asha_kul", ("handle", "asha_kul")),
         ("twitter handle rohanwrites", ("handle", "rohanwrites")),
-        ("insta pe ashakul", ("handle", "ashakul")),
+        ("insta pe asha.kul", ("handle", "asha.kul")),
+        ("insta - ashakul", ("handle", "ashakul")),
         ("my insta tanvi.bakes", ("handle", "tanvi.bakes")),
         ("LinkedIn: priya-s", ("handle", "priya")),
     ],
@@ -630,8 +631,102 @@ def test_contacts_near_the_false_positives_are_still_found(text, expected):
     assert expected in found(text)
 
 
-def test_ig_and_x_need_a_strong_connector():
-    assert found("ig asha_k99") == [] and found("x asha.k") == []
+# --- short and Hinglish words are no handles (D1); marked handles after ig and x (D2) ---
+
+C3_MUST_NOT = [
+    "Insta: love it",
+    "LinkedIn - cringe",
+    "ig 5pm works",
+    "1920 x 1080",
+    "3 x 250g butter",
+    "Gen X 90s kid",
+    "insta pe bahut time waste hota hai",
+    "fb pe nahi hoon",
+    "Twitter is 2.0",
+    "I work at Outlook.com",
+    "Meet me at live.music",
+]
+D1_MUST_NOT = [
+    # Words of 3 letters or fewer after a strong connector.
+    "Insta: fun stuff only",
+    "insta: yes",
+    "Twitter: meh",
+    "fb - why",
+    "IG - gym rat",
+    "insta - tea reviews",
+    "I love X-Men movies",
+    "X-ray vision",
+    # Hinglish, after a weak connector and after a strong one.
+    "insta pe kuch bhi post karti hoon",
+    "Insta: kuch bhi",
+    "insta: mera account private hai",
+    "insta - meri photos dekho",
+    "fb: sab log hain",
+    "linkedin - log ladte hain",
+    "insta: koi nahi",
+    "insta: hum dono milte the",
+    "insta: roz reels",
+    "insta: aaj kal kam",
+    "Insta: wala account band hai",
+    "snap - karti hoon par kam",
+    "insta: hota hai",
+    # A plain word after a weak connector: "pe", "par", "is", "=" or none.
+    "insta pe ashakul",
+    "insta par doomscrolling",
+    "my insta is ashakul",
+    "ig ashakul",
+    "insta=ashakul",
+    # A platform's own name or an interjection after a strong connector.
+    "Snap: snapchat streaks",
+    "fb: nope",
+    "Insta - haha no",
+]
+
+
+@pytest.mark.parametrize("text", D1_MUST_NOT)
+def test_short_hinglish_and_unmarked_words_are_no_handles(text):
+    assert found(text) == []
+
+
+@pytest.mark.parametrize("text", C3_MUST_NOT + D1_MUST_NOT)
+def test_no_must_not_case_is_saved_as_never_share(text):
+    from pebblin_core.persona.store import _worth_listing
+
+    assert [s.text for s in profile(text).removed if _worth_listing(s)] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "handle"),
+    [
+        ("my ig is asha_k99", "asha_k99"),
+        ("IG asha_k99", "asha_k99"),
+        ("ig pe asha_k99", "asha_k99"),
+        ("ig par asha_k99", "asha_k99"),
+        ("add me on ig asha_k99", "asha_k99"),
+        ("ig=asha_k99", "asha_k99"),
+        ("my x is asha_k99", "asha_k99"),
+        ("find me on x asha.k99", "asha.k99"),
+        # And after the other platforms.
+        ("insta pe bahut_active", "bahut_active"),
+        ("snap asha.k99", "asha.k99"),
+    ],
+)
+def test_a_marked_handle_counts_after_any_connector(text, handle):
+    assert ("handle", handle) in found(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["ig 5pm works", "1920 x 1080", "3 x 250g butter", "Gen X 90s kid", "x 2.5 stars"]
+)
+def test_a_handle_still_starts_with_a_letter_or_underscore(text):
+    assert found(text) == []
+
+
+@pytest.mark.parametrize(
+    "text", ["Twitter a.k.a. X is a mess", "ig e.g. reels", "x i.e. Twitter", "insta: e.g. reels"]
+)
+def test_dotted_initials_are_no_handle(text):
+    assert found(text) == []
 
 
 def test_address_search_looks_back_120_characters_at_most(monkeypatch):

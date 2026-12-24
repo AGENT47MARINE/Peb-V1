@@ -21,7 +21,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
-from pebblin_core.guards.common_words import is_common
+from pebblin_core.guards.common_words import is_common, is_hinglish
 from pebblin_core.guards.pii import PiiSpan
 
 _DATA_DIR = Path(__file__).resolve().parents[4] / "data"
@@ -58,16 +58,20 @@ async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
 
 
 def _worth_listing(span: PiiSpan) -> bool:
-    """False for a span that would withhold ordinary talk if it were listed (C4): one
+    """False for a span that would withhold ordinary talk if it were listed (C4, D1): one
     common word ("love" of a misread "Insta: love it", "@love" too), one with no letters,
-    or one under 3 characters. A phone number has no letters by nature and is listed."""
+    one under 3 characters, one of letters only and 3 letters or fewer ("Men" of "X-Men"),
+    or one Hinglish word ("kuch" of "insta: kuch bhi"). A phone number has no letters by
+    nature and is listed; so is a span with a digit, "_" or "." ("asha_k99", "k99")."""
     text = span.text.strip()
     if len(text) < 3:
         return False
     if not any(c.isalpha() for c in text):
         return span.kind == "phone"
+    if text.isalpha() and len(text) <= 3:
+        return False
     words = re.findall(r"[^\W_]+|_", text)
-    return not (len(words) == 1 and is_common(words[0]))
+    return not (len(words) == 1 and (is_common(words[0]) or is_hinglish(words[0])))
 
 
 async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:

@@ -60,6 +60,31 @@ def test_the_list_says_where_it_came_from():
     assert 20_000 <= len(words) < 20_100 and len(hand) < 100
 
 
+@pytest.mark.parametrize(
+    "word",
+    "kuch mera meri tera sab log koi hum roz aaj kal wala wali karti karta hoon raha rahi "
+    "hota hoti bahut nahi".split(),
+)
+def test_hinglish_stop_words(word):
+    assert common_words.is_hinglish(word) and common_words.is_hinglish(word.upper())
+
+
+@pytest.mark.parametrize(
+    "word", "asha khushi pooja priya neha tanvi ashakul rohanwrites park love".split()
+)
+def test_names_and_english_words_are_not_hinglish_stop_words(word):
+    assert not common_words.is_hinglish(word)
+
+
+def test_the_hinglish_list_has_a_header_and_about_100_words():
+    lines = (_ROOT / "data" / "hinglish_stop_words.txt").read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("#")
+    words = [line for line in lines if line and not line.startswith("#")]
+    assert 90 <= len(words) <= 130
+    assert len(set(words)) == len(words)
+    assert all(w == w.strip().lower() and w.isalpha() for w in words)
+
+
 def test_the_build_reads_a_unigram_vocab_by_score(tmp_path):
     sys.path.insert(0, str(_ROOT / "scripts"))
     import build_common_words as build

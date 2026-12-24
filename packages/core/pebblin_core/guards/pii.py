@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pebblin_core.guards.common_words import is_common
+from pebblin_core.guards.common_words import is_common, is_hinglish
 from pebblin_core.guards.places import PLACES
 from pebblin_core.models import hub_cache, snapshot_dir
 
@@ -223,40 +223,46 @@ _HANDLE_AFTER_PLATFORM = re.compile(
     r"(?P<link>(?:\s*(?:(?i:\b(?:id|handle|pe|par|is)\b)|[:=-]))*)\s*"
     r"(?P<handle>[A-Za-z_][A-Za-z0-9_.]{1,28}[A-Za-z0-9_])(?![\w@])"
 )
-_STRONG_LINK = re.compile(r"(?i:\b(?:id|handle|pe|par)\b)|[:=-]")
-# "ig 5pm" and "1920 x 1080" are no handles: these two need a mark or a word before one.
-_SHORT_PLATFORMS = frozenset({"ig", "x"})
-_SHORT_PLATFORM_LINK = re.compile(r"(?i:\b(?:id|handle)\b)|[:-]")
+_STRONG_LINK = re.compile(r"(?i:\b(?:id|handle)\b)|[:-]")
+"""What names a handle outright: "insta: tanvibakes", "twitter handle rohanwrites". "is",
+"pe", "par", "=" and nothing are weak: "insta pe kuch bhi", "my insta is private"."""
+_MARK = re.compile(r"[\d_.]")
+_INITIALS = re.compile(r"(?:[A-Za-z]\.)+[A-Za-z]")
+"""Dotted initials hold a "." but are no handle: "Twitter a.k.a. X", "ig e.g. reels"."""
+_MIN_PLAIN_HANDLE = 4
+"""Letters a handle with no digit, "_" or "." needs: not "Insta: fun", "X-Men", "IG - gym"."""
 _NOT_HANDLES = frozenset(
     "the and for not off too also only just mostly private public dead inactive deleted "
     "same here there below above pics photos reels stories posts account profile link bio "
-    "none nothing mine please pls dm message msg".split()
+    "none nothing mine please pls dm message msg "
+    # A platform's own name, and replies: "Snap: snapchat streaks", "fb: nope".
+    "insta instagram snap snapchat twitter telegram facebook linkedin whatsapp "
+    "nope nah yep yup haha hehe lmao rofl hmm hmmm".split()
 )
-_HINGLISH = frozenset(
-    "bahut nahi nahin hai hain hoon hu mat kya toh bhi bas sirf accha acha theek thik abhi "
-    "kabhi zyada jyada kam".split()
-)
-"""Hinglish words that follow "pe" or "par" in ordinary talk: "insta pe bahut time"."""
 
 
 def _handles_after_platforms(text: str):
-    """(start, end) of each handle named after its platform. A handle starts with a letter
-    or "_" and holds a letter. After ":", "-", "id", "handle", "pe" or "par" any name counts,
-    bar a few ordinary words, one everyday word ("Insta: love it") and Hinglish; after "is"
-    or nothing, only one that has a digit, "_" or "." ("my snap is asha.k99", not "my insta
-    is private"). "ig" and "x" need ":", "-", "id" or "handle" ("ig 5pm", "Gen X 90s")."""
+    """(start, end) of each handle named after its platform (D1, D2). A handle starts with a
+    letter or "_" and holds a letter, so "ig 5pm", "1920 x 1080" and "Gen X 90s" name none.
+
+    - One with a digit, "_" or "." counts after any connector or none: "IG asha_k99",
+      "my x is asha_k99", "ig pe asha_k99". Dotted initials ("a.k.a.") do not.
+    - One of letters only counts only after ":", "-", "id" or "handle", and only when it has
+      4 letters or more and is neither an everyday English word ("Insta: love it") nor
+      Hinglish ("Insta: kuch bhi"), nor one of a few words about the account."""
     for m in _HANDLE_AFTER_PLATFORM.finditer(text):
-        handle, link = m["handle"], m["link"]
-        folded = handle.casefold()
-        marked = re.search(r"[\d_.]", handle) is not None
-        if folded in _NOT_HANDLES or folded in _HINGLISH or not any(c.isalpha() for c in handle):
+        handle = m["handle"]
+        if handle.casefold() in _NOT_HANDLES or not any(c.isalpha() for c in handle):
             continue
-        if is_common(handle) and not marked:
-            continue
-        if m["platform"].casefold() in _SHORT_PLATFORMS:
-            if _SHORT_PLATFORM_LINK.search(link):
+        if _MARK.search(handle):
+            if not _INITIALS.fullmatch(handle):
                 yield m.start("handle"), m.end("handle")
-        elif _STRONG_LINK.search(link) or marked:
+        elif (
+            _STRONG_LINK.search(m["link"])
+            and len(handle) >= _MIN_PLAIN_HANDLE
+            and not is_common(handle)
+            and not is_hinglish(handle)
+        ):
             yield m.start("handle"), m.end("handle")
 
 

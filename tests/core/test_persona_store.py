@@ -95,6 +95,46 @@ async def test_never_share_skips_spans_that_would_withhold_everyday_words(db, ma
     assert not leaks("Let's get to work, then the park", listed, ["Asha"])
 
 
+@pytest.mark.parametrize(
+    "word", "fun yes meh why gym tea Men ray Kuch MERA sab log koi hum roz aaj karti hoon".split()
+)
+def test_a_short_or_hinglish_word_is_never_listed(word):
+    """D1: a letters-only span of 3 letters or fewer, or one Hinglish stop word, is never
+    listed, whatever misread it as a contact."""
+    from pebblin_core.persona.store import _worth_listing
+
+    assert not _worth_listing(PiiSpan(word, "handle", 0, len(word), True))
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("asha_k99", "handle"), ("a.k", "handle"), ("k99", "handle"), ("kuch_bhi", "handle"),
+        ("mera.naam", "handle"), ("9876543210", "phone"), ("Zorvathi", "person"),
+        ("Ravi", "person"), ("Asha Rao", "person"),
+    ],
+)
+def test_marked_spans_and_names_are_still_listed(text, kind):
+    from pebblin_core.persona.store import _worth_listing
+
+    assert _worth_listing(PiiSpan(text, kind, 0, len(text), True))
+
+
+async def test_never_share_skips_short_and_hinglish_words(db, make_users):
+    from pebblin_core.guards.output import leaks
+
+    [uid] = await make_users(first_name="Asha")
+    spans = [PiiSpan(text, "handle", 0, len(text), True) for text in [
+        "fun", "Men", "ray", "kuch", "Mera", "sab", "log", "asha_k99", "k99", "asha.k99",
+    ]]
+    await add_never_share(db, uid, spans)
+    listed = await never_share_for(db, uid)
+    assert listed == ["asha_k99", "k99", "asha.k99"]
+    for said in ["Men are from Mars", "a ray of sunshine", "kuch bhi chalega",
+                 "mera naam Asha", "sab log aa rahe hain", "so much fun", "log in later"]:
+        assert not leaks(said, listed, ["Asha"]), said
+
+
 def test_prompt_bank():
     assert list(load_prompts()) == [
         "perfect_sunday",
