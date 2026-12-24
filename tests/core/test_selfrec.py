@@ -104,3 +104,22 @@ def test_the_report_names_no_one_and_says_stop_on_a_fail(selfrec):
     assert "FAIL" in text
     assert "stop feature work: fix intake and correction" in text
     assert "| 4 | no |" in text
+
+
+@pytest.mark.parametrize("typed", [["AB", "b"], ["BC", "ABC", "", " b "], ["D", "b"]])
+def test_only_a_single_letter_is_taken_as_the_pick(selfrec, monkeypatch, typed):
+    # "AB" is a substring of "ABC", but it is no pick: it is asked again, never read as "A".
+    trial = selfrec.Trial(
+        tester=7,
+        options=[selfrec.Transcript(1, "x"), selfrec.Transcript(7, "y"), selfrec.Transcript(2, "z")],
+    )
+    answers = iter(["", *typed])  # the first Enter hands the laptop over
+    asked: list[str] = []
+
+    def fake_input(prompt: str = "") -> str:
+        asked.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert selfrec._ask(trial, "asha") is True  # B is the tester's own
+    assert len(asked) == 1 + len(typed)
