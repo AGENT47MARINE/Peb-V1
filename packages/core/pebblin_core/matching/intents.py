@@ -24,6 +24,7 @@ from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import AiMode
 from pebblin_core.matching.synthetic import response_delay, synthetic_interested
 from pebblin_core.persona.vectors import nudge
+from pebblin_core.premiere import start_premiere
 from pebblin_core.recs.picks import PASS_DAYS, harmonic
 
 Action = Literal["like", "interested", "pass"]
@@ -184,7 +185,7 @@ async def act(
       and tells no one. Each pass, repeated or not, starts the picks' window afresh.
     - When both are interested, the match and chat open once, with the icebreaker of their
       short date's trailer if there is one, and both are told `chat_opened` (AI personas
-      have no phone, so they are not).
+      have no phone, so they are not). Their premiere starts, unless either has AI dates off.
     - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
       who is not chatting with them yet is told `liked_you`.
     - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
@@ -231,7 +232,9 @@ async def act(
         chat_id = None
         if intent == "interested" and theirs == "interested":
             real = [uid for uid in (actor, target) if not users[uid][1]]
-            chat_id, _ = await _open_chat(conn, actor, target, real)
+            chat_id, opened = await _open_chat(conn, actor, target, real)
+            if opened:
+                await start_premiere(conn, chat_id)  # unless either has AI dates off
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
             if chat_id is None and not target_synthetic:

@@ -7,6 +7,7 @@ from datetime import datetime
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core.jobs import recover_stale
+from pebblin_core.premiere import finish_sessions, lapse_invites
 from pebblin_worker.handlers import Deps
 
 log = logging.getLogger(__name__)
@@ -20,6 +21,17 @@ async def recover_stale_jobs(pool: AsyncConnectionPool, deps: Deps, now: datetim
 
 
 TICKS: list[Tick] = [recover_stale_jobs]
+
+
+async def tick_lapse(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
+    """Watch together invites lapse after the window, and sessions whose last line has
+    played end, so the premiere can be watched together again."""
+    async with pool.connection() as conn:
+        await lapse_invites(conn, now, deps.settings.invite_seconds)
+        await finish_sessions(conn, now, deps.settings.premiere_line_seconds)
+
+
+TICKS.append(tick_lapse)
 
 
 async def tick(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:

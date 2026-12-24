@@ -38,21 +38,25 @@ class TurnView(BaseModel):
 
 async def _side(conn: AsyncConnection, date_id: int, user_id: int) -> Side:
     """The caller's side of a date they may read. 404 for anyone else, and for the persona
-    of a practice date; 409 for a short date until its trailer is written."""
+    of a practice date; 409 for a short date until its trailer is written, and for a
+    premiere until the editor has reviewed it."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
-        "SELECT kind, user_a, user_b, EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) "
+        "SELECT kind, user_a, user_b, EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
+        "EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id) "
         "FROM dates d WHERE id = %s",
         (date_id,),
     )
     row = await cur.fetchone()
     if row is None:
         raise HTTPException(404, "Date not found")
-    kind, user_a, user_b, has_trailer = row
+    kind, user_a, user_b, has_trailer, reviewed = row
     if user_id not in (user_a, user_b) or (kind == "practice" and user_id != user_a):
         raise HTTPException(404, "Date not found")
     if kind == "short" and not has_trailer:
         raise HTTPException(409, "The trailer isn't ready yet")
+    if kind == "premiere" and not reviewed:
+        raise HTTPException(409, "The premiere isn't ready yet")
     return "a" if user_id == user_a else "b"
 
 

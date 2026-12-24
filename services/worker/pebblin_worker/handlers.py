@@ -27,6 +27,7 @@ from pebblin_core.persona.style_notes import update_style_notes
 from pebblin_core.persona.vectors import Embedder, refresh_user_vectors
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import PhotoTagger, SiglipShortlister, TagResult
+from pebblin_core.premiere import run_review
 
 
 @dataclass
@@ -236,3 +237,14 @@ async def synthetic_decide(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["synthetic.decide"] = synthetic_decide
+
+
+# premiere.review
+
+
+async def premiere_review(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    guards = await _turn_guards(deps)  # the editor's text passes the same checks as a turn
+    await run_review(conn, job.payload["date_id"], deps.llm, guards)
+
+
+HANDLERS["premiere.review"] = premiere_review

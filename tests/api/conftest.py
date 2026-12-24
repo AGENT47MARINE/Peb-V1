@@ -13,6 +13,13 @@ from photo_fixtures import (  # noqa: F401  (fixtures)
     tmp_data_dir,
 )
 from practice_fixtures import make_persona, owned_style_note, tester  # noqa: F401  (fixtures)
+from premiere_fixtures import (  # noqa: F401  (fixtures)
+    invited_session,
+    playing_session,
+    premiere_pair,
+    ready_premiere,
+    watched_premiere,
+)
 
 
 class FrozenClock:
