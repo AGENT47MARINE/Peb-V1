@@ -466,6 +466,35 @@ async def test_streams_end_with_their_session(
 
 async def test_events_need_a_session(client):
     assert (await client.get("/events")).status_code == 401
+    assert (await client.get("/activity")).status_code == 401
+
+
+async def test_activity_lists_ones_own_rows_newest_first(
+    client, live_url, pool, token, tester_id, make_users
+):
+    [other] = await make_users(1)
+    assert (await client.get("/activity", headers=auth(token))).json() == []
+    mine = [await push(pool, tester_id, payload={"n": n}) for n in range(3)]
+    await push(pool, other, payload={"n": 99})
+
+    listed = (await client.get("/activity", headers=auth(token))).json()
+    assert [row["id"] for row in listed] == mine[::-1]
+    assert listed[0].keys() == {"id", "kind", "payload", "created_at"}
+    assert (listed[0]["kind"], listed[0]["payload"]) == ("liked_you", {"n": 2})
+    newest = (await client.get("/activity?limit=2", headers=auth(token))).json()
+    assert newest == listed[:2]
+    for limit in (0, 101):
+        response = await client.get(f"/activity?limit={limit}", headers=auth(token))
+        assert response.status_code == 422
+
+    # Each is exactly what the stream sends for it.
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", "/events?after_id=0", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.ready()
+        assert [(await stream.next_event())["data"] for _ in mine] == listed[::-1]
 
 
 async def test_hub_single_listen_connection(app, live_url, pool, db, token, tester_id):

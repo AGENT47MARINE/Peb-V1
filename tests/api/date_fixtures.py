@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from access_cases import Owned
 from helpers import all_
+from pebblin_core.activity import push
 from pebblin_core.dates.scenarios import make_spec
 
 
@@ -64,6 +65,13 @@ async def done_date(db, token, tester_id, make_users) -> Owned:
     """The tester's finished practice date with an AI persona: 8 turns."""
     [persona] = await make_users(1, is_synthetic=True)
     return Owned(token, {"date_id": await insert_date(db, "practice", tester_id, persona)})
+
+
+@pytest.fixture
+async def owned_activity(db, token, tester_id) -> Owned:
+    """The tester has one activity row."""
+    await push(db, tester_id, "liked_you", {"user_id": 1})
+    return Owned(token)
 
 
 @pytest.fixture
