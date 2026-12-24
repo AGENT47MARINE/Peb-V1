@@ -919,6 +919,47 @@ async def test_the_tick_queues_a_reply_for_a_forgotten_message(db, persona_chat,
     assert len(await reply_jobs(db)) == 1  # a live job: nothing more
 
 
+@pytest.mark.parametrize("status", ["queued", "running"])
+async def test_the_tick_counts_a_fallback_on_its_way_as_a_reply(db, persona_chat, status):
+    """D7: a twice-dead reply's `persona.fallback` job, queued or running, answers the
+    message, so the sweep queues no second reply beside it."""
+    from pebblin_core.chat import tick_unanswered
+    from pebblin_core.jobs import enqueue
+
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await enqueue(db, "persona.fallback", {"chat_id": chat}, Priority.PERSONA_REPLY,
+                  dedupe_key=f"fallback:{chat}")
+    await db.execute(
+        "UPDATE jobs SET status = %s, locked_by = CASE WHEN %s = 'running' THEN 'w' END",
+        (status, status),
+    )
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []
+
+    # A fallback that is over, done or dead, is no reply on its way.
+    await db.execute("UPDATE jobs SET status = 'dead', locked_by = NULL")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert len(await reply_jobs(db)) == 1
+
+
+async def test_the_tick_waits_only_on_its_own_chats_fallback(db, persona_chat, people):
+    from pebblin_core.chat import tick_unanswered
+    from pebblin_core.jobs import enqueue
+
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await enqueue(db, "persona.fallback", {"chat_id": chat + 1000}, Priority.PERSONA_REPLY,
+                  dedupe_key=f"fallback:{chat + 1000}")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    [(payload, _, _, _)] = await reply_jobs(db)
+    assert payload == {"chat_id": chat}
+
+
 async def test_the_tick_leaves_answered_closed_and_human_chats_alone(db, persona_chat, people):
     chat, human, persona = persona_chat
     a, b = await people(2)

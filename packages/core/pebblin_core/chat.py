@@ -675,12 +675,13 @@ JOIN LATERAL (SELECT x.sender_id, x.created_at FROM messages x WHERE x.chat_id =
 WHERE c.status = 'open' AND a.is_synthetic <> b.is_synthetic
   AND newest.sender_id = CASE WHEN a.is_synthetic THEN m.user_b ELSE m.user_a END
   AND newest.created_at < now() - %(after)s::interval
-  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'persona.reply'
+  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind IN ('persona.reply', 'persona.fallback')
                   AND j.status IN ('queued', 'running') AND j.payload->>'chat_id' = c.id::text)
 ORDER BY c.id
 """
 """Open chats with an AI persona whose newest message is the person's, sent more than
-`UNANSWERED_AFTER` ago, with no reply job alive."""
+`UNANSWERED_AFTER` ago, with no reply job alive: neither `persona.reply` nor the
+`persona.fallback` a twice-dead reply queues, which answers the message too (D7)."""
 
 
 async def tick_unanswered(conn: AsyncConnection, settings, now: datetime) -> None:
