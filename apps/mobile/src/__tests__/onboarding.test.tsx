@@ -13,7 +13,10 @@ jest.mock('expo-secure-store', () => ({
   setItemAsync: jest.fn(async () => {}),
   deleteItemAsync: jest.fn(async () => {}),
 }));
-jest.mock('../realtime/events', () => ({ startRealtime: jest.fn(() => jest.fn()) }));
+jest.mock('../realtime/events', () => ({
+  startRealtime: jest.fn(() => jest.fn()),
+  onActivity: jest.fn(() => jest.fn()),
+}));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
 jest.mock('expo-location', () => ({
   Accuracy: { Balanced: 3 },
@@ -41,6 +44,9 @@ jest.mock('expo-image-manipulator', () => ({
 }));
 
 const picker = jest.requireMock('expo-image-picker');
+const emptyDrop = {
+  'GET /drop': [200, { items: [], empty_reason: null, preparing_eta_min: null }] as [number, object],
+};
 useFakeServer();
 useFakeXhr();
 
@@ -87,11 +93,10 @@ describe('steps', () => {
     await at(path);
   });
 
-  test('a finished user stays home', async () => {
-    serve({ 'GET /me': me({ onboarding_step: 'date-card', onboarding_complete: true }) });
+  test('a finished user goes to the drop', async () => {
+    serve({ 'GET /me': me({ onboarding_step: 'date-card', onboarding_complete: true }), ...emptyDrop });
     await start('/');
-    expect(await screen.findByText("You're signed in.")).toBeTruthy();
-    expect(screen).toHavePathname('/');
+    await at('/drop');
   });
 });
 
@@ -275,6 +280,26 @@ describe('practice', () => {
     expect(screen.queryByText("That's not me")).toBeNull();
   });
 
+  test('every practice line can be reported as an AI message', async () => {
+    serve({ 'POST /reports': [201, { id: 1 }] });
+    await startDate();
+    await act(async () => lastStream().receive(sseTurn(turn(0, 'a', 'My line')) + sseTurn(turn(1, 'b', 'Their line'))));
+    // One line per step: the next one is scheduled only once the last has rendered.
+    await tick(4000);
+    await tick(4000);
+    const reports = screen.getAllByText('Report this AI message');
+    expect(reports).toHaveLength(2);
+    await fireEvent.press(reports[1]);
+    noTextInput();
+    await press('Shares private details');
+    await tick(100);
+    await expect(bodyOf('POST /reports')).resolves.toEqual({
+      target_kind: 'turn',
+      target_id: 101,
+      reason: 'Shares private details',
+    });
+  });
+
   test('continue appears once the finished date has played, and moves to the date card', async () => {
     serve({
       'GET /me': me(),
@@ -382,10 +407,11 @@ describe('date card', () => {
       'GET /me/date-card': [200, card([])],
       'POST /me/date-card/confirm': [204],
       'GET /me': me({ onboarding_step: 'date-card', onboarding_complete: true }),
+      ...emptyDrop,
     });
     await start('/date-card');
     await fireEvent.press(await screen.findByText('Confirm'));
-    expect(await screen.findByText("You're signed in.")).toBeTruthy();
+    await at('/drop');
     await expect(bodyOf('POST /me/date-card/build')).resolves.toEqual({ provisional: false });
   });
 });

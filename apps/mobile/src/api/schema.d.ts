@@ -822,6 +822,8 @@ export interface components {
             ai_mode: string;
             /** Watch Together */
             watch_together: boolean;
+            /** Photo Analysis */
+            photo_analysis: boolean;
             /** Onboarding Step */
             onboarding_step: string | null;
             /** Onboarding Complete */
