@@ -170,7 +170,7 @@ test('the ready premiere card opens the premiere, and the recap follows a viewin
   await wait(11_000);
   const card = within(await screen.findByTestId('recap'));
   expect(card.getByText('Window or aisle?')).toBeTruthy();
-  expect(card.getByText('Report this AI message')).toBeTruthy();
+  expect(card.getAllByText('Report this AI message')).toHaveLength(2); // a moment, the question
   noPercentages('weekend trip');
 
   await press('Your agents went on a date: Planning a weekend trip');
@@ -349,4 +349,50 @@ test('a person who is not a persona gets no fixed badge header', async () => {
   await start();
   await screen.findByText('Ravi');
   expect(screen.queryByTestId('chat-header')).toBeNull();
+});
+
+test('the icebreaker can be reported as part of its trailer', async () => {
+  open({
+    'GET /chats/4': [200, chat({ trailer_id: 41 })],
+    'POST /reports': [201, { id: 1 }],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Report this AI message'));
+  await press('Made something up');
+  await expect(bodyOf('POST /reports')).resolves.toEqual({
+    target_kind: 'trailer',
+    target_id: 41,
+    reason: 'Made something up',
+  });
+});
+
+test('an icebreaker with no trailer has nothing to report', async () => {
+  open({ 'GET /chats/4': [200, chat({ trailer_id: null })] });
+  await start();
+  await screen.findByText('Did the kite come down?');
+  expect(screen.queryByText('Report this AI message')).toBeNull();
+});
+
+test('a persona preview line in the chat list can be reported without opening the chat', async () => {
+  serve({
+    'GET /chats': [
+      200,
+      [
+        summary({ chat_id: 5, other: kabir, last_message: message(2, 'them', 'Monsoon fan?', true) }),
+        summary({ last_message: message(1, 'them', 'See you') }),
+      ],
+    ],
+    'POST /reports': [201, { id: 1 }],
+  });
+  await start('/chats');
+  await screen.findByText('Monsoon fan?');
+  expect(screen.getAllByText('Report this AI message')).toHaveLength(1);
+  await press('Report this AI message');
+  await press('Made something up');
+  await expect(bodyOf('POST /reports')).resolves.toEqual({
+    target_kind: 'persona_reply',
+    target_id: 2,
+    reason: 'Made something up',
+  });
+  expect(screen).toHavePathname('/chats');
 });

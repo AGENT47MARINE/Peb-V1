@@ -981,6 +981,8 @@ export interface components {
         };
         /** TurnView */
         TurnView: {
+            /** Withheld */
+            withheld: boolean;
             /** Id */
             id: number;
             /** Idx */

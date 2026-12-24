@@ -228,7 +228,12 @@ export default function Chat() {
               </Text>
             </Pressable>
             {premiere.recap && (
-              <RecapCard recap={premiere.recap} turns={premiere.turns} them={premiere.view.them} />
+              <RecapCard
+                recap={premiere.recap}
+                dateId={premiere.dateId}
+                turns={premiere.turns}
+                them={premiere.view.them}
+              />
             )}
           </>
         )}
@@ -245,14 +250,21 @@ export default function Chat() {
       {open && (
         <View style={local.composer}>
           {suggest && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityHint="Puts it in the message box"
-              style={local.suggestion}
-              onPress={() => setDraft(chat.icebreaker!)}>
-              <Text style={local.note}>Suggested first message</Text>
-              <Text>{chat.icebreaker}</Text>
-            </Pressable>
+            // The report link sits beside the suggestion: inside it, a screen reader could
+            // not reach it.
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityHint="Puts it in the message box"
+                style={local.suggestion}
+                onPress={() => setDraft(chat.icebreaker!)}>
+                <Text style={local.note}>Suggested first message</Text>
+                <Text>{chat.icebreaker}</Text>
+              </Pressable>
+              {chat.trailer_id != null && (
+                <ReportButton targetKind="trailer" targetId={chat.trailer_id} />
+              )}
+            </View>
           )}
           <ErrorText>{failure?.message}</ErrorText>
           <View style={local.entry}>

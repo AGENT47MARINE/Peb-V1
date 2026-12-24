@@ -46,7 +46,8 @@ export type Drop = {
 };
 
 export type Action = 'like' | 'interested' | 'pass';
-export type ReportKind = 'user' | 'trailer' | 'turn' | 'message' | 'persona_reply';
+/** `recap` names a premiere by its date id. */
+export type ReportKind = 'user' | 'trailer' | 'turn' | 'message' | 'persona_reply' | 'recap';
 
 export const getDrop = async () => unwrap(await requestByPath<Drop>('get', '/drop'));
 

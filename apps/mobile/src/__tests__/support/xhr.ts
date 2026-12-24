@@ -59,6 +59,7 @@ export const turn = (idx: number, speaker: 'a' | 'b', text: string, flagged = fa
   speaker,
   text,
   flagged,
+  withheld: false,
   you: 'a' as const,
 });
 

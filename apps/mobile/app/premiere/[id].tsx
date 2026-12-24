@@ -290,17 +290,19 @@ export default function Premiere() {
             onFinished={finish}
             onPressLine={(turn) => setOpen(open === turn.idx ? null : turn.idx)}
             // Only shown lines have this, so no reaction comes before its line.
-            below={(turn) => (
-              <ReactionBar
-                own={turn.speaker === turn.you}
-                reactions={reactions.filter((r) => r.turn_idx === turn.idx)}
-                open={open === turn.idx}
-                busy={busy}
-                onReact={(kind) => void react(turn, kind)}
-              />
-            )}
+            below={(turn) =>
+              turn.withheld ? null : (
+                <ReactionBar
+                  own={turn.speaker === turn.you}
+                  reactions={reactions.filter((r) => r.turn_idx === turn.idx)}
+                  open={open === turn.idx}
+                  busy={busy}
+                  onReact={(kind) => void react(turn, kind)}
+                />
+              )
+            }
           />
-          {recap && <RecapCard recap={recap} turns={turns} them={them} />}
+          {recap && <RecapCard recap={recap} dateId={id} turns={turns} them={them} />}
         </>
       )}
     </Page>

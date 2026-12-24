@@ -74,7 +74,9 @@ export function TurnPlayer(props: Props) {
               accessibilityHint={
                 own && props.onLongPressOwnLine ? "Long press to say that's not you" : undefined
               }
-              onPress={props.onPressLine && (() => props.onPressLine?.(turn))}
+              onPress={
+                props.onPressLine && !turn.withheld ? () => props.onPressLine?.(turn) : undefined
+              }
               onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
               <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
               {!own && otherIsSynthetic && <AiPersonaBadge />}
