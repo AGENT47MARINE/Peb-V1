@@ -23,7 +23,7 @@ from psycopg.rows import class_row, dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from pebblin_core.activity import notify, push
+from pebblin_core.activity import Tell, notify, push, push_all
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import (
     DONE_HANDLERS,
@@ -425,11 +425,16 @@ async def latest_session(conn: AsyncConnection, date_id: int) -> Session | None:
 
 
 async def lapse_invites(
-    conn: AsyncConnection, now: datetime, invite_seconds: float, *, date_id: int | None = None
+    conn: AsyncConnection,
+    now: datetime,
+    invite_seconds: float,
+    *,
+    date_id: int | None = None,
+    tells: list[Tell] | None = None,
 ) -> int:
     """Invites older than the window lapse: the inviter's stream hears of it, and the
     other person gets `watch_missed` while their chat is open. Every premiere's, or one's.
-    Returns how many."""
+    Returns how many. The pushes are added to `tells` for a caller that has more to lock."""
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
@@ -446,11 +451,16 @@ async def lapse_invites(
             {"now": now, "window": invite_seconds, "date": date_id},
         )
         rows = await cur.fetchall()
+        told: list[Tell] = []
         for session_id, lapsed_date, invitee, synthetic, chat_open in rows:
             if chat_open and not synthetic:
-                await push(conn, invitee, "watch_missed",
-                           {"date_id": lapsed_date, "session_id": session_id})
+                told.append((invitee, "watch_missed",
+                             {"date_id": lapsed_date, "session_id": session_id}))
             await notify(conn, f"premiere:{lapsed_date}", session=session_id, status="lapsed")
+        if tells is None:
+            await push_all(conn, told)
+        else:
+            tells += told
     return len(rows)
 
 
@@ -518,7 +528,8 @@ async def invite(
         if not premiere.can_watch_together:
             raise NotNow(UNAVAILABLE)
         # Ended sessions no longer hold the premiere's one live place.
-        await lapse_invites(conn, now, invite_seconds, date_id=date_id)
+        tells: list[Tell] = []
+        await lapse_invites(conn, now, invite_seconds, date_id=date_id, tells=tells)
         await finish_sessions(conn, now, line_seconds, date_id=date_id)
         other = premiere.other(user_id)
         persona = premiere.is_synthetic(other)
@@ -535,9 +546,10 @@ async def invite(
             if persona:
                 await _persona_reacts(conn, premiere, other)
             else:
-                await push(conn, other, "watch_invite",
-                           {"date_id": date_id, "session_id": created[0]})
+                tells.append((other, "watch_invite",
+                              {"date_id": date_id, "session_id": created[0]}))
             await notify(conn, f"premiere:{date_id}", session=created[0])
+        await push_all(conn, tells)
         return await latest_session(conn, date_id)
 
 

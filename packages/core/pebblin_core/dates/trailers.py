@@ -14,7 +14,7 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from pebblin_core.activity import push
+from pebblin_core.activity import push_all
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
 from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
 from pebblin_core.guards.output import mask_never_share
@@ -184,8 +184,10 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
         chatting = await cur.fetchone() is not None
         if items and not chatting:
             await cur.execute(_ANNOUNCE, (items,))
-            for item_id, user_id in await cur.fetchall():
-                await push(conn, user_id, "trailer_ready", {"item_id": item_id, "date_id": date_id})
+            await push_all(conn, [
+                (user_id, "trailer_ready", {"item_id": item_id, "date_id": date_id})
+                for item_id, user_id in await cur.fetchall()
+            ])
     return trailer_id
 
 

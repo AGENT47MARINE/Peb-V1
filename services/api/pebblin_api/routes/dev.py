@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from pebblin_api import deps
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core import drops
+from pebblin_core.activity import Tell, push_all
 from pebblin_core.deletion import delete_user_data, remove_photo_files
 from pebblin_core.matching.intents import OPEN_ITEMS, act
 
@@ -79,8 +80,12 @@ async def persona_interested(
     if not row[0]:
         raise HTTPException(403, "Only an AI persona can be made interested")
     await drops.lock_user(conn, user.id)
-    result = await act(conn, user_id, user.id, "interested", settings=request.app.state.settings)
+    tells: list[Tell] = []
+    result = await act(
+        conn, user_id, user.id, "interested", settings=request.app.state.settings, tells=tells
+    )
     await drops.follow_up(conn, user_id, user.id, result)
+    await push_all(conn, tells)
     return PersonaInterest(chat_id=result.chat_id)
 
 

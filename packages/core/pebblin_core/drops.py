@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
-from pebblin_core.activity import push
+from pebblin_core.activity import Tell, push, push_all
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import LIVE, start_date
 from pebblin_core.dates.trailers import enqueue_trailer
@@ -527,10 +527,16 @@ async def follow_up(conn: AsyncConnection, actor: int, target: int, result: Inte
 
 
 async def _tell_ask_user(
-    conn: AsyncConnection, actor: int, target: int, before: str | None, result: IntentResult
+    conn: AsyncConnection,
+    actor: int,
+    target: int,
+    before: str | None,
+    result: IntentResult,
+    tells: list[Tell],
 ) -> None:
-    """A newly liked Ask-me-first tester who has not liked the actor back is told
-    `agent_wants_to_meet`. No date runs until they like the actor too (spec 5.3)."""
+    """A newly liked Ask-me-first tester who has not liked the actor back is to be told
+    `agent_wants_to_meet`: added to `tells`. No date runs until they like the actor too
+    (spec 5.3)."""
     if before in LIKES or result.chat_id is not None:
         return
     if await _intent(conn, actor, target) not in LIKES:  # e.g. the pair has blocked
@@ -542,7 +548,7 @@ async def _tell_ask_user(
     )
     (tell,) = await cur.fetchone()
     if tell and await _intent(conn, target, actor) not in LIKES:
-        await push(conn, target, "agent_wants_to_meet", {"user_id": actor})
+        tells.append((target, "agent_wants_to_meet", {"user_id": actor}))
 
 
 async def _act_on_card(
@@ -553,9 +559,11 @@ async def _act_on_card(
     action: Action,
     settings: Settings,
 ) -> Acted:
-    """`act`, then what its result asks of the caller. Call with the pair locked."""
+    """`act`, then what its result asks of the caller. Call with the pair locked. People
+    are told last, after the items are locked: a delivery holds items as it tells."""
     before = await _intent(conn, user_id, target)
-    result = await act(conn, user_id, target, action, settings=settings)
+    tells: list[Tell] = []
+    result = await act(conn, user_id, target, action, settings=settings, tells=tells)
     if action == "pass":  # `act` has set the item acted
         return Acted(item_id, "acted", None)
     await follow_up(conn, user_id, target, result)
@@ -571,7 +579,8 @@ async def _act_on_card(
             "AND EXISTS (SELECT 1 FROM dates d WHERE d.id = i.date_id AND d.status = ANY(%s))",
             (item_id, list(LIVE)),
         )
-    await _tell_ask_user(conn, user_id, target, before, result)
+    await _tell_ask_user(conn, user_id, target, before, result, tells)
+    await push_all(conn, tells)
     cur = await conn.execute("SELECT status FROM drop_items WHERE id = %s", (item_id,))
     (status,) = await cur.fetchone()
     return Acted(item_id, status, result.chat_id)
@@ -705,13 +714,16 @@ async def run_first_drop(conn: AsyncConnection, payload: dict, now: datetime) ->
 
 async def _advance(conn: AsyncConnection, user_id: int, now: datetime) -> None:
     """A drop that started no date closes its batch at once, and is delivered at once if
-    it is the user's first, without waiting for the tick."""
+    it is the user's first, without waiting for the tick. Each drop in its own transaction:
+    a delivery tells the user, and nothing may be locked after that."""
     async with conn.transaction():
         cur = await conn.execute(
             "SELECT id FROM drops WHERE user_id = %s AND delivered_at IS NULL ORDER BY id",
             (user_id,),
         )
-        for (drop_id,) in await cur.fetchall():
+        drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
+    for drop_id in drop_ids:
+        async with conn.transaction():
             await close_batch_if_done(conn, drop_id, now)
             await deliver_first_if_ready(conn, drop_id, now)
 

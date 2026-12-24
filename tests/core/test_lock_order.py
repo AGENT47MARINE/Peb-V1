@@ -4,10 +4,20 @@ ever wait on each other, never deadlock (final review B-Critical)."""
 import asyncio
 from datetime import UTC, datetime
 
-from drops_helpers import blocked, insert_date, insert_drop, insert_item, open_chat
+from drops_helpers import (
+    activity,
+    blocked,
+    insert_date,
+    insert_drop,
+    insert_item,
+    open_chat,
+    set_intent,
+)
 from helpers import all_
 from pebblin_core import drops
+from pebblin_core.activity import push, push_all
 from pebblin_core.chat import unmatch
+from pebblin_core.config import Settings
 from pebblin_core.matching import modes
 from pebblin_core.matching.intents import IntentResult, block
 from pebblin_core.matching.modes import Consents
@@ -183,3 +193,59 @@ async def test_release_items_locks_items_in_id_order(pool, db, make_users):
     assert await all_(
         db, "SELECT status, date_id FROM drop_items WHERE id = ANY(%s)", ([first, second],)
     ) == [("plain", d), ("plain", d)]
+
+
+async def test_activity_ids_of_one_user_commit_in_order(pool, db, make_users):
+    """T18#2: two transactions could commit a user's rows out of id order, and a stream that
+    had seen the higher id skipped the lower one for ever."""
+    u, other = await make_users(2)
+    async with pool.connection() as first, pool.connection() as second:
+        async with first.transaction():
+            low = await push(first, u, "liked_you", {"n": 1})
+            task = asyncio.create_task(push(second, u, "message", {"n": 2}))
+            assert await blocked(db, second, task)  # until the first commits
+            async with pool.connection() as third:  # another user's rows wait for nobody
+                await asyncio.wait_for(push(third, other, "liked_you", {"n": 3}), 5)
+            assert await all_(db, "SELECT id FROM activity WHERE user_id = %s", (u,)) == []
+        high = await asyncio.wait_for(task, 10)
+        await second.commit()
+    assert low < high
+
+
+async def test_two_people_told_together_are_told_in_id_order(pool, db, make_users):
+    """`push_all` takes the activity locks in id order, whatever order it is given."""
+    low, high = await make_users(2)
+    async with pool.connection() as holder, pool.connection() as conn:
+        async with holder.transaction():
+            await push(holder, low, "liked_you", {})
+            tells = [(high, "liked_you", {}), (low, "liked_you", {})]
+            task = asyncio.create_task(push_all(conn, tells))
+            assert await blocked(db, conn, task)
+            await asyncio.wait_for(push(holder, high, "liked_you", {}), 5)  # still free
+        await task
+
+
+async def test_a_like_tells_people_after_it_locks_the_items(pool, db, make_users):
+    """A delivery holds drop items and then tells its user. A like that told that user
+    before it locked the same items could deadlock with it, so a like tells last."""
+    u, t = await make_users(2, ai_mode="off", onboarding_complete=True)
+    await set_intent(db, u, t, "interested")
+    theirs, mine = await insert_item(db, t, u), await insert_item(db, u, t)
+
+    async with pool.connection() as holder, pool.connection() as api:
+
+        async def like():  # t likes u back: the chat opens, both cards go, both are told
+            async with api.transaction():
+                return await drops.act_on_item(api, t, theirs, "like", Settings(_env_file=None))
+
+        async with holder.transaction():
+            await holder.execute("SELECT 1 FROM drop_items WHERE id = %s FOR UPDATE", (mine,))
+            liking = asyncio.create_task(like())
+            assert await blocked(db, api, liking)
+            await asyncio.wait_for(push(holder, u, "drop_ready", {}), 5)  # not held by the like
+        acted = await liking
+
+    assert acted.chat_id is not None
+    assert await all_(db, "SELECT status FROM drop_items WHERE id = %s", (mine,)) == [("acted",)]
+    assert [kind for kind, _ in await activity(db, u)] == ["drop_ready", "chat_opened"]
+    assert [kind for kind, _ in await activity(db, t)] == ["chat_opened"]
