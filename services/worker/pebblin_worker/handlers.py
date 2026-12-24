@@ -13,8 +13,10 @@ from psycopg.rows import tuple_row
 
 from pebblin_core.activity import push
 from pebblin_core.config import Settings
+from pebblin_core.dates.editor import write_trailer
 from pebblin_core.dates.engine import TurnGuards
 from pebblin_core.dates.runner import run_turn
+from pebblin_core.dates.trailers import save_trailer, trailer_inputs
 from pebblin_core.guards.entry import check_entry
 from pebblin_core.guards.injection import InjectionClassifier
 from pebblin_core.guards.output import OutputChecker
@@ -236,3 +238,28 @@ async def synthetic_decide(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["synthetic.decide"] = synthetic_decide
+
+
+# trailer.write (importing the trailers module registers the short kind's done handler)
+
+
+async def trailer_write(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """Write a done short date's trailer. The editor runs with no transaction open; the
+    save then checks again that the date is still done and the pair still together."""
+    date_id = job.payload["date_id"]
+    inputs = await trailer_inputs(conn, date_id)
+    if inputs is None:
+        return
+    result = await write_trailer(
+        deps.llm,
+        inputs.turns,
+        inputs.card_a,
+        inputs.card_b,
+        guards=await _turn_guards(deps),  # the same output checks as a date turn
+        ns_a=inputs.ns_a,
+        ns_b=inputs.ns_b,
+    )
+    await save_trailer(conn, date_id, result)
+
+
+HANDLERS["trailer.write"] = trailer_write

@@ -54,7 +54,7 @@ class IntentResult:
     picks' window, and the pair has none: the caller starts it."""
 
 
-async def _lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
+async def lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
     """Make changes to one pair take turns until the transaction ends. Two people who tap
     at the same instant then each see the other's intent, and one of them opens the chat."""
     low, high = sorted((a, b))
@@ -63,7 +63,7 @@ async def _lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
     )
 
 
-async def _ended(conn: AsyncConnection, a: int, b: int) -> bool:
+async def pair_ended(conn: AsyncConnection, a: int, b: int) -> bool:
     """Blocked either way, or unmatched: both are final for the POC."""
     cur = await conn.execute(
         f"SELECT EXISTS (SELECT 1 FROM blocks WHERE (blocker_id, blocked_id) IN {_PAIR}) "
@@ -117,7 +117,7 @@ async def _open_chat(
         (low, high),
     )
     row = await cur.fetchone()
-    if row is None:  # matched already, and `_ended` has ruled out an unmatch
+    if row is None:  # matched already, and `pair_ended` has ruled out an unmatch
         await cur.execute(
             "SELECT c.id FROM matches m JOIN chats c ON c.match_id = m.id "
             "WHERE least(m.user_a, m.user_b) = %s AND greatest(m.user_a, m.user_b) = %s",
@@ -197,7 +197,7 @@ async def act(
     if action not in ("like", "interested", "pass"):
         raise ValueError(f"unknown action {action!r}")
     async with conn.transaction():
-        await _lock_pair(conn, actor, target)
+        await lock_pair(conn, actor, target)
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "SELECT id, ai_mode, is_synthetic FROM users WHERE id IN (%s, %s)", (actor, target)
@@ -205,7 +205,7 @@ async def act(
         users = {uid: (mode, synthetic) for uid, mode, synthetic in await cur.fetchall()}
         if len(users) < 2:
             raise LookupError("no such user")
-        if await _ended(conn, actor, target):
+        if await pair_ended(conn, actor, target):
             return IntentResult(None, False)
         (my_mode, _), (their_mode, target_synthetic) = users[actor], users[target]
 
@@ -276,10 +276,10 @@ async def persona_decides(
     A like taken back meanwhile, or a block, is not answered.
     """
     async with conn.transaction():
-        await _lock_pair(conn, persona, other)
+        await lock_pair(conn, persona, other)
         cur = await conn.execute("SELECT is_synthetic FROM users WHERE id = %s", (persona,))
         row = await cur.fetchone()
-        if row is None or not row[0] or await _ended(conn, persona, other):
+        if row is None or not row[0] or await pair_ended(conn, persona, other):
             return False
         mine, theirs = await _intents(conn, persona, other)
         if mine is not None or theirs not in LIKES:
@@ -301,7 +301,7 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
         raise ValueError("a user cannot block themselves")
     pair = {"a": blocker, "b": blocked}
     async with conn.transaction():
-        await _lock_pair(conn, blocker, blocked)
+        await lock_pair(conn, blocker, blocked)
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "INSERT INTO blocks (blocker_id, blocked_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",

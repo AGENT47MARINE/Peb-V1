@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 
 from pebblin_core.activity import notify
 from pebblin_core.dates.scenarios import DateKind, DateSpec, energy_for, make_spec
-from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
 from pebblin_core.persona.build import current_input_hash
 from pebblin_core.persona.card import DateCard
 from pebblin_core.persona.refresh import request_card_build
@@ -159,6 +159,39 @@ async def abort_date(conn: AsyncConnection, date_id: int) -> None:
         await notify(conn, f"date:{date_id}", status="aborted")
 
 
+async def release_items(conn: AsyncConnection, date_id: int) -> None:
+    """Drop items still waiting on the date become plain cards: it will bring no trailer
+    now. They stay linked to it. Does not commit."""
+    await conn.execute(
+        "UPDATE drop_items SET status = 'plain' WHERE date_id = %s AND status = 'preparing'",
+        (date_id,),
+    )
+
+
+async def fail_date(conn: AsyncConnection, date_id: int, end_reason: str | None = None) -> bool:
+    """Mark an unfinished date failed: it cannot go on (A7). Its open streams end, and the
+    drop items waiting on it become plain cards, as a drop shows a pair whose date failed.
+    False if the date had already ended. Does not commit."""
+    cur = await conn.execute(
+        "UPDATE dates SET status = 'failed', end_reason = %s, ended_at = now() "
+        "WHERE id = %s AND status IN ('queued', 'running')",
+        (end_reason, date_id),
+    )
+    if not cur.rowcount:
+        return False
+    await notify(conn, f"date:{date_id}", status="failed")
+    await release_items(conn, date_id)
+    return True
+
+
+async def _turn_dead(conn: AsyncConnection, payload: dict) -> None:
+    """A date cannot continue past a lost turn."""
+    await fail_date(conn, payload["date_id"])
+
+
+DEAD_HOOKS["date.turn"] = _turn_dead
+
+
 async def recover_dates(conn: AsyncConnection) -> int:
     """At worker start, queue the next turn of every unfinished date that has no turn job
     queued or running, so it resumes from its persisted turns. Returns how many."""
@@ -179,6 +212,10 @@ async def recover_dates(conn: AsyncConnection) -> int:
 
 async def on_date_done(conn: AsyncConnection, date_id: int) -> None:
     """Run the done handler registered for the date's kind, if any."""
+    # Importing the trailers module registers the short kind's handler, so a process that
+    # runs dates cannot miss it. Imported here because at the top it would be circular.
+    import pebblin_core.dates.trailers  # noqa: F401
+
     cur = await conn.execute("SELECT kind FROM dates WHERE id = %s", (date_id,))
     (kind,) = await cur.fetchone()
     if handler := DONE_HANDLERS.get(kind):
@@ -203,24 +240,20 @@ async def _wait_for_cards(conn: AsyncConnection, date: dict, wait: int) -> None:
     if wait < MAX_CARD_WAITS:
         await _enqueue_turn(conn, date["id"], date["kind"], 0, wait=wait + 1)
         return
-    cur = await conn.execute(
-        "UPDATE dates SET status = 'failed', end_reason = 'no_card', ended_at = now() "
-        "WHERE id = %s AND status IN ('queued', 'running')",
-        (date["id"],),
-    )
-    if cur.rowcount:
-        await notify(conn, f"date:{date['id']}", status="failed")
+    if await fail_date(conn, date["id"], "no_card"):
         log.warning("date %s failed: no fresh date cards after %s waits", date["id"], wait)
 
 
-async def _cards_by_id(conn: AsyncConnection, *ids: int) -> list[DateCard]:
+async def cards_by_id(conn: AsyncConnection, *ids: int) -> list[DateCard]:
+    """The cards with these row ids, in the same order."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute("SELECT id, card FROM date_cards WHERE id = ANY(%s)", (list(ids),))
     by_id = dict(await cur.fetchall())
     return [DateCard.model_validate(by_id[card_id]) for card_id in ids]
 
 
-async def _load_turns(conn: AsyncConnection, date_id: int) -> list["StoredTurn"]:
+async def load_turns(conn: AsyncConnection, date_id: int) -> list["StoredTurn"]:
+    """A date's saved turns in order, as the engine and the editor read them."""
     from pebblin_core.dates.engine import StoredTurn
 
     cur = conn.cursor(row_factory=dict_row)
@@ -309,7 +342,7 @@ async def run_turn(
         date = await cur.fetchone()
         if date is None or date["status"] not in LIVE:
             return
-        history = await _load_turns(conn, date_id)
+        history = await load_turns(conn, date_id)
         if idx != len(history):
             return  # a retry or a duplicate of a turn already saved
         spec = DateSpec.model_validate(date["spec"])
@@ -323,7 +356,7 @@ async def run_turn(
             energies = {"a": energy_for(card_a), "b": energy_for(card_b)}
             spec = spec.model_copy(update={"energies": energies})
         else:
-            card_a, card_b = await _cards_by_id(conn, date["card_a_id"], date["card_b_id"])
+            card_a, card_b = await cards_by_id(conn, date["card_a_id"], date["card_b_id"])
         ns_a = await never_share_for(conn, date["user_a"])
         ns_b = await never_share_for(conn, date["user_b"])
 
