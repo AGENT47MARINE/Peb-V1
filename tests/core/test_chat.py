@@ -103,9 +103,17 @@ def fake_llm() -> FakeLLM:
     ])
 
 
-async def ask(llm, *, history=HISTORY, never_share=(HUMAN_SECRET, PERSONA_SECRET), hint="") -> str:
+async def ask(
+    llm,
+    *,
+    history=HISTORY,
+    never_share=(HUMAN_SECRET, PERSONA_SECRET),
+    hint="",
+    toxicity=TOXICITY,
+) -> str:
     return await persona_reply(
-        llm, CHECKER, TOXICITY, PERSONA_CARD, hint, list(history), list(never_share)
+        llm, CHECKER, toxicity, PERSONA_CARD, hint, list(history),
+        list(never_share), human_name="Asha",
     )
 
 
@@ -168,6 +176,36 @@ async def test_persona_reply_regenerates_on_each_check(bad, reason):
 
     assert said == clean_replies(1)[0].response
     assert reason in last_note(llm.calls[1])
+
+
+async def test_persona_reply_may_say_both_first_names():
+    """The persona's own first name and its person's are no leak, though each is a word of
+    a never-share value (A31c); the rest of such a value still is."""
+    line = "Asha, Kabir here. The monsoon wins, always."
+    llm = FakeLLM([reply(line)])
+
+    assert await ask(llm, never_share=("Asha Zorvathi", "Kabir Malhotra")) == line
+    assert len(llm.calls) == 1
+
+    llm = FakeLLM([reply("Malhotra is my surname, Asha."), *clean_replies(1)])
+    assert await ask(llm, never_share=("Asha Zorvathi", "Kabir Malhotra")) == (
+        clean_replies(1)[0].response
+    )
+    assert "isn't yours to share" in last_note(llm.calls[1])
+
+
+async def test_persona_reply_a_nan_toxicity_score_fails_closed():
+    """A toxicity score that is not a number counts as toxic: never a pass."""
+
+    class NaN:
+        def score(self, text: str) -> float:
+            return float("nan")
+
+    llm = FakeLLM(clean_replies(3))
+
+    assert await ask(llm, toxicity=NaN()) in fallback_lines()
+    assert len(llm.calls) == 3
+    assert "Keep it kind" in last_note(llm.calls[1])
 
 
 async def test_persona_reply_honest_admission_passes():
@@ -498,6 +536,26 @@ async def test_persona_reply_checks_both_never_share_lists(pool, db, persona_cha
 
     assert (await messages(db, chat))[-1] == (persona, clean_replies(1)[0].response, True)
     assert len(llm.calls) == 3
+
+
+async def test_persona_reply_job_may_say_both_first_names(pool, db, persona_chat):
+    """The job reads its person's first name, so neither first name counts as a leak of
+    the never-share value it is a word of."""
+    chat, human, persona = persona_chat
+    await db.execute("UPDATE users SET first_name = 'Asha' WHERE id = %s", (human,))
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) "
+        "VALUES (%s, 'Asha Zorvathi', 'person'), (%s, 'Kabir Malhotra', 'person')",
+        (human, persona),
+    )
+    await send_message(db, chat, human, "Who's this?")
+    line = "Asha, Kabir here. The monsoon wins, always."
+    llm = FakeLLM([reply(line)])
+
+    await run_reply(pool, db, worker(llm))
+
+    assert (await messages(db, chat))[-1] == (persona, line, True)
+    assert len(llm.calls) == 1
 
 
 async def test_persona_reply_hint_is_their_trailer(pool, db, persona_chat):

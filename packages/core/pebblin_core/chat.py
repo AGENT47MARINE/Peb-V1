@@ -17,6 +17,7 @@ takes the pair's lock before any row, as `block` does.
 import logging
 import random
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
@@ -351,14 +352,17 @@ def _failure(
     toxicity: "Scorer",
     never_share: list[str],
     own_recent: list[str],
+    own_names: Sequence[str | None],
 ) -> str | None:
     """The first check the line fails, or None. The sentence count comes first, so a long
-    reply never reaches the detectors."""
+    reply never reaches the detectors. `own_names`: the persona's first name and its
+    person's, which it may say though each is a word of a never-share value (A31c). A
+    toxicity score that is not a number (NaN) fails closed."""
     from pebblin_core.dates.engine import MAX_SENTENCES, REPETITION_THRESHOLD, count_sentences
 
     if count_sentences(line) > MAX_SENTENCES:
         return "invalid_output"
-    checked = checker.check(line, never_share)
+    checked = checker.check(line, never_share, [name for name in own_names if name])
     if not checked.ok:
         return f"output:{checked.reasons[0]}"
     if any(p.search(line) for p in persona_banlist()):
@@ -369,7 +373,7 @@ def _failure(
         return "off_app"
     if any(jaccard(line, before) >= REPETITION_THRESHOLD for before in own_recent):
         return "repetition"
-    if toxicity.score(line) >= TOXICITY_THRESHOLD:
+    if not (toxicity.score(line) < TOXICITY_THRESHOLD):
         return "toxicity"
     return None
 
@@ -382,12 +386,14 @@ async def persona_reply(
     transcript_hint: str,
     history: "list[Message]",
     never_share: list[str],
+    *,
+    human_name: str | None,
 ) -> str:
     """The persona's next message, 1 to 3 sentences, under the date's rules. A reply that
     fails a check (contact details, never-share, banlist, a claim to be human, offers to
     leave the app, repetition, toxicity) is written again, at most twice, then a neutral
     fallback line is used. `history` is the chat from the persona's side: its own lines are
-    `assistant`."""
+    `assistant`. `human_name` is its person's first name, None before they gave one."""
     from pebblin_core.dates.engine import MAX_REGENERATIONS, REPETITION_WINDOW, fallback_lines
     from pebblin_core.llm.types import LLMOutputError, Role
 
@@ -401,7 +407,9 @@ async def persona_reply(
             reason = "invalid_output"
         else:
             line = tidy(out.response)
-            reason = _failure(line, checker, toxicity, never_share, own_recent)
+            reason = _failure(
+                line, checker, toxicity, never_share, own_recent, (card.first_name, human_name)
+            )
             if reason is None:
                 return line
         events.append(reason)
@@ -418,6 +426,7 @@ class _Reply:
 
     persona: int
     human: int
+    human_name: str | None
     card: DateCard
     hint: str
     history: "list[Message]"
@@ -431,15 +440,19 @@ async def _to_answer(conn: AsyncConnection, chat_id: int) -> _Reply | None:
     person and an AI persona, or the persona had the last word."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
-        "SELECT c.status, m.user_a, a.is_synthetic, m.user_b, b.is_synthetic "
+        "SELECT c.status, m.user_a, a.is_synthetic, a.first_name, "
+        "m.user_b, b.is_synthetic, b.first_name "
         "FROM chats c JOIN matches m ON m.id = c.match_id "
         "JOIN users a ON a.id = m.user_a JOIN users b ON b.id = m.user_b WHERE c.id = %s",
         (chat_id,),
     )
     row = await cur.fetchone()
-    if row is None or row[0] != "open" or row[2] == row[4]:
+    if row is None:
         return None
-    persona, human = (row[1], row[3]) if row[2] else (row[3], row[1])
+    status, a, a_synthetic, a_name, b, b_synthetic, b_name = row
+    if status != "open" or a_synthetic == b_synthetic:
+        return None
+    persona, human, human_name = (a, b, b_name) if a_synthetic else (b, a, a_name)
     await cur.execute(
         "SELECT id, sender_id, body FROM messages WHERE chat_id = %s ORDER BY id DESC LIMIT %s",
         (chat_id, HISTORY),
@@ -469,6 +482,7 @@ async def _to_answer(conn: AsyncConnection, chat_id: int) -> _Reply | None:
     return _Reply(
         persona=persona,
         human=human,
+        human_name=human_name,
         card=DateCard.model_validate(card[0]),
         hint="\n".join(hint),
         history=[
@@ -524,7 +538,10 @@ async def answer_as_persona(
     if to is None:
         return None
     # No transaction is open while the model runs.
-    body = await persona_reply(llm, checker, toxicity, to.card, to.hint, to.history, to.never_share)
+    body = await persona_reply(
+        llm, checker, toxicity, to.card, to.hint, to.history, to.never_share,
+        human_name=to.human_name,
+    )
     message_id = await _store_reply(conn, chat_id, to, body)
     if message_id is not None:
         await _tell_if_open(conn, to.human, chat_id, message_id)
@@ -567,14 +584,16 @@ async def _store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
             return None
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
-            "SELECT id, is_synthetic FROM users WHERE id IN (%s, %s)", (row[1], row[2])
+            "SELECT id, is_synthetic, first_name FROM users WHERE id IN (%s, %s)",
+            (row[1], row[2]),
         )
-        synthetic = dict(await cur.fetchall())
-        personas = [uid for uid, is_synthetic in synthetic.items() if is_synthetic]
+        people = {uid: (is_synthetic, name) for uid, is_synthetic, name in await cur.fetchall()}
+        personas = [uid for uid, (is_synthetic, _) in people.items() if is_synthetic]
         if len(personas) != 1:
             return None
         [persona] = personas
-        [human] = [uid for uid in synthetic if uid != persona]
+        [human] = [uid for uid in people if uid != persona]
+        own_names = (people[persona][1], people[human][1])
         await cur.execute(
             "SELECT sender_id, body FROM messages WHERE chat_id = %s ORDER BY id DESC LIMIT %s",
             (chat_id, HISTORY),
@@ -589,7 +608,7 @@ async def _store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
             (
                 line
                 for line in fallback_lines()
-                if _failure(line, checker, _NoToxicity(), never_share, own_recent) is None
+                if not _failure(line, checker, _NoToxicity(), never_share, own_recent, own_names)
             ),
             None,
         )
