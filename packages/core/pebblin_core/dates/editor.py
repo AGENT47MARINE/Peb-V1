@@ -240,15 +240,33 @@ _NOT_CLAIMS = _PERSON_NOUNS | frozenset(
     "vibe rhythm "
     # Evaluative words, not facts about a person.
     "same similar shared common mutual different other own good great nice fun lovely easy "
-    "real genuine interesting little big whole first next last new".split()
+    "real genuine interesting little big whole first next last new "
+    # Quantities: "over most things".
+    "most more many few several various".split()
 )
 _THING_WORDS = frozenset("it that this what which much everything something nothing".split())
 """Subjects that are not a person: "it's clear", "that much was obvious"."""
+_DATE_NOUNS = frozenset(
+    "date conversation chat talk banter story laugh joke question answer take reaction topic "
+    "spark connection vibe rhythm chemistry exchange".split()
+)
+"""Words about the date itself: a describing word on one describes the date, not a person
+("a warm chat", "an instant spark"). On any other word it stays a claim, even on an empty
+one: in "lazy days" or "adventurous taste" the describing word is the fact (A34 fix)."""
+_IDIOMS = frozenset({("soft", "spot")})
+"""A describing word and its noun that only say someone likes something ("a soft spot for
+chai"): the thing liked is checked on its own."""
 _GENERIC_VERBS = frozenset(
     "be have do get go come keep start stop try make take say tell talk chat ask mention "
     "discuss circle bring turn head end happen find look feel think know see want".split()
 )
-"""Verbs whose -ing form is no activity of anyone's: "kept coming back to chai"."""
+"""Verbs whose -ing form is no activity of anyone's when what it is about follows: "kept
+coming back to chai". With only a particle or adverb ("going out", "getting up early"), or
+an empty object ("making things"), the -ing word is the activity, so it stays a claim."""
+_OBJECTS = ("dobj", "pobj", "attr", "oprd", "dative", "xcomp", "ccomp", "advcl", "pcomp")
+_SPEECH_VERBS = frozenset("say tell reply answer insist admit claim swear reckon joke".split())
+"""Verbs that report what someone says: an answer one person reports ("Cricket, says Ravi")
+is still the answer about the pair (A34 fix)."""
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
@@ -325,7 +343,8 @@ def _described(token):
 
 def _describes_a_person(token) -> bool:
     """A describing adjective that may be about a person: not one on a thing word ("it's
-    clear") or on a word about the date ("a warm chat", "the banter felt natural") (A34).
+    clear"), on a word about the date ("a warm chat", "the banter felt natural") or in an
+    idiom ("a soft spot") (A34). On an empty word it is the claim ("lazy days").
     After "be" only a thing word lets it off: there the parser may tag a noun as an
     adjective ("Your common ground is cricket")."""
     described = _described(token)
@@ -337,7 +356,33 @@ def _describes_a_person(token) -> bool:
         return False
     if after_be or word in _PERSON_NOUNS or lemma in _PERSON_NOUNS:
         return True
-    return word not in _NOT_CLAIMS and lemma not in _NOT_CLAIMS
+    if (token.lower_, lemma) in _IDIOMS:
+        return False
+    return word not in _DATE_NOUNS and lemma not in _DATE_NOUNS
+
+
+def _activity(gerund, names: set[str]) -> bool:
+    """Whether a generic verb's -ing form is an activity in itself: it has no object that
+    says what it is about ("coming back to chai", "making plans"), only a particle, an
+    adverb or an empty object ("going out", "getting up early", "making things"). Not when
+    a thing does it ("chai kept coming up"): a noun that is neither one of the pair's names
+    nor a word for a person."""
+    if gerund.dep_ == "xcomp":
+        doer = next((c for c in gerund.head.children if c.dep_ in _SUBJECTS), None)
+        if doer is not None and (
+            doer.lower_ in _THING_WORDS
+            or (
+                doer.pos_ in ("NOUN", "PROPN")
+                and doer.lower_ not in names
+                and doer.lemma_.lower() not in _PERSON_NOUNS
+            )
+        ):
+            return False
+    rest = [t for t in gerund.subtree if t.i != gerund.i]
+    objects = [t for t in rest if t.dep_ in _OBJECTS]
+    if any(t.lower_ not in _NOT_CLAIMS and t.lemma_.lower() not in _NOT_CLAIMS for t in objects):
+        return False
+    return bool(objects) or any(c.dep_ in ("prt", "advmod") for c in gerund.children)
 
 
 def _head_verb(token):
@@ -471,11 +516,13 @@ def _pair_scope(doc, names: set[str]) -> set[int]:
 
 def _answer_scope(doc, names: set[str]) -> set[int]:
     """The token indices of an answer to a question about the pair: all of it, less a
-    clause about one person ("Absolutely, and Ravi brings the cricket.") (A33 b2, A34)."""
+    clause about one person ("Absolutely, and Ravi brings the cricket.") (A33 b2, A34). A
+    person reporting the answer ("Cricket, says Ravi") leaves it the pair's."""
     scope: set[int] = set()
     for sent in doc.sents:
-        if not _about_one_person(sent.root, names):
-            scope |= _clause(sent.root, names)
+        root = sent.root
+        if root.lemma_.lower() in _SPEECH_VERBS or not _about_one_person(root, names):
+            scope |= _clause(root, names)
     return scope
 
 
@@ -509,7 +556,7 @@ def _claims(doc, skip: set[str]) -> list:
         if token.lower_ in _NOT_CLAIMS or token.lemma_.lower() in _NOT_CLAIMS:
             return False
         if _is_gerund(token):
-            return token.lemma_.lower() not in _GENERIC_VERBS
+            return token.lemma_.lower() not in _GENERIC_VERBS or _activity(token, skip)
         if token.pos_ in ("NOUN", "PROPN"):
             return True
         if token.pos_ == "ADJ":
@@ -530,8 +577,9 @@ def unsupported_claims(
     "shared", "Asha and Ravi"), it must be on each side's own card or in its own lines. A
     sub-clause leaves the pair only when its subject names one person (A33 b2); so does a
     clause joined on by a semicolon, dash or comma (A33 e2, e3). The sentence answering a
-    question about the pair is about the pair, less any clause about one person (A33 e3,
-    A34). Whether the word is meant the same way ("you both hate chai") is not checked."""
+    question about the pair is about the pair, less any clause about one person, unless that
+    person only reports the answer ("Cricket, says Ravi") (A33 e3, A34). Whether the word
+    is meant the same way ("you both hate chai") is not checked."""
     names = _first_names(card_a, card_b)
     skip = {"a", "b"} | names
     card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}

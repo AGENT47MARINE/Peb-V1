@@ -587,6 +587,39 @@ def test_adjectives_about_a_person_are_still_claims():
 
 
 @pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        # A describing word on an empty head ("days", "time", "taste") is the claim itself;
+        # only words about the date ("a warm chat") and idioms ("a soft spot") let it off.
+        ("You both love lazy days.", "lazy"),
+        ("You both crave quiet time.", "quiet"),
+        ("You both live for spontaneous moments.", "spontaneous"),
+        ("You both enjoy a slow day.", "slow"),
+        ("You both have adventurous taste.", "adventurous"),
+        ("You both have a weakness for sweet things.", "sweet"),
+        ("You both love the early hours.", "early"),
+        ("You both have a dark sense of humour.", "dark"),
+        # A generic verb with a particle or adverb and no object is the activity itself.
+        ("You both love going out.", "going"),
+        ("You both love going out late.", "going"),
+        ("You both hate getting up early.", "getting"),
+        ("You both love making things.", "making"),
+        ("Neither of you minds going out.", "going"),
+    ],
+)
+def test_empty_heads_and_phrasal_gerunds_are_still_claims(sentence, word):
+    assert word in unsupported_claims(sentence, A_chai, B_chai, T)
+
+
+def test_a_topic_coming_up_is_no_ones_activity():
+    # "coming up" has a particle, but its subject is the topic, not a person.
+    assert unsupported_claims("Chai kept coming up.", A_chai, B_chai, T) == []
+    assert unsupported_claims("For you both, chai kept coming up.", A_chai, B_chai, T) == []
+    sentence = "For you both, cricket kept coming up."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["cricket"]
+
+
+@pytest.mark.parametrize(
     "sentence",
     [
         "You both kept enjoying chai.",
@@ -640,6 +673,20 @@ def test_an_answer_about_a_thing_is_still_the_pairs():
     assert unsupported_claims("What do you both love? Cricket.", A_chai, B_chai, T) == ["Cricket"]
     sentence = "Do you both love chai? Absolutely \u2014 cricket too."
     assert unsupported_claims(sentence, A_chai, B_chai, T) == ["cricket"]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        ("What do you both love? Cricket, says Ravi.", "Cricket"),
+        ("What do you both love? Asha says cricket.", "cricket"),
+        ("What do you two have in common? Ravi would say cricket.", "cricket"),
+    ],
+)
+def test_an_answer_one_person_reports_is_still_the_pairs(sentence, word):
+    # "says" reports the answer: what is said is about the pair, though one person says it.
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == [word]
+    assert unsupported_claims(sentence.replace(word, "chai"), A_chai, B_chai, T) == []
 
 
 def test_a_reported_clause_before_a_verbless_head_is_climbed():
