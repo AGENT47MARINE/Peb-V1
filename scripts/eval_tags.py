@@ -168,6 +168,7 @@ async def amain(args) -> int:
             print(f"Model calls retried after load failures: {llm.retries}")
     print(report(t, results.stage("tag"), [f for f in files if f[0] in names]))
     line, code = verdict(t)
+    line += f"; {results.reuse_note(names, 'tag')}"
     if args.limit:
         line += f" (--limit {args.limit}: a smoke run, not the acceptance test)"
     print(line)

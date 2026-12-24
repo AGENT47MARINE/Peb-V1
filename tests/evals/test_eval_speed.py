@@ -71,7 +71,7 @@ async def test_a_first_drop_is_timed_to_delivery_with_both_etas(worker):
     settings = worker.deps.settings
     assert run["eta_queued"] == eta_minutes(settings, 5, 5)  # every free slot, before picks
     assert run["dates"] == 2 and run["trailers"] == 2
-    assert run["eta_prepared"] is not None and run["eta_prepared"] <= run["eta_queued"]
+    assert run["eta_picked"] is not None and run["eta_picked"] <= run["eta_queued"]
     async with worker.pool.connection() as conn:
         cur = await conn.execute("SELECT count(*) FROM jobs WHERE kind = 'vectors.refresh'")
         assert (await cur.fetchone())[0] == 1  # queued as the confirm route does
@@ -96,10 +96,17 @@ def test_premiere_pass_mark_is_six_minutes_for_every_run():
 
 def test_first_drop_line_reports_the_etas_plainly():
     settings = Settings(_env_file=None)
-    run = {"seconds": 16.5 * 60, "eta_queued": 14, "eta_prepared": 13, "dates": 5, "trailers": 5}
+    run = {"seconds": 16.5 * 60, "eta_queued": 14, "eta_picked": 13, "dates": 5, "trailers": 5}
     line = eval_speed.first_drop_line(run, settings)
     assert "delivered 16.5 min after drop.first was queued" in line
     assert "ETA when queued 14 min (off by +2.5 min, 1.18x)" in line
-    assert "ETA once prepared 13 min (off by +3.5 min" in line
+    assert "ETA once picked 13 min (off by +3.5 min" in line
     assert f"formula with 5 dates: {eta_minutes(settings, 5, 5)} min" in line
     assert eval_speed.first_drop_line(None, settings).endswith("not measured")
+
+
+def test_first_drop_line_reads_a_row_stored_before_the_rename():
+    """The smoke's stored row says `eta_prepared`; a resumed run must still report it."""
+    run = {"seconds": 210, "eta_queued": 14, "eta_prepared": 6, "dates": 1, "trailers": 1}
+    line = eval_speed.first_drop_line(run, Settings(_env_file=None))
+    assert "ETA once picked 6 min" in line

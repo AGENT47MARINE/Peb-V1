@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -130,16 +131,41 @@ def model_key(settings: Settings, roles: list[str]) -> str:
 
 
 class Results:
-    """One JSON object per line, each with an `item` id and a `stage`. Written as it goes."""
+    """One JSON object per line, each with an `item` id and a `stage`. Written as it goes.
+
+    A run killed mid-write can leave a partial last line: it is dropped from the file, with
+    a note, and that item is simply run again. A broken line anywhere else stops the run.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._rows: dict[tuple[str, str], dict] = {}
+        self.dropped_partial_line = False
         if path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    row = json.loads(line)
-                    self._rows[(str(row["item"]), row["stage"])] = row
+            self._load(path.read_bytes())
+        self._from_disk = set(self._rows)
+
+    def _load(self, data: bytes) -> None:
+        lines = data.splitlines(keepends=True)
+        kept = 0
+        for n, line in enumerate(lines):
+            if line.strip():
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except ValueError:  # JSONDecodeError and UnicodeDecodeError both
+                    if n < len(lines) - 1:
+                        raise
+                    with self.path.open("r+b") as file:
+                        file.truncate(kept)
+                    self.dropped_partial_line = True
+                    print(f"Dropped a partial last line from {self.path} (a run stopped "
+                          "mid-write); that item runs again.", file=sys.stderr)
+                    return
+                self._rows[(str(row["item"]), row["stage"])] = row
+            kept += len(line)
+        if data and not data.endswith(b"\n"):
+            with self.path.open("ab") as file:  # so the next row starts on its own line
+                file.write(b"\n")
 
     @classmethod
     def for_eval(cls, name: str, key: str, results_dir: Path | None = None) -> "Results":
@@ -162,6 +188,16 @@ class Results:
 
     def stage(self, stage: str) -> dict[str, dict]:
         return {item: row for (item, s), row in self._rows.items() if s == stage}
+
+    def reused(self, items, stage: str | None = None) -> int:
+        """How many of `items` had a result (of `stage`, or of any stage) on disk when this
+        run started: work an earlier run did and this one did not repeat."""
+        return sum(1 for item in items if any(
+            k[0] == str(item) and (stage is None or k[1] == stage) for k in self._from_disk))
+
+    def reuse_note(self, items, stage: str | None = None) -> str:
+        items = list(items)
+        return f"{self.reused(items, stage)} of {len(items)} items reused from earlier results"
 
 
 # --- model calls that survive a crashed llama-server ---

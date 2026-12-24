@@ -283,6 +283,7 @@ async def amain(args) -> int:
             f"{len(plans)} premieres written to docs/eval/{csv_path.name}; waiting for a "
             "person's labels, then --score")
         code = 0
+    line += f"; {results.reuse_note(p.id for p in plans)}"
     if args.limit:
         line += f" (--limit {args.limit}: a smoke run, not the acceptance test)"
     print(line)

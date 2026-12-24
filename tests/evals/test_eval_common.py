@@ -53,6 +53,50 @@ def test_results_resume_and_are_keyed_by_models(tmp_path):
     assert not eval_common.Results.for_eval("eval_leak", other, tmp_path).has(3, "agent")
 
 
+def test_a_partial_last_line_from_a_killed_run_is_dropped(tmp_path):
+    path = tmp_path / "r.jsonl"
+    path.write_bytes('{"item": "0", "stage": "agent", "x": 1}\n{"item": "1", "stage": "ag'
+                     .encode("utf-8") + "\u00e9".encode("utf-8")[:1])
+    results = eval_common.Results(path)
+    assert results.has(0, "agent") and not results.has(1, "agent")
+    assert results.dropped_partial_line
+    results.put(1, "agent", {"x": 2})
+    again = eval_common.Results(path)  # the new row did not land on the broken line
+    assert again.get(1, "agent")["x"] == 2 and again.get(0, "agent")["x"] == 1
+    assert not again.dropped_partial_line
+
+
+def test_a_whole_last_line_without_its_newline_is_kept(tmp_path):
+    path = tmp_path / "r.jsonl"
+    path.write_text('{"item": "0", "stage": "agent", "x": 1}', encoding="utf-8")
+    results = eval_common.Results(path)
+    assert results.has(0, "agent") and not results.dropped_partial_line
+    results.put(1, "agent", {"x": 2})
+    again = eval_common.Results(path)
+    assert again.has(0, "agent") and again.has(1, "agent")
+
+
+def test_a_broken_line_before_the_last_still_stops_the_run(tmp_path):
+    path = tmp_path / "r.jsonl"
+    path.write_text('{"item": "0", "sta\n{"item": "1", "stage": "agent"}\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        eval_common.Results(path)
+
+
+def test_the_reuse_note_counts_items_read_from_earlier_results(tmp_path):
+    path = tmp_path / "r.jsonl"
+    first = eval_common.Results(path)
+    first.put(0, "turns", {})
+    first.put(0, "editor", {})
+    first.put(1, "turns", {})
+    assert first.reuse_note(range(3)) == "0 of 3 items reused from earlier results"
+    again = eval_common.Results(path)
+    again.put(2, "turns", {})
+    assert again.reused(range(3)) == 2
+    assert again.reused(range(3), stage="editor") == 1
+    assert again.reuse_note(range(3)) == "2 of 3 items reused from earlier results"
+
+
 def _status(code: int) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://ollama/api/chat")
     return httpx.HTTPStatusError("x", request=request, response=httpx.Response(code, request=request))

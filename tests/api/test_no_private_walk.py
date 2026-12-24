@@ -90,6 +90,7 @@ async def test_no_private_anywhere(full_loop_client: FullLoop):
     assert not unregistered, f"GET routes with ids but no access case: {unregistered}"
 
     walked: dict[str, list[int]] = {}
+    data_events = dict.fromkeys(SSE, 0)
     for template in sorted(routes - SKIPPED.keys()):
         names = params_of(template)
         missing = [name for name in names if not loop.params.get(name)]
@@ -102,6 +103,7 @@ async def test_no_private_anywhere(full_loop_client: FullLoop):
                 for event in await drain(loop.live_url, path + SSE_QUERY.get(template, ""), token):
                     walked.setdefault(template, []).append(event["status"])
                     if "data" in event:
+                        data_events[template] += 1
                         assert_no_private(event["data"])
                         check_text(where, json.dumps(event["data"]))
                 continue
@@ -117,6 +119,9 @@ async def test_no_private_anywhere(full_loop_client: FullLoop):
     # A walk that only ever met refusals would prove nothing.
     unreached = {t for t, statuses in walked.items() if 200 not in statuses}
     assert not unreached, f"GET routes that never answered 200: {unreached}"
+    # Nor would a stream that only ever sent keep-alives: each must carry real events.
+    silent = {t for t, count in data_events.items() if count == 0}
+    assert not silent, f"SSE streams that sent no data event: {silent}"
 
 
 async def test_dev_routes_add_no_get(full_loop_client: FullLoop):

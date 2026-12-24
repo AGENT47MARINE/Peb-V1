@@ -191,6 +191,13 @@ class _Seeder:
     def __init__(self, client, pool, db, make_users):
         self.client, self.pool, self.db, self.make_users = client, pool, db, make_users
         self.settings = Settings(_env_file=None)
+        # The drop ticks run at a fixed time: noon today on the laptop's clock, before
+        # `drop_hour - drop_prep_hours`. From then on `tick_prepare` would queue a second
+        # drop for everyone and `tick_deliver` would deliver it, so a run in the evening
+        # would seed a different loop from a run in the morning.
+        self.tick_now = drops.local(datetime.now(UTC)).replace(
+            hour=12, minute=0, second=0, microsecond=0)
+        assert self.tick_now.hour < self.settings.drop_hour - self.settings.drop_prep_hours
         turn_guards = TurnGuards(OutputChecker(RegexPiiDetector()), NoRisk(), NoRisk())
         self.deps = Deps(
             self.settings,
@@ -221,7 +228,7 @@ class _Seeder:
             if ticks:
                 async with self.pool.connection() as conn:
                     for tick in drops.TICKS:
-                        await tick(conn, self.settings, datetime.now(UTC))
+                        await tick(conn, self.settings, self.tick_now)
         await self.drain()
 
     async def persona(self, name: str, **columns) -> int:

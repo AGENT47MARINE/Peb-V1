@@ -12,8 +12,9 @@ database, on the real models, with nothing else using the GPU:
 2. **First drop** (spec 10.1, reported). A new tester confirms their card (`drop.first` is
    queued, as the confirm route does) with 5 AI personas to pick from. The clock stops when
    the drop is delivered. It is compared with the ETA the app shows: `first_drop_eta` read
-   right after the job is queued, and again once the drop is prepared. The tester's vectors
-   refresh is queued first, as the route does; the embedder is loaded before the clock. The spec's aim is
+   right after the job is queued, and again once the people are picked (the drop row
+   exists, its dates not yet prepared). The tester's vectors refresh is queued first, as
+   the route does; the embedder is loaded before the clock. The spec's aim is
    "about 10 minutes"; the ETA formula is `drops.eta_minutes` (p50 turn time
    `p50_turn_seconds`, `editor_swap_seconds`, `trailer_seconds` per trailer).
 
@@ -182,10 +183,10 @@ async def time_first_drop(worker: Worker, cards: list[DateCard], personas: int) 
     seen: dict = {}
 
     async def delivered(conn) -> bool:
-        if "eta_prepared" not in seen and await _one(
+        if "eta_picked" not in seen and await _one(
             conn, "SELECT prepared_at IS NULL FROM drops WHERE user_id = %s", (tester,)
         ):
-            seen["eta_prepared"] = await first_drop_eta(conn, tester, settings)
+            seen["eta_picked"] = await first_drop_eta(conn, tester, settings)
             seen["dates"] = await _one(
                 conn, "SELECT count(*) FROM drop_items WHERE user_id = %s AND date_id IS NOT "
                 "NULL", (tester,))
@@ -197,7 +198,7 @@ async def time_first_drop(worker: Worker, cards: list[DateCard], personas: int) 
         trailers = await _one(
             conn, "SELECT count(*) FROM drop_items WHERE user_id = %s AND status = 'trailer'",
             (tester,))
-    return {"seconds": seconds, "eta_queued": eta_queued, "eta_prepared": seen.get("eta_prepared"),
+    return {"seconds": seconds, "eta_queued": eta_queued, "eta_picked": seen.get("eta_picked"),
             "dates": seen.get("dates"), "trailers": trailers}
 
 
@@ -226,7 +227,8 @@ def first_drop_line(run: dict | None, settings: Settings) -> str:
              f"({run['dates']} short dates, {run['trailers']} trailers; aim about "
              f"{FIRST_DROP_TARGET_MINUTES} min)"]
     for label, eta in (("ETA when queued", run["eta_queued"]),
-                       ("ETA once prepared", run["eta_prepared"])):
+                       # Rows stored before the rename (the smoke's) say eta_prepared.
+                       ("ETA once picked", run.get("eta_picked", run.get("eta_prepared")))):
         if eta is not None:
             parts.append(f"{label} {eta} min (off by {minutes - eta:+.1f} min, "
                          f"{minutes / eta:.2f}x)")
@@ -317,6 +319,8 @@ async def amain(args) -> int:
     runs = [results.get(n, "premiere") for n in range(premieres)]
     premiere_line, passed = premiere_verdict(runs)
     drop_line = first_drop_line(results.get(key, "first_drop"), base)
+    premiere_line += f"; {results.reuse_note(range(premieres), 'premiere')}"
+    drop_line += f"; {results.reuse_note([key], 'first_drop')}"
     smoke = f" (--limit {args.limit}: a smoke run, not the acceptance test)" if args.limit else ""
     for line in (premiere_line + smoke, drop_line + smoke):
         print(line)
