@@ -215,6 +215,39 @@ async def react_and_commit(pool, date_id: int, user_id: int, turn_idx: int, kind
         return await premiere.add_reaction(conn, date_id, user_id, turn_idx, kind)
 
 
+async def test_a_recap_reaches_an_open_stream(
+    client, live_url, db, premiere_pair, ready_premiere, playing_session
+):
+    """T25#3: the other phone learned of a recap only by asking again."""
+    p, d = premiere_pair, ready_premiere.params["date_id"]
+    recap = {"data": {"type": "recap"}}  # no text and no counts: a cue to fetch it
+
+    async def finish(token: str) -> None:
+        (await client.post(f"/premieres/{d}/finished", headers=auth(token))).raise_for_status()
+
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with http.stream(
+            "GET", f"/premieres/{d}/stream", headers=auth(p.other_token)
+        ) as response:
+            stream = SseReader(response)
+            assert (await stream.next_event())["data"]["type"] == "session"
+            await finish(p.token)  # Tess's finish creates it; Ravi hears
+            assert await stream.next_event() == recap
+            # A reaction refreshes it: the reaction, then the cue.
+            body = {"turn_idx": 1, "kind": "laugh"}
+            sent = await client.post(f"/premieres/{d}/reactions", json=body, headers=auth(p.token))
+            assert sent.status_code == 201
+            assert (await stream.next_event())["data"]["type"] == "reaction"
+            assert await stream.next_event() == recap
+        # Created or refreshed while a phone was away: it hears on connecting.
+        async with http.stream(
+            "GET", f"/premieres/{d}/stream?after=99", headers=auth(p.other_token)
+        ) as response:
+            stream = SseReader(response)
+            assert (await stream.next_event())["data"]["type"] == "session"
+            assert await stream.next_event() == recap
+
+
 async def test_concurrent_reactions_both_reach_the_stream(
     live_url, pool, premiere_pair, playing_session
 ):

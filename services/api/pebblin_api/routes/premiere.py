@@ -273,7 +273,7 @@ async def _session_events(
     hub, pool, settings = request.app.state.hub, request.app.state.pool, _settings(request)
     channel = f"premiere:{date_id}"
     queue = hub.subscribe(channel)  # before the first read, so nothing falls between
-    sent = None
+    sent = recap_seen = None
     try:
         yield sse.comment("connected")
         while True:
@@ -284,6 +284,7 @@ async def _session_events(
                     found = None
                 session = await premiere.latest_session(conn, date_id)
                 new = [] if found is None else await _reactions(conn, found, user_id, after)
+                recap_saved = await premiere.recap_saved_at(conn, date_id)
             if found is None or found.gone or session is None:
                 yield sse.event({"you": you, "status": "closed"}, name="done")
                 return
@@ -297,6 +298,9 @@ async def _session_events(
             for reaction in new:
                 yield sse.event({"type": "reaction", **reaction.model_dump()}, id=reaction.id)
                 after = reaction.id
+            if recap_saved != recap_seen:
+                yield sse.event({"type": "recap"})
+                recap_seen = recap_saved
             if view.status not in LIVE_SESSION:
                 yield sse.event({"you": you, "status": view.status}, name="done")
                 return
@@ -322,7 +326,9 @@ async def stream(
     Unnamed events: `{"type": "session", "session", "lapsed"}`, where `lapsed` is true for
     the inviter of an invite that lapsed ("They're not here right now"), and `{"type":
     "reaction", ...}`, whose event id is the reaction's, so `Last-Event-ID` (or `after`)
-    resumes after the last one seen. Ends with a `done` event once the session is over or
+    resumes after the last one seen. `{"type": "recap"}`, with no id, says the recap was
+    created or refreshed, or that there is one already as the stream opens: fetch it again.
+    Ends with a `done` event once the session is over or
     the premiere is gone. 409 when there has been no session.
     """
     found = await _watchable(conn, date_id, user.id)

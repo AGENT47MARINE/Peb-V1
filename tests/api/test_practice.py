@@ -110,18 +110,51 @@ async def test_a_retry_returns_the_live_date_and_a_finished_one_can_be_repeated(
 ):
     persona, other = await make_persona(), await make_persona(km=2)
     first = (await start(client, token, persona)).json()
-    assert await all_(db, "SELECT onboarding_step FROM users WHERE id = %s", (tester,)) == [
-        ("practice",)
-    ]
     await db.execute("UPDATE dates SET status = 'running'")
-    await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (tester,))
     assert (await start(client, token, persona)).json() == first
-    assert await all_(db, "SELECT onboarding_step FROM users WHERE id = %s", (tester,)) == [
-        ("practice",)
-    ]
     assert (await start(client, token, other)).json() != first
     await db.execute("UPDATE dates SET status = 'done'")
     assert (await start(client, token, persona)).json() != first
+
+
+async def test_the_step_is_done_when_the_date_is_not_when_it_starts(
+    client, db, token, tester, make_persona
+):
+    """T27#1: quitting the app during the practice date used to resume on the date card."""
+    await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (tester,))
+
+    async def me() -> tuple[str, int | None]:
+        body = (await client.get("/me", headers=auth(token))).raise_for_status().json()
+        return body["onboarding_step"], body["practice_date_id"]
+
+    assert await me() == ("share", None)
+    persona = await make_persona()
+    date_id = (await start(client, token, persona)).json()["date_id"]
+    assert await me() == ("share", date_id)  # the app can go back to it
+    await db.execute("UPDATE dates SET status = 'running'")
+    assert await me() == ("share", date_id)
+
+    await db.execute("UPDATE dates SET status = 'failed'")
+    assert await me() == ("share", None)  # nothing watched: practise again
+
+    await start(client, token, persona)
+    await db.execute("UPDATE dates SET status = 'done' WHERE status = 'queued'")
+    assert await me() == ("practice", None)
+    assert await me() == ("practice", None)
+    # It never goes back from a later step.
+    await db.execute("UPDATE users SET onboarding_step = 'date-card' WHERE id = %s", (tester,))
+    assert await me() == ("date-card", None)
+
+
+async def test_only_ones_own_practice_date_counts(client, db, token, tester, make_users):
+    """Not a date of another kind, nor another user's practice date."""
+    await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (tester,))
+    [a, b] = await make_users(2)
+    await insert_date(db, "practice", a, b)
+    await insert_date(db, "practice", a, b, status="running", turns=1)
+    await insert_date(db, "short", tester, a)
+    body = (await client.get("/me", headers=auth(token))).json()
+    assert (body["onboarding_step"], body["practice_date_id"]) == ("share", None)
 
 
 async def test_practice_409_when_off(client, db, token, tester, make_persona):

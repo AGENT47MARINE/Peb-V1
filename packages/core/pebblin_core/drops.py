@@ -20,9 +20,9 @@ from datetime import date, datetime, timedelta
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
-from pebblin_core.activity import push
+from pebblin_core.activity import Tell, push, push_all
 from pebblin_core.config import Settings
-from pebblin_core.dates.runner import LIVE, start_date
+from pebblin_core.dates.runner import LIVE, release_items, start_date
 from pebblin_core.dates.trailers import enqueue_trailer
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.intents import (
@@ -139,15 +139,30 @@ async def empty_reason(conn: AsyncConnection, user_id: int, settings: Settings) 
 # --- preparing ---
 
 
+_LIVE_TRAILER_JOB = (
+    "SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write' AND j.status IN ('queued', 'running') "
+    "AND j.payload->>'date_id' = d.id::text"
+)
+_NO_TRAILER_COMING = f"""
+d.status = 'done' AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id)
+AND NOT EXISTS ({_LIVE_TRAILER_JOB})
+AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write'
+            AND j.payload->>'date_id' = d.id::text)
+"""
+"""For `dates d`: its trailer job died, or ended without a trailer to show, and no other is
+on its way. Not a date whose trailer is still to be queued."""
+
+
 async def _date_item_status(conn: AsyncConnection, date_id: int) -> str:
-    """A pair's short date that has its trailer already shows it; any other is waited on."""
+    """A pair's short date that has its trailer already shows it, one that will never have
+    one is a plain card, and any other is waited on."""
     cur = await conn.execute(
-        "SELECT status = 'done' AND EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) "
-        "FROM dates d WHERE id = %s",
+        "SELECT status = 'done' AND EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
+        f"{_NO_TRAILER_COMING} FROM dates d WHERE id = %s",
         (date_id,),
     )
-    (has_trailer,) = await cur.fetchone()
-    return "trailer" if has_trailer else "preparing"
+    has_trailer, none_coming = await cur.fetchone()
+    return "trailer" if has_trailer else "plain" if none_coming else "preparing"
 
 
 async def _insert_item(
@@ -315,11 +330,6 @@ _BATCH = (
     "SELECT DISTINCT date_id FROM drop_items WHERE drop_id = %(drop)s AND date_id IS NOT NULL"
 )
 """The short dates a drop's preparation started or found: its batch."""
-
-_LIVE_TRAILER_JOB = (
-    "SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write' AND j.status IN ('queued', 'running') "
-    "AND j.payload->>'date_id' = d.id::text"
-)
 
 
 async def _batch_running(conn: AsyncConnection, drop_id: int) -> bool:
@@ -527,10 +537,16 @@ async def follow_up(conn: AsyncConnection, actor: int, target: int, result: Inte
 
 
 async def _tell_ask_user(
-    conn: AsyncConnection, actor: int, target: int, before: str | None, result: IntentResult
+    conn: AsyncConnection,
+    actor: int,
+    target: int,
+    before: str | None,
+    result: IntentResult,
+    tells: list[Tell],
 ) -> None:
-    """A newly liked Ask-me-first tester who has not liked the actor back is told
-    `agent_wants_to_meet`. No date runs until they like the actor too (spec 5.3)."""
+    """A newly liked Ask-me-first tester who has not liked the actor back is to be told
+    `agent_wants_to_meet`: added to `tells`. No date runs until they like the actor too
+    (spec 5.3)."""
     if before in LIKES or result.chat_id is not None:
         return
     if await _intent(conn, actor, target) not in LIKES:  # e.g. the pair has blocked
@@ -542,7 +558,7 @@ async def _tell_ask_user(
     )
     (tell,) = await cur.fetchone()
     if tell and await _intent(conn, target, actor) not in LIKES:
-        await push(conn, target, "agent_wants_to_meet", {"user_id": actor})
+        tells.append((target, "agent_wants_to_meet", {"user_id": actor}))
 
 
 async def _act_on_card(
@@ -553,9 +569,11 @@ async def _act_on_card(
     action: Action,
     settings: Settings,
 ) -> Acted:
-    """`act`, then what its result asks of the caller. Call with the pair locked."""
+    """`act`, then what its result asks of the caller. Call with the pair locked. People
+    are told last, after the items are locked: a delivery holds items as it tells."""
     before = await _intent(conn, user_id, target)
-    result = await act(conn, user_id, target, action, settings=settings)
+    tells: list[Tell] = []
+    result = await act(conn, user_id, target, action, settings=settings, tells=tells)
     if action == "pass":  # `act` has set the item acted
         return Acted(item_id, "acted", None)
     await follow_up(conn, user_id, target, result)
@@ -571,7 +589,8 @@ async def _act_on_card(
             "AND EXISTS (SELECT 1 FROM dates d WHERE d.id = i.date_id AND d.status = ANY(%s))",
             (item_id, list(LIVE)),
         )
-    await _tell_ask_user(conn, user_id, target, before, result)
+    await _tell_ask_user(conn, user_id, target, before, result, tells)
+    await push_all(conn, tells)
     cur = await conn.execute("SELECT status FROM drop_items WHERE id = %s", (item_id,))
     (status,) = await cur.fetchone()
     return Acted(item_id, status, result.chat_id)
@@ -705,13 +724,16 @@ async def run_first_drop(conn: AsyncConnection, payload: dict, now: datetime) ->
 
 async def _advance(conn: AsyncConnection, user_id: int, now: datetime) -> None:
     """A drop that started no date closes its batch at once, and is delivered at once if
-    it is the user's first, without waiting for the tick."""
+    it is the user's first, without waiting for the tick. Each drop in its own transaction:
+    a delivery tells the user, and nothing may be locked after that."""
     async with conn.transaction():
         cur = await conn.execute(
             "SELECT id FROM drops WHERE user_id = %s AND delivered_at IS NULL ORDER BY id",
             (user_id,),
         )
-        for (drop_id,) in await cur.fetchall():
+        drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
+    for drop_id in drop_ids:
+        async with conn.transaction():
             await close_batch_if_done(conn, drop_id, now)
             await deliver_first_if_ready(conn, drop_id, now)
 
@@ -809,18 +831,33 @@ WHERE d.kind = 'short' AND d.status = 'done'
 ORDER BY d.id
 """
 """Done short dates a card waits on that have no trailer and never had a trailer job: not
-one whose batch is still being prepared (the batch queues it), nor one whose job ran (it
-was written, or the date was withdrawn) or died (its items were released)."""
+one whose batch is still being prepared (the batch queues it), nor one whose job ran or
+died (`_STUCK` releases its cards)."""
+
+_STUCK = f"""
+SELECT d.id FROM dates d WHERE d.kind = 'short' AND {_NO_TRAILER_COMING}
+AND EXISTS (SELECT 1 FROM drop_items i WHERE i.date_id = d.id AND i.status = 'preparing')
+ORDER BY d.id
+"""
+"""Dates a card still waits on though no trailer is coming: a card linked to the date after
+its trailer job ended, which that job could not release."""
 
 
 async def tick_lost_trailers(conn: AsyncConnection, settings: Settings, now: datetime) -> None:
     """Queue the trailer of any done date that a card waits on and that slipped through:
-    the safety net for a trailer neither the batch nor the date's end queued."""
+    the safety net for a trailer neither the batch nor the date's end queued. And make plain
+    the cards that wait on a trailer that will never come."""
     async with conn.transaction():
         cur = await conn.execute(_LOST_TRAILERS, {"open": OPEN_ITEMS})
         for (date_id,) in await cur.fetchall():
             log.warning("date %s had no trailer queued: queueing it now", date_id)
             await enqueue_trailer(conn, date_id)
+        cur = await conn.execute(_STUCK)
+        stuck = [date_id for (date_id,) in await cur.fetchall()]
+    for date_id in stuck:
+        async with conn.transaction():  # one date's items at a time, as the lock order asks
+            await release_items(conn, date_id)
+        log.warning("date %s will have no trailer: its cards are plain now", date_id)
 
 
 async def tick_deliver(conn: AsyncConnection, settings: Settings, now: datetime) -> None:

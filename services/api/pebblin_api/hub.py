@@ -9,7 +9,6 @@ import asyncio
 import json
 import logging
 
-import psycopg
 from psycopg import AsyncConnection
 
 from pebblin_core.activity import CHANNEL
@@ -65,19 +64,23 @@ class EventHub:
             try:
                 async for note in self._conn.notifies():
                     self._dispatch(note.payload)
-            except psycopg.Error:
-                log.warning("event hub lost its connection; reconnecting")
+            except Exception as exc:  # any other would end every live stream until a restart
+                # The class name only: a message could carry a payload.
+                log.warning("event hub stopped (%s); reconnecting", type(exc).__name__)
             await self._reconnect()
 
     async def _reconnect(self) -> None:
-        await self._conn.close()
+        try:
+            await self._conn.close()
+        except Exception as exc:
+            log.warning("event hub could not close its connection: %s", type(exc).__name__)
         while True:
             await asyncio.sleep(self._retry_seconds)
             try:
                 self._conn = await self._connect()
                 break
-            except psycopg.Error:
-                log.warning("event hub cannot reach the database yet")
+            except Exception as exc:
+                log.warning("event hub cannot reach the database yet: %s", type(exc).__name__)
         # Anything sent while the hub was away was missed: every stream reads again.
         for channel, queues in self._subscribers.items():
             for queue in queues:

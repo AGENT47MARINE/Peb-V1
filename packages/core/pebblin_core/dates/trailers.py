@@ -6,6 +6,7 @@ job calls the editor between `trailer_inputs` and `save_trailer`, with no transa
 Importing it registers the short kind's done handler and what happens when its job dies.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -14,7 +15,7 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from pebblin_core.activity import push
+from pebblin_core.activity import push_all
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
 from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
 from pebblin_core.guards.output import mask_never_share
@@ -26,6 +27,8 @@ from pebblin_core.persona.store import never_share_for
 
 if TYPE_CHECKING:
     from pebblin_core.dates.engine import StoredTurn
+
+log = logging.getLogger(__name__)
 
 TRAILER_LABEL = "AI-generated from your agents' date"
 
@@ -126,7 +129,8 @@ RETURNING i.id, i.user_id
 async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResult) -> int | None:
     """Store the editor's trailer and show it, all in one transaction. Returns the trailer's
     id, or None when nothing was stored: the date is no longer done (a mode change withdrew
-    it while the editor wrote), the pair blocked or unmatched, or another job stored it.
+    it while the editor wrote), the pair blocked or unmatched, another job stored it, or no
+    best line was left to quote: then the items waiting on it become plain cards.
 
     - The turns the editor flagged are marked, for "not confirmed: ask them".
     - Each drop item still linked to the date and open becomes a trailer card: one still
@@ -149,6 +153,10 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
         await cur.execute("SELECT status FROM dates WHERE id = %s FOR NO KEY UPDATE", (date_id,))
         row = await cur.fetchone()
         if row is None or row[0] != "done" or await pair_ended(conn, a, b):
+            return None
+        if not result.trailer.best_lines:
+            await release_items(conn, date_id)
+            log.info("date %s: no line could be quoted, so it has no trailer", date_id)
             return None
         await cur.execute(
             "INSERT INTO trailers (date_id, content, signals) VALUES (%s, %s, %s) "
@@ -184,8 +192,10 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
         chatting = await cur.fetchone() is not None
         if items and not chatting:
             await cur.execute(_ANNOUNCE, (items,))
-            for item_id, user_id in await cur.fetchall():
-                await push(conn, user_id, "trailer_ready", {"item_id": item_id, "date_id": date_id})
+            await push_all(conn, [
+                (user_id, "trailer_ready", {"item_id": item_id, "date_id": date_id})
+                for item_id, user_id in await cur.fetchall()
+            ])
     return trailer_id
 
 

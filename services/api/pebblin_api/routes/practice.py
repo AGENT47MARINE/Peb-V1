@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
 
-from pebblin_api.deps import Conn, CurrentUser, advance_onboarding
+from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core.dates.runner import start_date
 from pebblin_core.geo import distance_band
 from pebblin_core.persona import build
@@ -108,7 +108,7 @@ async def start_practice(body: NewPractice, user: CurrentUser, conn: Conn) -> Pr
     else:
         # The user is side "a": readiness looks for their practice date there.
         date_id = await start_date(conn, "practice", user.id, body.persona_id)
-    await advance_onboarding(conn, user.id, "practice")
+    # The step is done when the date is (`GET /me`), so quitting now resumes on it.
     return Practice(date_id=date_id)
 
 

@@ -5,6 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from pebblin_api.entry_guards import EntryGuards
@@ -26,6 +27,13 @@ use_selector_loop()
 
 async def _entry_rejected(request: Request, exc: me.EntryRejected) -> JSONResponse:
     return JSONResponse({"field": exc.field, "message": exc.message}, status_code=422)
+
+
+async def _invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422 without `input` and `ctx`, which echo what was typed: a PIN, say, or a
+    text the entry checks have not seen. The messages name the rule, never the value."""
+    errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    return JSONResponse({"detail": errors}, status_code=422)
 
 
 async def _warm(app: FastAPI) -> None:
@@ -62,6 +70,7 @@ def create_app(settings: Settings, *, warm_models: bool = True) -> FastAPI:
     app.state.settings = settings
     app.state.guards = EntryGuards()
     app.add_exception_handler(me.EntryRejected, _entry_rejected)
+    app.add_exception_handler(RequestValidationError, _invalid)
     limit_pillow(settings.max_photo_pixels)
     app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # warmed at start
     app.add_middleware(UploadLimit)

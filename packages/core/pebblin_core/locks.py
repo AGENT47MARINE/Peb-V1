@@ -1,7 +1,7 @@
 """Advisory locks that several modules take, kept here so none of them imports another to
 share one; and the order every lock in the code base is taken in.
 
-Three chains. Take locks along them, never back up one:
+Three chains, and a last lock. Take locks along them, never back up one:
 
 1. **Users' rows, then the pair lock.** `act`, `act_on_liker` and the dev routes lock the
    acting user's row (`lock_user`), and the target's `FOR SHARE` where its mode matters,
@@ -16,6 +16,11 @@ Three chains. Take locks along them, never back up one:
 3. **A user's row, then the chat, then a premiere's reactions.** Sending a message,
    reactions and the recap's refresh; a persona reply's tell locks the person's row
    `FOR KEY SHARE` and then the chat `FOR SHARE`.
+
+**Last of all, a user's activity lock** (`activity.push`), after every lock of any chain, and
+several users' in id order (`activity.push_all`). Nothing waits on a lock while it holds one,
+so it cannot be part of a deadlock. That is why `act` and `lapse_invites` can hand their
+pushes to a caller that has more to lock.
 
 Safe inversions, which cannot deadlock against the chains:
 

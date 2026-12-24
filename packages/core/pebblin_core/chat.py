@@ -27,7 +27,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 from pydantic import BaseModel, Field
 
-from pebblin_core.activity import push
+from pebblin_core.activity import forget_trailers, push
 from pebblin_core.dates.prompts import RULES, _merge_users, _quote, render_card
 from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.guards.output import mask_never_share
@@ -257,8 +257,8 @@ async def tell(conn: AsyncConnection, user_id: int, chat_id: int, message_id: in
 async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
     """End a match for good: the chat closes, any date between them that is still being made
     (their premiere) stops, Watch together in the chat ends, and their open drop items about
-    each other are withdrawn. Raises LookupError unless the user is in the chat. Nobody is
-    told.
+    each other are withdrawn, with "Trailer ready" for their date. Raises LookupError unless
+    the user is in the chat. Nobody is told.
 
     It takes the pair's lock first, as `act` and `block` do, so a premiere that a chat's
     opening or the retry starts is either seen here and aborted, or finds the chat closed."""
@@ -297,6 +297,12 @@ async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
             "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             pair,
         )
+        await cur.execute(
+            "SELECT id FROM dates WHERE kind = 'short' "
+            "AND (user_a, user_b) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))",
+            pair,
+        )
+        await forget_trailers(conn, [date_id for (date_id,) in await cur.fetchall()])
 
 
 # An AI persona's reply. Worker only: `persona_reply` calls the model.

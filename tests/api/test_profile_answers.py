@@ -506,3 +506,22 @@ async def test_models_load_once_and_off_the_event_loop():
     assert [r.clean for r in await guards.check(["a", "b"], kind="profile")] == ["a", "b"]
     await guards.check(["c"], kind="base")
     assert len(loads) == 1 and loads[0] is not threading.current_thread()
+
+
+async def test_a_refused_answer_is_not_echoed(client, db, consented):
+    """T15#2: the default 422 body carried the text that was typed."""
+    secret = "Zorvathi "
+    for path, body in (
+        ("prompts", p3(secret * 100)),
+        ("hot-takes", [secret * 100]),
+        ("share", {**SHARE, "work": {"on": True, "line": secret * 100}}),
+        ("basics", {**BASICS, "first_name": secret * 100}),
+        ("basics", {**BASICS, "birth_date": secret}),
+        ("basics", {**BASICS, "gender": secret}),
+        ("basics", {**BASICS, "age_min": secret}),
+    ):
+        response = await put(client, consented, path, body)
+        assert response.status_code == 422, path
+        errors = response.json()["detail"]
+        assert errors and all(e.keys() == {"type", "loc", "msg"} for e in errors)
+        assert secret.strip() not in response.text, path

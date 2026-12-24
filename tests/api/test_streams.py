@@ -362,6 +362,7 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
         async with http.stream("GET", "/events", headers=auth(token)) as response:
             stream = SseReader(response)
             await stream.connected()
+            assert await stream.ready() == old
             first = await push(pool, tester_id, payload={"n": 1})
             event = await stream.next_event()  # not `old`: no cursor means live only
         assert event["id"] == str(first) and "event" not in event
@@ -376,13 +377,31 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
         headers = {**auth(token), "Last-Event-ID": str(first)}
         async with http.stream("GET", "/events", headers=headers) as response:
             stream = SseReader(response)
+            assert await stream.ready() == first  # where it resumes, not the newest row
             replayed = [await stream.next_event() for _ in range(2)]
             fourth = await push(pool, tester_id, payload={"n": 4})
             replayed.append(await stream.next_event())
         assert [e["data"]["id"] for e in replayed] == [second, third, fourth]
 
         async with http.stream("GET", f"/events?after_id={old}", headers=auth(token)) as response:
-            assert (await SseReader(response).next_event())["data"]["id"] == first
+            stream = SseReader(response)
+            assert await stream.ready() == old
+            assert (await stream.next_event())["data"]["id"] == first
+
+
+async def test_ready_gives_a_position_before_the_first_event(live_url, pool, token, tester_id):
+    """T28#4: a phone that dropped before any event had no id to resume from, and lost what
+    was sent meanwhile."""
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with http.stream("GET", "/events", headers=auth(token)) as response:
+            stream = SseReader(response)
+            assert await stream.next_raw() == ["event: ready", "data: {}", "id: 0"]
+        missed = await push(pool, tester_id)
+        headers = {**auth(token), "Last-Event-ID": "0"}
+        async with http.stream("GET", "/events", headers=headers) as response:
+            stream = SseReader(response)
+            assert await stream.ready() == 0
+            assert (await stream.next_event())["data"]["id"] == missed
 
 
 async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
@@ -396,6 +415,7 @@ async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
     ):
         stream = SseReader(response)
         await stream.connected()
+        await stream.ready()
         assert await stream.next_raw() == PING_LINES
         assert await stream.next_raw() == PING_LINES
 
@@ -430,6 +450,8 @@ async def test_streams_end_with_their_session(
             streams = [SseReader(events), SseReader(turns)]
             for stream in streams:
                 await stream.connected()
+                if stream is streams[0]:
+                    await stream.ready()
                 assert await stream.next_raw() == PING_LINES
             if ended == "signed_out":
                 await db.execute("DELETE FROM sessions WHERE token = %s", (token,))
@@ -444,6 +466,35 @@ async def test_streams_end_with_their_session(
 
 async def test_events_need_a_session(client):
     assert (await client.get("/events")).status_code == 401
+    assert (await client.get("/activity")).status_code == 401
+
+
+async def test_activity_lists_ones_own_rows_newest_first(
+    client, live_url, pool, token, tester_id, make_users
+):
+    [other] = await make_users(1)
+    assert (await client.get("/activity", headers=auth(token))).json() == []
+    mine = [await push(pool, tester_id, payload={"n": n}) for n in range(3)]
+    await push(pool, other, payload={"n": 99})
+
+    listed = (await client.get("/activity", headers=auth(token))).json()
+    assert [row["id"] for row in listed] == mine[::-1]
+    assert listed[0].keys() == {"id", "kind", "payload", "created_at"}
+    assert (listed[0]["kind"], listed[0]["payload"]) == ("liked_you", {"n": 2})
+    newest = (await client.get("/activity?limit=2", headers=auth(token))).json()
+    assert newest == listed[:2]
+    for limit in (0, 101):
+        response = await client.get(f"/activity?limit={limit}", headers=auth(token))
+        assert response.status_code == 422
+
+    # Each is exactly what the stream sends for it.
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", "/events?after_id=0", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.ready()
+        assert [(await stream.next_event())["data"] for _ in mine] == listed[::-1]
 
 
 async def test_hub_single_listen_connection(app, live_url, pool, db, token, tester_id):
@@ -456,6 +507,7 @@ async def test_hub_single_listen_connection(app, live_url, pool, db, token, test
             streams.append(SseReader(response))
         for stream in streams:
             await stream.connected()
+            await stream.ready()
         assert await listen_backends(db) == 1
         assert app.state.hub.subscribers(f"user:{tester_id}") == 3
         activity_id = await push(pool, tester_id)
@@ -512,3 +564,52 @@ async def test_hub_reconnects_after_losing_its_connection(db, hub):
     async with asyncio.timeout(5):
         assert await queue.get() == {"ch": "user:7", "id": 3}
     assert await listen_backends(db) == 1
+
+
+async def test_hub_survives_an_unexpected_error(db, hub, monkeypatch, caplog):
+    """T18#3: anything but a psycopg.Error killed the listener, and every live stream went
+    silent until a restart."""
+    queue = hub.subscribe("user:7")
+    dispatch, failed = hub._dispatch, []
+
+    def fail_once(payload: str) -> None:
+        if not failed:
+            failed.append(payload)
+            raise RuntimeError("Asha said hello")
+        dispatch(payload)
+
+    monkeypatch.setattr(hub, "_dispatch", fail_once)
+    await notify(db, {"ch": "user:7", "id": 1})
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "resync": True}  # so nothing is missed
+    await notify(db, {"ch": "user:7", "id": 2})
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "id": 2}
+    assert await listen_backends(db) == 1
+    assert "RuntimeError" in caplog.text and "Asha" not in caplog.text
+
+
+async def test_hub_keeps_trying_when_reconnecting_fails_unexpectedly(db, hub, monkeypatch):
+    queue = hub.subscribe("user:7")
+    connect, failed = hub._connect, []
+
+    async def fail_once():
+        if not failed:
+            failed.append(True)
+            raise RuntimeError("no")
+        return await connect()
+
+    monkeypatch.setattr(hub, "_connect", fail_once)
+    await db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE application_name = 'pebblin-hub' AND datname = current_database()"
+    )
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "resync": True}
+    assert failed
+
+
+async def test_stopping_the_hub_still_cancels_its_task(hub):
+    async with asyncio.timeout(5):
+        await hub.stop()
+    assert hub._task.cancelled()

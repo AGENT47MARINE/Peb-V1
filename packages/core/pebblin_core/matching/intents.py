@@ -16,7 +16,7 @@ from pgvector import Vector
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
-from pebblin_core.activity import push
+from pebblin_core.activity import Tell, forget_trailers, push_all
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.jobs import Priority, enqueue
@@ -100,11 +100,8 @@ def _intent_for(
     return "sent_agent"
 
 
-async def _open_chat(
-    conn: AsyncConnection, a: int, b: int, tell: list[int]
-) -> tuple[int, bool]:
-    """(the pair's chat, whether it was opened just now). A new chat is announced to the
-    users in `tell`. Call with the pair locked."""
+async def _open_chat(conn: AsyncConnection, a: int, b: int) -> tuple[int, bool]:
+    """(the pair's chat, whether it was opened just now). Call with the pair locked."""
     low, high = sorted((a, b))
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
@@ -133,8 +130,6 @@ async def _open_chat(
         (row[0], icebreaker[0] if icebreaker else None),
     )
     (chat_id,) = await cur.fetchone()
-    for user_id in tell:
-        await push(conn, user_id, "chat_opened", {"chat_id": chat_id})
     return chat_id, True
 
 
@@ -173,8 +168,12 @@ async def act(
     action: Action,
     *,
     settings: Settings | None = None,
+    tells: list[Tell] | None = None,
 ) -> IntentResult:
     """Record what `actor` decided about `target`. Repeating a like changes nothing.
+
+    Whom it tells, it tells last. A caller with more to lock afterwards passes `tells`: the
+    pushes are added to it, and the caller makes them at its own end (`push_all`).
 
     - A pass is private: it marks the actor's open drop item acted, unlinked from its date,
       and tells no one. Each pass, repeated or not, starts the picks' window afresh.
@@ -226,10 +225,14 @@ async def act(
             return IntentResult(None, False)
 
         chat_id = None
+        told: list[Tell] = []
         if intent == "interested" and theirs == "interested":
-            real = [uid for uid in (actor, target) if not users[uid][1]]
-            chat_id, opened = await _open_chat(conn, actor, target, real)
+            chat_id, opened = await _open_chat(conn, actor, target)
             if opened:
+                told += [
+                    (uid, "chat_opened", {"chat_id": chat_id})
+                    for uid in (actor, target) if not users[uid][1]
+                ]
                 await start_premiere(conn, chat_id)  # unless either has AI dates off
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
@@ -239,7 +242,7 @@ async def act(
                 and not target_synthetic
                 and not await _passed_recently(conn, target, actor)
             ):
-                await push(conn, target, "liked_you", {"user_id": actor})
+                told.append((target, "liked_you", {"user_id": actor}))
         if target_synthetic and mine not in LIKES and theirs is None:
             mode = (settings or Settings()).synthetic_mode
             await enqueue(
@@ -255,6 +258,10 @@ async def act(
             and not await _passed_recently(conn, target, actor)
             and not await _has_short_date(conn, actor, target)
         )
+        if tells is None:
+            await push_all(conn, told)
+        else:
+            tells += told
         return IntentResult(chat_id, start)
 
 
@@ -300,7 +307,8 @@ async def persona_decides(
 async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
     """Block someone, in effect both ways: their chat closes, any date between them stops,
     their open drop items about each other are withdrawn, and neither can act on the other
-    again, and Watch together in their chat ends. The picks leave out blocked pairs.
+    again, Watch together in their chat ends, and "Trailer ready" for their date leaves both
+    feeds. The picks leave out blocked pairs.
     Nobody is told."""
     if blocker == blocked:
         raise ValueError("a user cannot block themselves")
@@ -336,6 +344,10 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
             "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
+        await cur.execute(
+            f"SELECT id FROM dates WHERE kind = 'short' AND (user_a, user_b) IN {_PAIR}", pair
+        )
+        await forget_trailers(conn, [date_id for (date_id,) in await cur.fetchall()])
 
 
 # What a reporter may report: something of each kind that they were shown.

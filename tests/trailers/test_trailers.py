@@ -9,6 +9,8 @@ from psycopg.types.json import Jsonb
 
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api.privacy import assert_no_private
+from pebblin_core.activity import push_all
+from pebblin_core.chat import unmatch
 from pebblin_core.dates.editor import Quote, TrailerDraft
 from pebblin_core.dates.runner import MAX_CARD_WAITS, start_date
 from pebblin_core.dates.trailers import enqueue_trailer, on_short_done, trailer_view
@@ -194,6 +196,35 @@ async def test_withdrawn_while_trailer_pending_publishes_nothing(
     assert await activity(db, a) == [] and await activity(db, b) == []
 
 
+async def unmatch_pair(pool, a: int, b: int) -> None:
+    """Ravi unmatches Asha."""
+    async with pool.connection() as conn:
+        await unmatch(conn, await open_chat(conn, a, b), b)
+
+
+@pytest.mark.parametrize("withdraw", [mode_change, block_pair, unmatch_pair])
+async def test_a_withdrawn_trailer_leaves_the_activity_feed(pool, db, person, withdraw):
+    """T22#4: "Trailer ready" stayed in Activity and led to a card without its trailer."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi", ai_mode="ask")
+    c = await person("Kiran")
+    d, other = await done_short_date(db, a, b), await done_short_date(db, a, c)
+    async with pool.connection() as conn:
+        await push_all(conn, [
+            (a, "trailer_ready", {"item_id": 1, "date_id": d}),
+            (b, "trailer_ready", {"item_id": 2, "date_id": d}),
+            (a, "trailer_ready", {"item_id": 3, "date_id": other}),
+            (a, "premiere_ready", {"date_id": d, "chat_id": 1}),  # not a trailer's row
+        ])
+
+    await withdraw(pool, a, b)
+
+    assert await activity(db, a) == [
+        ("trailer_ready", {"item_id": 3, "date_id": other}),
+        ("premiere_ready", {"date_id": d, "chat_id": 1}),
+    ]
+    assert await activity(db, b) == []
+
+
 async def test_already_chatting_stores_icebreaker_without_push(pool, db, pair, deps):
     a, b = pair
     d = await done_short_date(db, a, b)
@@ -307,6 +338,28 @@ async def test_a_dead_trailer_job_leaves_plain_cards(pool, db, person):
     assert await item_of(db, sent) == ("plain", d)
     assert await item_of(db, mirror) == ("plain", d)
     assert await trailer_row(db, d) is None
+    assert await activity(db, a) == [] and await activity(db, b) == []
+
+
+async def test_a_trailer_without_a_line_is_not_published(pool, db, person):
+    """T22#5: the editor's every quote was refused, and a "trailer" with no line in it was
+    shown and announced. The cards become plain instead."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi")
+    d = await done_short_date(db, a, b)
+    await set_intent(db, a, b, "sent_agent")
+    drop = await insert_drop(db, a, prepared=True, delivered=True)
+    sent = await insert_item(db, a, b, "preparing", d, drop_id=drop)
+    mirror = await insert_item(db, b, a, "preparing", d)
+    await short_done(pool, d)
+    made_up = Quote(turn=0, speaker="a", text="Nobody ever said these words on the date")
+    draft = DRAFT.model_copy(update={"best_lines": [made_up]})
+
+    assert await run_all(pool, worker(FakeLLM([draft, draft]))) == 1  # asked once more
+
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'trailer.write'") == [("done",)]
+    assert await trailer_row(db, d) is None
+    assert await item_of(db, sent) == ("plain", d)
+    assert await item_of(db, mirror) == ("plain", d)
     assert await activity(db, a) == [] and await activity(db, b) == []
 
 

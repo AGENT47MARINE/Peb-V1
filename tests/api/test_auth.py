@@ -28,6 +28,28 @@ async def test_a_nul_in_a_username_is_refused(client):
         assert response.status_code == 422
 
 
+@pytest.mark.parametrize("path", ["/auth/signup", "/auth/login"])
+@pytest.mark.parametrize("pin", ["98x7", "987654321987", 98765, ["98765"]])
+async def test_a_refused_pin_is_not_echoed(client, path, pin):
+    """T11#10: the default 422 body carried what was typed, the PIN included."""
+    response = await client.post(path, json={"username": "asha", "pin": pin})
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error.keys() == {"type", "loc", "msg"}
+    assert error["loc"][:2] == ["body", "pin"]
+    assert "98" not in response.text
+
+
+async def test_a_broken_json_body_is_not_echoed(client):
+    response = await client.post(
+        "/auth/signup", content=b'{"username": "asha", "pin": 9876',
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0].keys() == {"type", "loc", "msg"}
+    assert "9876" not in response.text and "asha" not in response.text
+
+
 async def test_a_json_body_over_64_kb_is_refused(client):
     """Final review C minor: only the photo uploads may send more."""
     padding = "x" * (64 * 1024)

@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from access_cases import Owned
 from helpers import all_
+from pebblin_core.activity import push
 from pebblin_core.dates.scenarios import make_spec
 
 
@@ -64,6 +65,13 @@ async def done_date(db, token, tester_id, make_users) -> Owned:
     """The tester's finished practice date with an AI persona: 8 turns."""
     [persona] = await make_users(1, is_synthetic=True)
     return Owned(token, {"date_id": await insert_date(db, "practice", tester_id, persona)})
+
+
+@pytest.fixture
+async def owned_activity(db, token, tester_id) -> Owned:
+    """The tester has one activity row."""
+    await push(db, tester_id, "liked_you", {"user_id": 1})
+    return Owned(token)
 
 
 @pytest.fixture
@@ -127,6 +135,12 @@ class SseReader:
             while (lines := await self._next_lines()) == PING_LINES:
                 pass
             return _event(lines)
+
+    async def ready(self) -> int:
+        """Wait for the activity stream's first event; return the position it carries."""
+        event = await self.next_event()
+        assert event == {"event": "ready", "id": event["id"], "data": {}}
+        return int(event["id"])
 
     async def next_raw(self) -> list[str]:
         """The lines of the next event, pings included, exactly as sent."""

@@ -60,7 +60,23 @@ async def jobs(db) -> list:
     return await all_(db, "SELECT kind, payload, priority, dedupe_key FROM jobs ORDER BY id")
 
 
+@pytest.mark.parametrize("missing", ["birth_date", "first_name", "gender"])
+async def test_a_build_before_basics_is_refused(client, db, token, uid, missing):
+    """T16#1: it used to answer 202, and the job then died on the missing birth date."""
+    await make_ready(db)
+    await db.execute(f"UPDATE users SET {missing} = NULL")
+
+    response = await client.post(
+        "/me/date-card/build", json={"provisional": False}, headers=auth(token)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Finish your basics first"}
+    assert await jobs(db) == []
+
+
 async def test_card_build_runs_in_worker_not_api(client, db, token, uid):
+    await make_ready(db)
     for _ in range(2):
         response = await client.post(
             "/me/date-card/build", json={"provisional": True}, headers=auth(token)
@@ -77,6 +93,7 @@ async def test_latest_card_or_404_while_building(client, db, token, uid):
     async def get():
         return await client.get("/me/date-card", headers=auth(token))
 
+    await make_ready(db)
     assert (await get()).status_code == 404
     await add_card(db, uid, 1, "Old.")
     await add_card(db, uid, 2, "New.")
@@ -86,6 +103,68 @@ async def test_latest_card_or_404_while_building(client, db, token, uid):
     assert (await get()).status_code == 404  # not the card that is being replaced
     await db.execute("UPDATE jobs SET status = 'done'")
     assert (await get()).status_code == 200
+
+
+async def test_a_dead_build_is_told_apart_from_one_still_running(client, db, token, uid):
+    """T16#2: both used to be a 404, so the app waited for ever on a dead build."""
+    await make_ready(db)
+
+    async def get():
+        return await client.get("/me/date-card", headers=auth(token))
+
+    async def build():
+        body = {"provisional": False}
+        response = await client.post("/me/date-card/build", json=body, headers=auth(token))
+        assert response.status_code == 202
+
+    async def end_as(status: str) -> None:
+        await db.execute(
+            "UPDATE jobs SET status = %s, updated_at = now() WHERE status = 'running'", (status,)
+        )
+
+    await add_card(db, uid, 1, "Before the build.")
+    await build()
+    assert (await get()).status_code == 404  # queued
+    await db.execute("UPDATE jobs SET status = 'running'")
+    assert (await get()).status_code == 404
+
+    # Dead: the older card is not the one that was asked for.
+    await end_as("dead")
+    failed = await get()
+    assert failed.status_code == 409
+    assert failed.json() == {
+        "detail": "We couldn't write your date card. Try again.", "state": "failed"
+    }
+
+    await build()  # the dead job does not hold the new one off, though it has the same key
+    assert await all_(db, "SELECT status, dedupe_key FROM jobs ORDER BY id") == [
+        ("dead", f"card:{uid}"), ("queued", f"card:{uid}"),
+    ]
+    assert (await get()).status_code == 404
+    await db.execute("UPDATE jobs SET status = 'running' WHERE status = 'queued'")
+    await add_card(db, uid, 2, "Rebuilt.")
+    await end_as("done")
+    assert (await get()).json()["style_summary"] == "Rebuilt."
+
+
+async def test_a_card_newer_than_the_dead_build_is_shown(client, db, token, uid):
+    """Another build, already running when the dead one was queued, finished after it."""
+    await make_ready(db)
+    await client.post("/me/date-card/build", json={"provisional": False}, headers=auth(token))
+    await db.execute("UPDATE jobs SET status = 'dead', updated_at = now()")
+    await add_card(db, uid, 1, "Newer.")
+    response = await client.get("/me/date-card", headers=auth(token))
+    assert response.status_code == 200
+    assert response.json()["style_summary"] == "Newer."
+
+
+async def test_another_users_dead_build_is_not_mine(client, db, token, uid, make_users):
+    [other] = await make_users(1)
+    await db.execute(
+        "INSERT INTO jobs (kind, payload, priority, status) VALUES ('card.build', %s, 22, 'dead')",
+        (json.dumps({"user_id": other, "provisional": False}),),
+    )
+    assert (await client.get("/me/date-card", headers=auth(token))).status_code == 404
 
 
 async def test_readiness_route(client, token):
