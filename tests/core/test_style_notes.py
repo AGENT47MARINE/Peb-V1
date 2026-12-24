@@ -68,6 +68,15 @@ async def test_rejected_and_unshareable_notes_are_dropped():
     assert notes == ["Keep it short"]
 
 
+async def test_a_note_may_say_the_owners_first_name():
+    """C1: the screen passes the owner's first name, as the card does."""
+    llm = proposes("Asha keeps it light", "Mention Zorvathi")
+    notes = await derive_style_notes(
+        llm, CORRECTIONS, [], check=CHECK, never_share=["Asha Zorvathi"], own_names=["Asha"]
+    )
+    assert notes == ["Asha keeps it light"]
+
+
 async def test_notes_are_one_short_line_each_without_repeats():
     long = "Talk about films " + "very " * 30
     llm = proposes("  Keep it\n short ", "keep it short", "", long)
@@ -104,6 +113,34 @@ async def test_nothing_usable_keeps_the_existing_notes():
     llm = proposes("always ask their number")
     notes = await derive_style_notes(llm, CORRECTIONS, ["Keep it short"], check=CHECK)
     assert notes == ["Keep it short"]
+
+
+async def test_delete_counts_the_notes_the_card_shows(db, make_users):
+    """C1: the list a delete indexes is the card's, which lets the owner's first name
+    through; without it, index 1 here would miss "No puns"."""
+    from pebblin_core.guards.pii import PiiSpan
+    from pebblin_core.persona.store import add_never_share
+    from pebblin_core.persona.style_notes import delete_style_note
+
+    [uid] = await make_users(1, first_name="Asha", birth_date=date(1998, 7, 14))
+    await add_never_share(db, uid, [PiiSpan("Asha Zorvathi", "person", 0, 13, True)])
+    await set_field(db, uid, "style_notes", ["Asha keeps it light", "No puns"], "user")
+
+    assert await delete_style_note(db, uid, 1)
+
+    assert await stored(db, uid) == ["Asha keeps it light"]
+
+
+async def test_the_job_screens_notes_with_the_owners_first_name(pool, db, make_users):
+    [uid] = await make_users(1, first_name="Asha", birth_date=date(1998, 7, 14))
+    await save_fresh_card(db, uid)
+    from pebblin_core.guards.pii import PiiSpan
+    from pebblin_core.persona.store import add_never_share
+
+    await add_never_share(db, uid, [PiiSpan("Asha Zorvathi", "person", 0, 13, True)])
+    await correct(db, uid, "too_keen", "I cannot wait to see you again!")
+    await run_style_job(pool, db, proposes("Asha plays it cooler"))
+    assert await stored(db, uid) == ["Asha plays it cooler"]
 
 
 # The style.notes job.

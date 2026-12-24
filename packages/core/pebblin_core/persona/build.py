@@ -147,7 +147,8 @@ async def _style_summary(llm: "LLM", inputs: dict, never_share: list[str]) -> st
         ],
     )
     summary = " ".join(reply.split()[:SUMMARY_WORDS])
-    return "" if leaks(summary, never_share) else summary
+    # Their own first name is theirs to say, as everywhere on the card (A31c).
+    return "" if leaks(summary, never_share, [inputs["first_name"] or ""]) else summary
 
 
 async def _reuse_latest(

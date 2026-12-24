@@ -129,6 +129,29 @@ async def test_a_card_answer_may_say_its_owners_first_name(client, db, token, dr
     ]
 
 
+async def test_a_possessive_never_share_word_hides_the_answer(
+    client, db, token, drop_tester, man
+):
+    """C2: "Zorvathi's" is the never-share surname, possessive; an everyday word of a
+    never-share address ("park") is not withheld."""
+    ravi = await man("Ravi")
+    await set_field(db, ravi, "prompts", [
+        {"prompt_id": "perfect_sunday", "answer": "Zorvathi's kitchen, every Sunday."},
+        {"prompt_id": "green_flag", "answer": "Walking in the park."},
+    ], "user")
+    await add_never_share(db, ravi, [
+        PiiSpan("Ravi Zorvathi", "person", 0, 13, True),
+        PiiSpan("Flat 4, Hiranandani Park, Powai", "address", 0, 31, True),
+    ])
+    await insert_item(db, drop_tester, ravi)
+
+    [item] = (await get_drop(client, token))["items"]
+
+    assert item["person"]["prompts"] == [
+        {"question": "A green flag I always notice", "answer": "Walking in the park."}
+    ]
+
+
 async def test_cards_not_to_show_are_hidden(client, db, token, drop_tester, man):
     await insert_drop(db, drop_tester, day=date.today() - timedelta(days=1))
     undelivered = await insert_drop(db, drop_tester, delivered=False)

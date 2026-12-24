@@ -91,7 +91,8 @@ async def refresh_user_vectors(conn: AsyncConnection, user_id: int, embedder: Em
         row = await cur.fetchone()
     summary = (row and row[0]) or ""
     # The card may be older than the latest never-share value.
-    texts = _texts(inputs, "" if leaks(summary, never_share) else summary)
+    own = [inputs["first_name"] or ""]  # theirs to say, as on the card (A31c)
+    texts = _texts(inputs, "" if leaks(summary, never_share, own) else summary)
     # No transaction is open while the model runs.
     filled = [text for text in texts if text]
     embedded = iter(await asyncio.to_thread(embedder.embed, filled) if filled else [])
