@@ -8,6 +8,8 @@ from psycopg_pool import AsyncConnectionPool
 from pebblin_core.config import Settings
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "db" / "migrations"
+POOL_SIZE = 16
+"""Enough for every open stream's short reads and a burst of requests (final review C-I2)."""
 _MIGRATION_LOCK = 0x9EBB11  # any constant; stops the API and the worker migrating at once
 
 
@@ -41,6 +43,8 @@ async def get_pool(settings: Settings) -> AsyncConnectionPool:
     # The vector type must exist before a pooled connection can register it.
     async with await AsyncConnection.connect(settings.database_url, autocommit=True) as conn:
         await migrate(conn)
-    pool = AsyncConnectionPool(settings.database_url, configure=_register_types, open=False)
+    pool = AsyncConnectionPool(
+        settings.database_url, max_size=POOL_SIZE, configure=_register_types, open=False
+    )
     await pool.open(wait=True)
     return pool

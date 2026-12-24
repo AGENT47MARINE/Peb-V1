@@ -8,12 +8,12 @@ stored as typed: spec §1 leaves their chat to report, block and unmatch.
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from pydantic import BaseModel, StringConstraints
 
-from pebblin_api.deps import Conn, CurrentUser
+from pebblin_api.deps import BriefUser, Conn, CurrentUser, connection
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_api.routes.me import _REJECTIONS, EntryRejected
 from pebblin_core.chat import MAX_BODY, ChatClosed, send_message, tell, tidy, unmatch
@@ -197,11 +197,13 @@ async def messages(
 
 @router.post("/{chat_id}/messages", status_code=201)
 async def post_message(
-    chat_id: int, body: NewMessage, user: CurrentUser, conn: Conn, guards: Guards
+    chat_id: int, body: NewMessage, user: BriefUser, guards: Guards, request: Request
 ) -> SentMessage:
     """409 once the chat is closed. To an AI persona, 422 `{field, message}` when the entry
-    checks refuse it."""
-    chat = await _chat(conn, chat_id, user.id)
+    checks refuse it. No pooled connection is held while the checks run (final review
+    C-I2): the chat is read on one connection and the message saved on another."""
+    async with connection(request) as conn:
+        chat = await _chat(conn, chat_id, user.id)
     if chat["status"] != "open":
         raise HTTPException(409, "This chat has ended")
     text, removed = body.body, []
@@ -213,13 +215,16 @@ async def post_message(
         if result.removed and not any(c.isalnum() for c in result.clean):
             raise EntryRejected("body", ". ".join(removal_notice(result.removed)))
         text, removed = result.clean, result.removed
-    try:
-        sent = await send_message(conn, chat_id, user.id, text)
-    except ChatClosed:  # closed while the checks ran
-        raise HTTPException(409, "This chat has ended") from None
-    await conn.commit()  # the message is saved before anyone hears of it
-    if sent.tell is not None:
-        await tell(conn, sent.tell, chat_id, sent.message_id)
+    async with connection(request) as conn:
+        try:
+            sent = await send_message(conn, chat_id, user.id, text)
+        except ChatClosed:  # closed while the checks ran
+            raise HTTPException(409, "This chat has ended") from None
+        except LookupError:  # gone with an account deleted meanwhile
+            raise HTTPException(404, "Chat not found") from None
+        await conn.commit()  # the message is saved before anyone hears of it
+        if sent.tell is not None:
+            await tell(conn, sent.tell, chat_id, sent.message_id)
     return SentMessage(
         id=sent.message_id,
         sender="me",

@@ -1,5 +1,7 @@
 """The API application. It never imports `pebblin_core.llm`."""
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -16,6 +18,8 @@ from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.store import limit_pillow
 from pebblin_core.winloop import use_selector_loop
 
+log = logging.getLogger(__name__)
+
 use_selector_loop()
 
 
@@ -23,9 +27,25 @@ async def _entry_rejected(request: Request, exc: me.EntryRejected) -> JSONRespon
     return JSONResponse({"field": exc.field, "message": exc.message}, status_code=422)
 
 
-def create_app(settings: Settings) -> FastAPI:
+async def _warm(app: FastAPI) -> None:
+    """Load the CPU models before the first request: a request that loaded them would hold
+    its pooled connection, and every other checked request its own, for the whole load
+    (final review C-I2). Off the event loop."""
+    # TODO(FW-A): a public load on NsfwClassifier; `_load` is idempotent and thread-safe.
+    for name, load in (("entry guards", app.state.guards.warm), ("nsfw", app.state.nsfw._load)):
+        try:
+            await asyncio.to_thread(load)
+        except Exception:  # as before, the first request that needs it loads it, or fails
+            log.exception("could not load the %s models at start", name)
+
+
+def create_app(settings: Settings, *, warm_models: bool = True) -> FastAPI:
+    """The API. `warm_models` loads the CPU models as it starts; tests turn it off."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if warm_models:
+            await _warm(app)
         app.state.pool = await get_pool(settings)  # applies pending migrations
         app.state.hub = EventHub(settings.database_url)  # the one LISTEN connection
         await app.state.hub.start()
@@ -40,7 +60,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.guards = EntryGuards()
     app.add_exception_handler(me.EntryRejected, _entry_rejected)
     limit_pillow(settings.max_photo_pixels)
-    app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # loads on first use
+    app.state.nsfw = NsfwClassifier(settings.data_dir / "models" / "hub")  # warmed at start
     app.add_middleware(UploadLimit)
     app.include_router(auth.router)
     app.include_router(me.router)
