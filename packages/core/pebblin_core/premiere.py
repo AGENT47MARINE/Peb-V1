@@ -32,7 +32,8 @@ from pebblin_core.dates.runner import (
     start_date,
 )
 from pebblin_core.dates.scenarios import Speaker, load_scenarios
-from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
+from pebblin_core.locks import lock_pair
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents
 from pebblin_core.persona.refresh import request_style_notes
 from pebblin_core.persona.store import never_share_for
@@ -191,7 +192,10 @@ def check_watchable(premiere: Premiere) -> None:
 async def start_premiere(conn: AsyncConnection, chat_id: int) -> int | None:
     """Start the open chat's premiere, unless either person has AI dates off. Returns the
     date's id, or None. Again for the same chat, it returns the premiere being made or
-    made; one that failed or was aborted no longer counts, so a new one starts (A29)."""
+    made; one that failed or was aborted no longer counts, so a new one starts (A29).
+
+    Call it holding the pair's lock, so a block or an unmatch either sees the new premiere
+    and aborts it, or has closed the chat before this reads it."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
         "SELECT m.user_a, m.user_b, bool_or(u.ai_mode = 'off') FROM chats c "
@@ -229,7 +233,9 @@ async def run_review(
 
     Saves the editor's default moments, question and hidden signals, marks the lines it
     flagged as invented, and tells both people it is ready (AI personas have no phone).
-    Until this commits, the app is shown none of the premiere's lines.
+    Until this commits, the app is shown none of the premiere's lines. A review that comes
+    back once the premiere is no longer done (the sweep failed it meanwhile) stores nothing
+    and tells nobody.
     """
     from pebblin_core.dates.editor import review_premiere
 
@@ -255,6 +261,12 @@ async def run_review(
     )
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
+        # The date's row first: failing the premiere updates it, so that cannot slip
+        # between this check and the writes.
+        await cur.execute("SELECT status FROM dates WHERE id = %s FOR NO KEY UPDATE", (date_id,))
+        row = await cur.fetchone()
+        if row is None or row[0] != "done":
+            return
         await cur.execute(
             "INSERT INTO premiere_reviews (date_id, default_moments, ask_in_person, signals) "
             "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
@@ -281,10 +293,28 @@ async def run_review(
 # --- premieres that fail, and the next try ---
 
 
+async def _review_dead(conn: AsyncConnection, payload: dict) -> None:
+    """The editor kept failing and the review job died: its premiere fails now, in the
+    job's own transaction, so the retry can start the next one."""
+    date_id = payload["date_id"]
+    cur = await conn.execute(
+        "UPDATE dates d SET status = 'failed', end_reason = 'no_review', ended_at = now() "
+        "WHERE d.id = %s AND d.kind = 'premiere' AND d.status = 'done' "
+        "AND NOT EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id)",
+        (date_id,),
+    )
+    if cur.rowcount:
+        log.warning("premiere %s failed: its review job died", date_id)
+
+
+DEAD_HOOKS["premiere.review"] = _review_dead
+
+
 async def fail_unreviewed(conn: AsyncConnection, now: datetime) -> list[int]:
     """Finished premieres whose review is not coming fail, so their chat can try again:
     no review saved, and no `premiere.review` job queued, running, or ended in the last
-    `REVIEW_GRACE`. A review job that died leaves its premiere here. Returns their ids."""
+    `REVIEW_GRACE`. A review job that dies fails its premiere itself; this is the backstop
+    for one that was lost. Returns their ids."""
     cutoff = now - REVIEW_GRACE
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
@@ -307,11 +337,15 @@ async def fail_unreviewed(conn: AsyncConnection, now: datetime) -> list[int]:
 async def retry_failed(conn: AsyncConnection, now: datetime) -> list[int]:
     """Open chats whose newest premiere failed at least `RETRY_AFTER` ago get a new one,
     until `MAX_FAILED` have failed. An aborted premiere is not tried again: only its
-    chat closing aborts it. Returns the new premieres' ids."""
+    chat closing aborts it. Returns the new premieres' ids.
+
+    Each chat's try runs in a transaction of its own that takes the pair's lock first, as
+    `block` and `unmatch` do, then checks again that the chat is open. A try that raises is
+    logged and the next chat's goes ahead."""
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
-            "SELECT c.id FROM chats c "
+            "SELECT c.id, m.user_a, m.user_b FROM chats c JOIN matches m ON m.id = c.match_id "
             "JOIN LATERAL (SELECT d.status, coalesce(d.ended_at, d.created_at) AS ended "
             "FROM dates d WHERE d.chat_id = c.id AND d.kind = 'premiere' "
             "ORDER BY d.id DESC LIMIT 1) newest ON true "
@@ -320,12 +354,19 @@ async def retry_failed(conn: AsyncConnection, now: datetime) -> list[int]:
             "AND d.kind = 'premiere' AND d.status = 'failed') < %s ORDER BY c.id",
             (now - RETRY_AFTER, MAX_FAILED),
         )
-        chats = [chat_id for (chat_id,) in await cur.fetchall()]
+        chats = await cur.fetchall()
     started = []
-    for chat_id in chats:  # each in a transaction of its own
-        async with conn.transaction():
-            if (date_id := await start_premiere(conn, chat_id)) is not None:
-                started.append(date_id)
+    for chat_id, a, b in chats:
+        try:
+            async with conn.transaction():
+                await lock_pair(conn, a, b)
+                date_id = await start_premiere(conn, chat_id)  # None once the chat closed
+        except Exception as exc:
+            # The class name only: a message can carry turn text.
+            log.warning("premiere retry for chat %s failed: %s", chat_id, type(exc).__name__)
+            continue
+        if date_id is not None:
+            started.append(date_id)
     return started
 
 

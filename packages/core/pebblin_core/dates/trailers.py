@@ -18,7 +18,8 @@ from pebblin_core.activity import push
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
 from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
 from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
-from pebblin_core.matching.intents import lock_pair, pair_ended
+from pebblin_core.locks import lock_pair
+from pebblin_core.matching.intents import pair_ended
 from pebblin_core.persona.card import DateCard
 from pebblin_core.persona.store import never_share_for
 

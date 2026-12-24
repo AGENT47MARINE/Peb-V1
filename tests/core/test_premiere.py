@@ -3,6 +3,7 @@ with reactions and a recap computed in code (spec 5.8)."""
 
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -15,6 +16,7 @@ from psycopg.types.json import Jsonb
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api.privacy import assert_no_private
 from pebblin_core import premiere
+from pebblin_core.chat import unmatch
 from pebblin_core.config import Settings
 from pebblin_core.dates.editor_models import InventedFact, Signals
 from pebblin_core.dates.engine import TurnGuards, TurnOutput
@@ -23,8 +25,9 @@ from pebblin_core.dates.scenarios import make_spec
 from pebblin_core.geo import snap
 from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import RegexPiiDetector
-from pebblin_core.jobs import Priority
+from pebblin_core.jobs import MAX_ATTEMPTS, Priority
 from pebblin_core.llm.fake import FakeLLM
+from pebblin_core.locks import lock_pair
 from pebblin_core.matching.intents import act, block
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents, on_consent_change
 from pebblin_core.premiere import (
@@ -172,13 +175,26 @@ async def invite(pool, date_id: int, user_id: int, now: datetime):
         return await premiere.invite(conn, date_id, user_id, now, **WINDOW)
 
 
-async def notes_during(coro) -> list[dict]:
-    """The NOTIFY messages on `premiere:*` channels sent while `coro` runs and commits."""
+async def notes_during(coro, prefix: str = "premiere:") -> list[dict]:
+    """The NOTIFY messages on `<prefix>*` channels sent while `coro` runs and commits."""
     async with await psycopg.AsyncConnection.connect(TEST_DSN, autocommit=True) as listener:
         await listener.execute("LISTEN pebblin")
         await coro
         notes = [json.loads(n.payload) async for n in listener.notifies(timeout=0.5)]
-    return [n for n in notes if n["ch"].startswith("premiere:")]
+    return [n for n in notes if n["ch"].startswith(prefix)]
+
+
+async def unmatch_chat(pool, chat_id: int, user_id: int) -> None:
+    async with pool.connection() as conn:
+        await unmatch(conn, chat_id, user_id)
+
+
+async def with_cards(db, date_id: int, a: int, b: int) -> None:
+    """Give an inserted premiere the date cards the editor reads."""
+    cards = [await save_fresh_card(db, uid) for uid in (a, b)]
+    await db.execute(
+        "UPDATE dates SET card_a_id = %s, card_b_id = %s WHERE id = %s", (*cards, date_id)
+    )
 
 
 # --- playback timing ---
@@ -343,6 +359,69 @@ async def test_a_review_runs_once(pool, db, people):
     async with pool.connection() as conn:
         await premiere.run_review(conn, date_id, FakeLLM([]), worker(FakeLLM([])).turn_guards)
     assert await activity(db, a) == []  # reviewed already: no model call, no push
+
+
+OLLAMA_DOWN = ConnectionError("Ollama refused the connection")
+
+
+async def test_a_dead_review_job_fails_the_premiere_at_once(pool, db, people):
+    """The editor stays unreachable, so the review job dies. Its premiere fails in the same
+    transaction, not 10 minutes later when the sweep would find it, so the retry can start
+    the next one."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    date_id = await insert_premiere(db, a, b, reviewed=False, chat_id=chat_id)
+    await with_cards(db, date_id, a, b)
+    await db.execute("UPDATE dates SET ended_at = now()")
+    async with pool.connection() as conn:
+        await premiere.on_premiere_done(conn, date_id)  # as saving the last turn queues it
+    editor = FakeLLM([OLLAMA_DOWN] * MAX_ATTEMPTS)
+
+    for _ in range(MAX_ATTEMPTS):  # skipping each back-off
+        await db.execute("UPDATE jobs SET run_after = now() WHERE status = 'queued'")
+        assert await run_once(pool, worker(editor), "test")
+
+    assert len(editor.calls) == MAX_ATTEMPTS
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'premiere.review'") == [("dead",)]
+    assert await all_(db, "SELECT status, end_reason FROM dates") == [("failed", "no_review")]
+    assert await all_(db, "SELECT date_id FROM premiere_reviews") == []
+    assert await activity(db, a) == [] and await activity(db, b) == []
+    later = datetime.now(UTC) + premiere.RETRY_AFTER + timedelta(minutes=1)
+    async with pool.connection() as conn:  # no sweep needed first
+        [retry] = await premiere.retry_failed(conn, later)
+    assert await all_(db, "SELECT id, status FROM dates WHERE id <> %s", (date_id,)) == [
+        (retry, "queued")
+    ]
+
+
+async def test_a_review_that_lands_after_the_sweep_stores_nothing(pool, db, people):
+    """The sweep fails the premiere while the editor is reading it: the review that comes
+    back afterwards is not saved, and nobody is told the premiere is ready."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    date_id = await insert_premiere(db, a, b, reviewed=False, chat_id=chat_id)
+    await with_cards(db, date_id, a, b)
+    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+
+    class SweptMeanwhile(FakeLLM):
+        async def generate_json(self, *args, **kwargs):
+            await premiere.fail_unreviewed(db, dt(601))
+            return await super().generate_json(*args, **kwargs)
+
+    llm = SweptMeanwhile([premiere_review_draft()] * 2)
+
+    async def review() -> None:
+        async with pool.connection() as conn:
+            await premiere.run_review(conn, date_id, llm, worker(llm).turn_guards)
+
+    notes = await notes_during(review())
+
+    assert llm.calls  # the editor did read it
+    assert await all_(db, "SELECT status, end_reason FROM dates") == [("failed", "no_review")]
+    assert await all_(db, "SELECT date_id FROM premiere_reviews") == []
+    assert await all_(db, "SELECT idx FROM date_turns WHERE flagged_invented") == []
+    assert await activity(db, a) == [] and await activity(db, b) == []
+    assert notes == []
 
 
 # --- Watch together ---
@@ -541,8 +620,60 @@ async def test_block_ends_watch_together_and_tells_nobody(pool, db, people, join
     assert await activity(db, a) == []
 
 
+async def test_unmatch_aborts_a_premiere_being_made(pool, db, people):
+    """Unmatching is final (spec 5.7): the premiere stops, and its date stream hears so."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    running = await insert_premiere(db, a, b, status="running", reviewed=False, chat_id=chat_id)
+
+    notes = await notes_during(unmatch_chat(pool, chat_id, b), prefix="date:")
+
+    assert await all_(db, "SELECT id, status FROM dates") == [(running, "aborted")]
+    assert notes == [{"ch": f"date:{running}", "status": "aborted"}]
+
+
+@pytest.mark.parametrize(("joined", "ended"), [(False, "lapsed"), (True, "done")])
+async def test_unmatch_ends_watch_together_and_tells_nobody(pool, db, people, joined, ended):
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    date_id = await insert_premiere(db, a, b, chat_id=chat_id)
+    session = await invite(pool, date_id, a, T0)
+    if joined:
+        await join_at(pool, session.id, b, dt(5))
+
+    notes = await notes_during(unmatch_chat(pool, chat_id, a))
+
+    assert [row[3] for row in await sessions(db)] == [ended]
+    assert notes == [{"ch": f"premiere:{date_id}", "session": session.id, "status": ended}]
+    await scheduler.tick_lapse(pool, worker(FakeLLM([])), dt(120))
+    assert await activity(db, b) == [  # no "you missed it" from someone who unmatched them
+        ("watch_invite", {"date_id": date_id, "session_id": session.id})
+    ]
+    assert await activity(db, a) == []
+
+
+async def test_unmatch_takes_turns_with_a_premiere_start(pool, db, people):
+    """A premiere started under the pair lock, as a chat's opening and the retry start it,
+    is not missed by an unmatch that came in meanwhile and left live in a closed chat."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+
+    async with pool.connection() as starter:
+        async with starter.transaction():
+            await lock_pair(starter, a, b)
+            date_id = await premiere.start_premiere(starter, chat_id)
+            unmatching = asyncio.create_task(unmatch_chat(pool, chat_id, a))
+            await asyncio.sleep(0.5)
+            assert not unmatching.done()  # it waits for the pair
+        await unmatching
+
+    assert await all_(db, "SELECT id, status FROM dates") == [(date_id, "aborted")]
+    assert await all_(db, "SELECT status FROM chats") == [("closed",)]
+
+
 async def test_an_invite_in_a_closed_chat_lapses_quietly(pool, db, people):
-    """As an unmatch leaves it until it closes the sessions itself (Task 24)."""
+    """Block and unmatch close the sessions themselves; any invite left in a closed chat
+    still lapses without a push."""
     a, b = await people(2)
     date_id = await insert_premiere(db, a, b)
     session = await invite(pool, date_id, a, T0)
@@ -668,6 +799,59 @@ async def test_no_retry_after_a_closed_chat_or_an_abort(pool, db, people, how):
     await scheduler.tick_premiere_retry(pool, worker(FakeLLM([])), dt(3600))
 
     assert await premiere_rows(db, chat_id) == [(status,)]
+
+
+async def failed_premiere_chats(db, users: list[int]) -> list[int]:
+    """An open chat for each two of `users`, whose premiere failed at T0."""
+    chats = []
+    for a, b in zip(users[::2], users[1::2]):
+        chats.append(chat_id := await open_chat(db, a, b))
+        await insert_premiere(db, a, b, status="failed", reviewed=False, chat_id=chat_id)
+    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    return chats
+
+
+async def test_a_retry_takes_turns_with_a_block(pool, db, people):
+    """A block holds the pair lock while it reads the pair's live dates and closes their
+    chat. The retry waits for it, then finds the chat closed: no premiere slips past."""
+    a, b = await people(2)
+    [chat_id] = await failed_premiere_chats(db, [a, b])
+
+    async def retry() -> list[int]:
+        async with pool.connection() as conn:
+            return await premiere.retry_failed(conn, dt(3600))
+
+    async with pool.connection() as blocker:
+        async with blocker.transaction():
+            await lock_pair(blocker, a, b)  # first, as `block` takes it
+            retrying = asyncio.create_task(retry())
+            await asyncio.sleep(0.5)
+            assert not retrying.done()  # it waits for the pair
+            await block(blocker, a, b)
+        assert await retrying == []
+
+    assert await premiere_rows(db, chat_id) == [("failed",)]
+
+
+async def test_one_failing_retry_does_not_stall_the_rest(pool, db, people, monkeypatch, caplog):
+    broken, fine = await failed_premiere_chats(db, await people(4))
+    start = premiere.start_premiere
+
+    async def start_or_raise(conn, chat_id: int) -> int | None:
+        if chat_id == broken:
+            raise RuntimeError("a turn's text")
+        return await start(conn, chat_id)
+
+    monkeypatch.setattr(premiere, "start_premiere", start_or_raise)
+    with caplog.at_level(logging.WARNING, logger="pebblin_core.premiere"):
+        async with pool.connection() as conn:
+            started = await premiere.retry_failed(conn, dt(3600))
+
+    assert await premiere_rows(db, broken) == [("failed",)]
+    assert await premiere_rows(db, fine) == [("failed",), ("queued",)]
+    assert len(started) == 1
+    assert f"chat {broken}" in caplog.text and "RuntimeError" in caplog.text
+    assert "a turn's text" not in caplog.text  # the class name only
 
 
 # --- reactions ---
