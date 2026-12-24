@@ -1,0 +1,697 @@
+"""The editor: a short date's trailer, a premiere's review, and the hidden signals.
+Worker-side only: it calls the language model.
+
+The model sees the two people only as "A" and "B": their first names are masked in the
+cards and in the lines, and put back into what it writes afterwards. It never sees an
+inner thought or a withheld line, and everything it writes or quotes passes the same
+output checks as a date turn."""
+
+import re
+from dataclasses import dataclass
+from functools import cache
+
+import spacy
+from pydantic import BaseModel
+
+# The output models live in a light module the API may import (A33); re-exported here.
+from pebblin_core.dates.editor_models import (
+    ICEBREAKER_MAX,
+    InventedFact,
+    PremiereReview,
+    Quote,
+    Signals,
+    Trailer,
+    TrailerResult,
+)
+from pebblin_core.dates.engine import StoredTurn, TurnGuards
+from pebblin_core.guards.injection import INJECTION_THRESHOLD
+from pebblin_core.guards.similarity import normalise
+from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
+from pebblin_core.llm.types import LLM, Message, Role
+from pebblin_core.persona.card import DateCard
+
+WITHHELD = "[message withheld]"
+FALLBACK_ICEBREAKER = "Hi! What did you make of our agents' date?"
+FALLBACK_ASK = "What would you like to ask each other that your agents didn't?"
+_NOTHING_SHARED = "Take a look at what they said."
+_MIN_QUOTE_WORDS = 2
+"""A one-word "quote" is a substring of almost any line, so it proves nothing."""
+_BANNED = re.compile(r"compatible|perfect|soulmate|%|\d", re.IGNORECASE)
+
+
+# --- model output ---
+
+
+class TrailerDraft(BaseModel):
+    """What the model returns for a short date, written about "A" and "B". Flags come
+    first, so the model decides what is invented before it picks lines."""
+
+    flags: list[InventedFact]
+    best_lines: list[Quote]
+    why_click: str
+    worth_knowing: str | None
+    icebreaker: str
+    signals: Signals
+
+
+class ReviewDraft(BaseModel):
+    """What the model returns for a premiere, written about "A" and "B"."""
+
+    flags: list[InventedFact]
+    default_moments: list[int]
+    ask_in_person: str
+    signals: Signals
+
+
+# --- prompts ---
+
+_SEES = """\
+You are the editor of a dating app. Two people's AI agents went on a date for them; each \
+agent spoke only from its person's card. Call the two people A and B, and nothing else. \
+Never start a sentence with the article "A": in your writing, A always means person A. \
+Lines shown as [message withheld] are hidden from you; never quote or pick them."""
+
+_FLAGS = """\
+- flags: every line where an agent states a fact about its own person that their card \
+doesn't support. Give the turn number, the speaker ("a" for A, "b" for B) and the claim in a \
+few words. Empty if there are none."""
+
+_SIGNALS = """\
+- signals: whole numbers from 1 to 5. reciprocity: questions and follow-ups both ways. \
+shared_ground: what they really have in common. humour_fit: whether their humour lands with \
+each other. friction_handled: how they handle a difference or an awkward moment."""
+
+_TRAILER_TASK = f"""\
+{_SEES}
+
+Write the trailer that A and B will both read, and rate the date. Reply in JSON with:
+{_FLAGS}
+- best_lines: the 3 best lines (fewer if the date has fewer good lines). Each has the turn \
+number, the speaker, and text copied word for word from that line; part of a line is fine. \
+Never quote a line you flagged.
+- why_click: 1 or 2 short sentences on why A and B might click, such as an interest on both \
+cards or a moment from the transcript. Every noun, activity and describing word you use must \
+be on both cards or in the transcript, and whatever you say they both share must show up for \
+each of them, on their own card or in their own lines. So don't describe their personalities, \
+values, humour or differences. No superlatives, no numbers and no percentages; never say \
+"compatible", "perfect" or "soulmate".
+- worth_knowing: one honest sentence about a real difference or a flat moment, or null if \
+nothing stood out. Never a judgement of a person.
+- icebreaker: a first message either of them could send the other, tied to a moment in the \
+date, at most {ICEBREAKER_MAX} characters. Just the message: no names, no "A:" or "B:" label, \
+no quotation marks.
+{_SIGNALS}"""
+
+_REVIEW_TASK = f"""\
+{_SEES}
+
+A and B will watch this date together. Review it and rate it. Reply in JSON with:
+{_FLAGS}
+- default_moments: the turn numbers of the 3 best moments, all different. Never a line you \
+flagged.
+- ask_in_person: one question, drawn from the date, that either of them could ask the other \
+in person. Just the question: no names, no "A:" or "B:" label.
+{_SIGNALS}"""
+
+_CARDS_TASK = f"""\
+You are the editor of a dating app. Call the two people A and B, and nothing else. From \
+their cards alone, rate how A and B might get on. Reply in JSON with:
+{_SIGNALS}"""
+
+# Sent with the one regeneration. They name the problem, never the offending text; only
+# why_click adds its unsupported words, each one checked first.
+_NOTES = {
+    "quotes": "Some best_lines were not copied word for word from the line of their turn, "
+    "or came from a withheld or flagged line. Copy each one exactly.",
+    "why_click": "why_click named things that are not on both cards and were not said on "
+    "the date, or broke a rule. Use only words that appear on both cards or in the transcript.",
+    "worth_knowing": "worth_knowing broke a rule: no contact details, private details or "
+    "unkind words. Write it again, or use null.",
+    "icebreaker": "The icebreaker broke a rule: no contact details, private details or "
+    f"unkind words, and at most {ICEBREAKER_MAX} characters. Write a new one.",
+    "moments": "default_moments must be 3 different turn numbers from the transcript, none "
+    "withheld or flagged.",
+    "ask_in_person": "ask_in_person broke a rule: no contact details, private details or "
+    "unkind words. Write a new question.",
+}
+
+
+def _render_card(card: DateCard, letter: str) -> str:
+    lines = [
+        f"Card of {letter}",
+        f"Age: {card.age_band}",
+        f"Lives in: {card.region}",
+        f"Interests: {', '.join(card.interests) or 'none listed'}",
+    ]
+    lines += [f"{p.question}: {p.answer}" for p in card.prompts]
+    lines += [f"Quick-fire: {q.as_text()}" for q in card.quickfire]
+    lines += [f"Pet peeve: {p}" for p in card.pet_peeves]
+    lines += [f"Hot take: {t}" for t in card.hot_takes]
+    lines += [f"Dealbreaker, {k}: {v}" for k, v in card.dealbreakers.items()]
+    lines += [f"Open topic, {k}: {v}" for k, v in card.topics.items()]
+    lines.append(f"Style: {card.style_summary}")
+    return "\n".join(lines)
+
+
+# --- names ---
+
+
+def _name_pattern(card_a: DateCard, card_b: DateCard) -> tuple[re.Pattern | None, dict[str, str]]:
+    """Each first name, and each word in it, matched whole and in any case."""
+    letters: dict[str, str] = {}
+    for card, letter in ((card_a, "A"), (card_b, "B")):
+        name = card.first_name.strip()
+        for variant in [name, *re.findall(r"\w{2,}", name)]:
+            letters.setdefault(variant.casefold(), letter)
+    if not letters:
+        return None, letters
+    alternatives = "|".join(re.escape(v) for v in sorted(letters, key=len, reverse=True))
+    return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE), letters
+
+
+def _mask(text: str, pattern: re.Pattern | None, letters: dict[str, str]) -> tuple[str, list[int]]:
+    """`text` with first names as their letters and line breaks as spaces, and for each
+    position of the result, plus one past its end, the matching position in `text`."""
+    out: list[str] = []
+    where: list[int] = []
+    last = 0
+    for m in pattern.finditer(text) if pattern else ():
+        out.append(text[last : m.start()])
+        where.extend(range(last, m.start()))
+        out.append(letters[m[0].casefold()])
+        where.append(m.start())
+        last = m.end()
+    out.append(text[last:])
+    where.extend(range(last, len(text) + 1))
+    return re.sub(r"[\r\n]", " ", "".join(out)), where
+
+
+_LETTER = re.compile(r"(?<![\w.'’-])([AB])(?![\w-])")
+_SENTENCE_START = re.compile(r"""(?:^|[.!?:]\s|\n|["“‘(])\s*$""")
+_PROBE = "Maya"
+"""Stands in for a sentence-initial "A" so the parser can tell a subject from an article."""
+_SUBJECT_DEPS = frozenset({"nsubj", "nsubjpass", "poss", "conj", "appos", "ROOT"})
+_ARTICLE_NEXT = frozenset({"NOUN", "PROPN", "ADJ", "NUM"})
+
+
+def _is_person(text: str, at: int) -> bool:
+    """Whether the "A" at `at` names person A rather than being the article (A15)."""
+    if not _SENTENCE_START.search(text[:at]):
+        return True  # mid-sentence, the article is written "a"
+    if not re.match(r"\s+\w", text[at + 1 :]):
+        return True  # "A," or "A's": an article is always followed by a word
+    probe = _nlp()(text[:at] + _PROBE + text[at + 1 :])
+    span = probe.char_span(at, at + len(_PROBE))
+    if span is None:
+        return True
+    token = span[0]
+    after = probe[token.i + 1 : token.i + 3]
+    if not after:
+        return True
+    if after[0].pos_ in _ARTICLE_NEXT:
+        return False
+    if len(after) == 2 and after[0].pos_ == "ADV" and after[1].pos_ == "ADJ":
+        return False  # "A very warm chat"
+    return token.dep_ in _SUBJECT_DEPS
+
+
+def _with_names(text: str, name_a: str, name_b: str) -> str:
+    """Puts the first names in place of the speaker letters, never the article."""
+
+    def swap(m: re.Match) -> str:
+        if m[1] == "B":
+            return name_b
+        return name_a if _is_person(text, m.start()) else m[0]
+
+    return _LETTER.sub(swap, text)
+
+
+# --- unsupported claims ---
+
+_NOT_CLAIMS = frozenset(
+    # About the date, a liking or a person in general. The fact is in what they're about,
+    # which is checked on its own: in "a soft spot for chai", only "chai" is a claim.
+    "thing lot bit kind sort way time day moment date conversation chat talk banter story "
+    "laugh joke question fan lover love taste spot interest sense ground vibe rhythm "
+    "person people guy pair couple type "
+    # Evaluative words, not facts about a person.
+    "same similar shared common mutual different other own good great nice fun lovely easy "
+    "real genuine interesting little big whole first next last new".split()
+)
+_CLOSED_CLASS = frozenset(
+    {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
+)
+_PAIR_WORDS = re.compile(
+    r"\b(?:both|you two|the two of you|each of you|neither|in common|common ground|mutual)\b",
+    re.IGNORECASE,
+)
+"""Words that make a clause about the pair: each claim in it must hold for each side. The
+verb "share", "shared" on a noun ("a shared love of chai") and the two first names joined
+("Asha and Ravi") do too (A33 e, e2)."""
+_VERBS = ("VERB", "AUX")
+_SUBJECTS = ("nsubj", "nsubjpass")
+_INSIDE = ("relcl", "acl", "csubj", "csubjpass")
+"""Clauses inside another, free relatives too ("what you both share is ..."): a pair word in
+one covers the clause it sits in (A33 b2, e2)."""
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+
+
+@cache
+def _nlp():
+    return spacy.load("en_core_web_sm", exclude=["ner"])
+
+
+def _card_facts(card: DateCard) -> str:
+    """What a card says about its person, as plain values: no labels, no prompt questions,
+    no dealbreaker codes, and only the chosen side of each quick-fire."""
+    chosen = [q.left if q.choice == "left" else q.right for q in card.quickfire]
+    topics = [k if v == "general" else f"{k}: {v}" for k, v in card.topics.items()]
+    facts = [
+        card.region, *card.interests, *(p.answer for p in card.prompts), *chosen,
+        *card.pet_peeves, *card.hot_takes, *topics, card.style_summary,
+    ]
+    return ".\n".join(facts)
+
+
+class _Evidence:
+    """The words of some texts, and their lemmas, so a plural matches its singular."""
+
+    def __init__(self, *texts: str):
+        text = "\n".join(texts)
+        self._words = set(normalise(text).split())
+        self._lemmas = {t.lemma_.lower() for t in _nlp()(text) if t.is_alpha}
+
+    def has(self, token) -> bool:
+        return token.lower_ in self._words or token.lemma_.lower() in self._lemmas
+
+
+def _is_gerund(token) -> bool:
+    """An -ing word used as a thing ("enjoy hiking"), not a verb in progress ("was singing")."""
+    return token.tag_ == "VBG" and not any(c.dep_ in ("aux", "auxpass") for c in token.children)
+
+
+def _describes(token) -> bool:
+    """A describing adjective: a predicate or a modifier, or joined to one ("vegetarian
+    and adventurous")."""
+    while token.dep_ == "conj" and token.head.i != token.i:
+        token = token.head
+    return token.dep_ in ("acomp", "amod")
+
+
+def _head_verb(token):
+    """The verb that governs `token`, or None. A pair word on a noun ("both of you") climbs
+    through the noun to its verb."""
+    while token.pos_ not in _VERBS:
+        if token.head.i == token.i:  # the root; spaCy makes a new Token on each access
+            return None
+        token = token.head
+    return token
+
+
+def _joins_names(token, names: set[str]) -> bool:
+    """A first name joined to the other one ("Asha and Ravi"): the pair, not one person."""
+    return (
+        token.lower_ in names
+        and token.dep_ != "poss"
+        and any(c.dep_ == "conj" and c.lower_ in names for c in token.children)
+    )
+
+
+def _about_one_person(verb, names: set[str]) -> bool:
+    """Whether `verb`'s subject names one person: a first name on its own, he or she. A
+    subject like "you", "who", "that" or a thing leaves the clause about the pair."""
+    return verb.pos_ in _VERBS and any(
+        c.dep_ in _SUBJECTS
+        and (c.lower_ in ("he", "she") or (c.lower_ in names and not _joins_names(c, names)))
+        for c in verb.children
+    )
+
+
+def _clause(verb, names: set[str]) -> set[int]:
+    """The token indices of `verb`'s clause: its subtree, less any clause inside it about one
+    person ("with Asha planning a trek")."""
+    kept: set[int] = set()
+    stack = [verb]
+    while stack:
+        token = stack.pop()
+        kept.add(token.i)
+        stack += [child for child in token.children if not _about_one_person(child, names)]
+    return kept
+
+
+def _is_inside(verb) -> bool:
+    """Whether `verb`'s clause sits inside the one above it. A reported clause counts only
+    after its head ("Asha says you both love cricket"): the parser also calls the first of
+    two clauses joined by a semicolon, dash or comma a complement of the second, and those
+    stay apart (A33 e2)."""
+    return verb.dep_ in _INSIDE or (verb.dep_ == "ccomp" and verb.i > verb.head.i)
+
+
+def _shared_modifier(token) -> bool:
+    """"shared" on a noun ("a shared love of cricket"), which the parser tags as an adjective
+    or as a verb."""
+    return token.lower_ == "shared" and token.dep_ == "amod"
+
+
+def _pair_clause(token, names: set[str]) -> set[int] | None:
+    """The clause a pair word governs, climbing out of a relative or reported clause to the
+    one it sits in ("cricket is something you both love"). A modifier's clause is the one
+    governing its noun. None when the parse gives no verb to hang it on."""
+    verb = _head_verb(token.head if _shared_modifier(token) else token)
+    while verb is not None and _is_inside(verb):
+        verb = _head_verb(verb.head)
+    return None if verb is None else _clause(verb, names)
+
+
+def _pair_scope(doc, names: set[str]) -> set[int]:
+    """The token indices that pair words govern: empty without one, the whole sentence when
+    the parse leaves one hanging (fail safe). `names` holds the words of both first names."""
+    anchors = []
+    for match in _PAIR_WORDS.finditer(doc.text):
+        span = doc.char_span(match.start(), match.end(), alignment_mode="expand")
+        anchors.append(span.root if span is not None else None)
+    anchors += [t for t in doc if _joins_names(t, names)]
+    anchors += [
+        t for t in doc
+        if _shared_modifier(t)
+        or (t.lemma_.lower() == "share" and t.pos_ == "VERB" and not _about_one_person(t, names))
+    ]
+    scope: set[int] = set()
+    for anchor in anchors:
+        clause = _pair_clause(anchor, names) if anchor is not None else None
+        if clause is None:
+            return set(range(len(doc)))
+        scope |= clause
+    return scope
+
+
+def _claims(doc, skip: set[str]) -> list:
+    """Every word that states a fact: nouns and proper nouns (each word of a compound on
+    its own), gerunds, and describing adjectives. Not pronouns (A15), names or stop words."""
+
+    def is_claim(token) -> bool:
+        if not token.is_alpha or token.lower_ in skip:
+            return False
+        if token.lower_ in _NOT_CLAIMS or token.lemma_.lower() in _NOT_CLAIMS:
+            return False
+        if token.pos_ in ("NOUN", "PROPN") or _is_gerund(token):
+            return True
+        if token.pos_ == "ADJ":
+            return _describes(token)
+        # The small model sometimes tags a place name as a verb.
+        return token.is_title and not token.is_sent_start and token.pos_ not in _CLOSED_CLASS
+
+    return [token for token in doc if is_claim(token)]
+
+
+def unsupported_claims(
+    why_click: str, card_a: DateCard, card_b: DateCard, turns: list[StoredTurn]
+) -> list[str]:
+    """The claim words of `why_click` (nouns, gerunds, describing adjectives) without
+    support, case-insensitively and singular or plural. A word is supported when it is on
+    both cards or in the transcript; in a clause about the pair ("both", "you two", "each
+    of you", "the two of you", "neither", "in common", "common ground", "mutual", "share",
+    "shared", "Asha and Ravi"), it must be on each side's own card or in its own lines. A
+    sub-clause leaves the pair only when its subject names one person (A33 b2); so does a
+    one-person clause joined on by a semicolon, dash or comma (A33 e2). Whether the word is meant the same way ("you both hate chai") is
+    not checked."""
+    names = {w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)}
+    skip = {"a", "b"} | names
+    card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}
+    said = {s: _Evidence(*(t.response for t in turns if t.speaker == s)) for s in ("a", "b")}
+
+    def supported(token, each_side: bool) -> bool:
+        if each_side:
+            return all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
+        both_cards = card["a"].has(token) and card["b"].has(token)
+        return both_cards or said["a"].has(token) or said["b"].has(token)
+
+    found: list[str] = []
+    for sentence in _sentences(why_click):
+        doc = _nlp()(sentence)
+        paired = _pair_scope(doc, names)
+        for token in _claims(doc, skip):
+            if not supported(token, token.i in paired) and token.text not in found:
+                found.append(token.text)
+    return found
+
+
+# --- the date as the editor handles it ---
+
+
+@dataclass(frozen=True)
+class _Line:
+    turn: StoredTurn
+    shown: str
+    where: list[int]
+    """Position in `shown` to position in the turn's response."""
+
+
+class _Date:
+    def __init__(
+        self,
+        turns: list[StoredTurn],
+        card_a: DateCard,
+        card_b: DateCard,
+        guards: TurnGuards,
+        never_share: list[str],
+    ):
+        self.turns = {t.idx: t for t in turns}
+        self.card_a, self.card_b = card_a, card_b
+        self._guards = guards
+        self._never_share = never_share
+        self._pattern, self._letters = _name_pattern(card_a, card_b)
+        self.lines = {t.idx: _Line(t, *self._mask(t.response)) for t in turns}
+        # withheld_input on turn t hides line t-1. No turn follows the last line, so it
+        # was never classified: that is done here.
+        self.hidden = {t.idx - 1 for t in turns if t.withheld_input}
+        if turns and guards.injection.score(turns[-1].response) >= INJECTION_THRESHOLD:
+            self.hidden.add(turns[-1].idx)
+
+    def _mask(self, text: str) -> tuple[str, list[int]]:
+        return _mask(text, self._pattern, self._letters)
+
+    def messages(self, task: str) -> list[Message]:
+        transcript = [
+            f"{i} {line.turn.speaker.upper()}: {WITHHELD if i in self.hidden else line.shown}"
+            for i, line in sorted(self.lines.items())
+        ]
+        content = "\n\n".join([
+            self._mask(_render_card(self.card_a, "A"))[0],
+            self._mask(_render_card(self.card_b, "B"))[0],
+            "Transcript (turn number, speaker, line):\n" + "\n".join(transcript),
+        ])
+        return [{"role": "system", "content": task}, {"role": "user", "content": content}]
+
+    def text_ok(self, text: str) -> bool:
+        """The output checks of a date turn, against both people's never-share lists."""
+        return (
+            self._guards.checker.check(text, self._never_share).ok
+            and self._guards.toxicity.score(text) < TOXICITY_THRESHOLD
+        )
+
+    def named(self, text: str) -> str:
+        return _with_names(text, self.card_a.first_name, self.card_b.first_name)
+
+    def flags(self, drafted: list[InventedFact]) -> list[InventedFact]:
+        """Flags on real turns, with each turn's own speaker."""
+        return [
+            f.model_copy(update={"speaker": self.turns[f.turn].speaker})
+            for f in drafted
+            if f.turn in self.turns
+        ]
+
+    def allowed(self, flags: list[InventedFact]) -> list[int]:
+        """Turns that may be quoted or picked: neither withheld nor flagged."""
+        flagged = {f.turn for f in flags}
+        return [i for i in sorted(self.turns) if i not in self.hidden and i not in flagged]
+
+    def quote(self, drafted: Quote, allowed: list[int]) -> Quote | None:
+        """The quote in its line's own words, or None if it is not one."""
+        if drafted.turn not in allowed:
+            return None
+        text = drafted.text.strip()
+        line = self.lines[drafted.turn]
+        match = re.search(re.escape(text), line.shown, re.IGNORECASE)
+        if len(text.split()) < _MIN_QUOTE_WORDS or match is None:
+            return None
+        said = line.turn.response[line.where[match.start()] : line.where[match.end()]]
+        if not self.text_ok(said):
+            return None
+        return Quote(turn=drafted.turn, speaker=line.turn.speaker, text=said)
+
+    def why_click(self, drafted: str, allowed: list[int]) -> tuple[str | None, str | None]:
+        """The supported sentences, at most two, or None; and a retry note if any were cut."""
+        evidence = [self.turns[i] for i in allowed]
+        sentences = _sentences(self.named(drafted))
+        kept: list[str] = []
+        unsupported: list[str] = []
+        for sentence in sentences:
+            words = unsupported_claims(sentence, self.card_a, self.card_b, evidence)
+            unsupported += [w for w in words if w not in unsupported]
+            if not words and not _BANNED.search(sentence) and self.text_ok(sentence):
+                kept.append(sentence)
+        if sentences and len(kept) == len(sentences):
+            return " ".join(kept[:2]), None
+        # The words give the model something to change; each passes the checks first.
+        listed = [w for w in unsupported if self.text_ok(w)]
+        note = _NOTES["why_click"] + (f" Not supported: {', '.join(listed)}." if listed else "")
+        return " ".join(kept[:2]) or None, note
+
+    def fallback_why_click(self) -> str:
+        theirs = {i.casefold() for i in self.card_b.interests}
+        for interest in self.card_a.interests:
+            line = f"You both mentioned {interest}."
+            if interest.casefold() in theirs and not _BANNED.search(line) and self.text_ok(line):
+                return line
+        return _NOTHING_SHARED
+
+    def written(self, drafted: str | None, max_chars: int | None = None) -> str | None:
+        """Model-written text with the names in, or None if it is empty or fails a check."""
+        if drafted is None or not drafted.strip():
+            return None
+        text = self.named(drafted.strip())
+        if (max_chars is not None and len(text) > max_chars) or not self.text_ok(text):
+            return None
+        return text
+
+
+def _retry(messages: list[Message], notes: list[str]) -> list[Message]:
+    """The same prompt with notes on what to fix. The draft is not sent back: the prompt
+    holds only what the editor built, and the checked words of a why_click note."""
+    last = messages[-1]
+    added = "\n".join(notes)
+    return [*messages[:-1], {**last, "content": f"{last['content']}\n\nLast time: {added}"}]
+
+
+# --- trailer ---
+
+
+def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list[str]]:
+    """The draft repaired, and notes on what a regeneration should fix."""
+    problems: dict[str, str] = {}
+    flags = date.flags(draft.flags)
+    allowed = date.allowed(flags)
+
+    quotes: list[Quote] = []
+    for drafted in draft.best_lines:
+        quote = date.quote(drafted, allowed)
+        if quote is None:
+            problems["quotes"] = _NOTES["quotes"]
+        elif quote not in quotes:
+            quotes.append(quote)
+
+    why_click, note = date.why_click(draft.why_click, allowed)
+    if note:
+        problems["why_click"] = note
+    worth_knowing = date.written(draft.worth_knowing)
+    if worth_knowing is None and (draft.worth_knowing or "").strip():
+        problems["worth_knowing"] = _NOTES["worth_knowing"]
+    icebreaker = date.written(draft.icebreaker, ICEBREAKER_MAX)
+    if icebreaker is None:
+        problems["icebreaker"] = _NOTES["icebreaker"]
+
+    trailer = Trailer(
+        best_lines=quotes[:3],
+        why_click=why_click or date.fallback_why_click(),
+        worth_knowing=worth_knowing,
+        icebreaker=icebreaker or FALLBACK_ICEBREAKER,
+    )
+    return TrailerResult(trailer=trailer, flags=flags, signals=draft.signals), list(
+        problems.values()
+    )
+
+
+async def write_trailer(
+    llm: LLM,
+    turns: list[StoredTurn],
+    card_a: DateCard,
+    card_b: DateCard,
+    *,
+    guards: TurnGuards,
+    ns_a: list[str],
+    ns_b: list[str],
+) -> TrailerResult:
+    """A short date's trailer. A draft with a bad quote or claim is regenerated once, then
+    repaired: bad quotes dropped, unsupported sentences cut, failed text replaced."""
+    date = _Date(turns, card_a, card_b, guards, [*ns_a, *ns_b])
+    messages = date.messages(_TRAILER_TASK)
+    draft = await llm.generate_json(Role.EDITOR, messages, TrailerDraft)
+    result, problems = _edit_trailer(date, draft)
+    if problems:
+        draft = await llm.generate_json(Role.EDITOR, _retry(messages, problems), TrailerDraft)
+        result, _ = _edit_trailer(date, draft)
+    return result
+
+
+# --- premiere review ---
+
+
+def _edit_review(date: _Date, draft: ReviewDraft) -> tuple[PremiereReview, list[str]]:
+    problems: dict[str, str] = {}
+    flags = date.flags(draft.flags)
+    allowed = date.allowed(flags)
+
+    moments: list[int] = []
+    for turn in draft.default_moments:
+        if turn in allowed and turn not in moments:
+            moments.append(turn)
+        else:
+            problems["moments"] = _NOTES["moments"]
+    if len(moments) < min(3, len(allowed)):
+        problems["moments"] = _NOTES["moments"]
+    moments = (moments + [i for i in allowed if i not in moments])[:3]
+
+    ask = date.written(draft.ask_in_person)
+    if ask is None:
+        problems["ask_in_person"] = _NOTES["ask_in_person"]
+
+    review = PremiereReview(
+        default_moments=moments,
+        ask_in_person=ask or FALLBACK_ASK,
+        flags=flags,
+        signals=draft.signals,
+    )
+    return review, list(problems.values())
+
+
+async def review_premiere(
+    llm: LLM,
+    turns: list[StoredTurn],
+    card_a: DateCard,
+    card_b: DateCard,
+    *,
+    guards: TurnGuards,
+    ns_a: list[str],
+    ns_b: list[str],
+) -> PremiereReview:
+    """The editor's one read of a premiere: flags, three default moments and the "ask them
+    in person" question. Regenerated once on a problem, then repaired."""
+    date = _Date(turns, card_a, card_b, guards, [*ns_a, *ns_b])
+    messages = date.messages(_REVIEW_TASK)
+    draft = await llm.generate_json(Role.EDITOR, messages, ReviewDraft)
+    review, problems = _edit_review(date, draft)
+    if problems:
+        draft = await llm.generate_json(Role.EDITOR, _retry(messages, problems), ReviewDraft)
+        review, _ = _edit_review(date, draft)
+    return review
+
+
+# --- cards only ---
+
+
+async def rate_cards_only(llm: LLM, card_a: DateCard, card_b: DateCard) -> Signals:
+    """The hidden ratings from the two cards alone, for the card-only ablation."""
+    pattern, letters = _name_pattern(card_a, card_b)
+    content = "\n\n".join(
+        _mask(_render_card(card, letter), pattern, letters)[0]
+        for card, letter in ((card_a, "A"), (card_b, "B"))
+    )
+    messages: list[Message] = [
+        {"role": "system", "content": _CARDS_TASK},
+        {"role": "user", "content": content},
+    ]
+    return await llm.generate_json(Role.EDITOR, messages, Signals)
