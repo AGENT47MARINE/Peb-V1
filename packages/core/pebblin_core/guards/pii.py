@@ -2,10 +2,11 @@
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
-from pebblin_core.config import Settings
 from pebblin_core.guards.places import PLACES
+from pebblin_core.models import hub_cache, snapshot_dir
 
 PiiKind = Literal["phone", "email", "handle", "url", "address", "person", "org"]
 CONTACT_KINDS = frozenset({"phone", "email", "handle", "url", "address"})
@@ -209,25 +210,24 @@ def _load_analyzer():
     return AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
 
 
-def _load_gliner(device: str):
+def _load_gliner(device: str, data_dir: Path | None = None):
+    """GLiNER from the folder of its pinned snapshot. Given the model id, GLiNER would ask
+    the Hub for the whole repo, with 1.2 GB of unused ONNX weights."""
     from gliner import GLiNER
-    from huggingface_hub import snapshot_download
 
-    # Given the model id, GLiNER fetches the whole repo, with 1.2 GB of unused ONNX weights.
-    path = snapshot_download(
-        GLINER_MODEL,
-        cache_dir=Settings().data_dir / "models" / "hub",
-        allow_patterns=["*.json", "pytorch_model.bin", "spm.model"],
-    )
-    return GLiNER.from_pretrained(path, map_location=device)
+    path = snapshot_dir(GLINER_MODEL, hub_cache(data_dir))
+    return GLiNER.from_pretrained(str(path), local_files_only=True, map_location=device)
 
 
 class MlPiiDetector:
-    """Presidio plus GLiNER. `analyzer` and `gliner` replace the loaded models in tests."""
+    """Presidio plus GLiNER. `analyzer` and `gliner` replace the loaded models in tests.
+    GLiNER loads from `<data_dir>/models/hub`, or with no `data_dir` from `HF_HOME`."""
 
-    def __init__(self, device: str = "cpu", *, analyzer=None, gliner=None):
+    def __init__(
+        self, device: str = "cpu", *, analyzer=None, gliner=None, data_dir: Path | None = None
+    ):
         self._analyzer = analyzer or _load_analyzer()
-        self._gliner = gliner or _load_gliner(device)
+        self._gliner = gliner or _load_gliner(device, data_dir)
 
     def find(self, text: str) -> list[PiiSpan]:
         # Email and URL recognisers are left out: regex covers them, and Presidio's

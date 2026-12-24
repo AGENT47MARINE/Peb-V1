@@ -13,6 +13,7 @@ from psycopg import AsyncConnection
 from pebblin_api.app import create_app
 from pebblin_core.config import Settings
 from pebblin_core.db import migrate
+from pebblin_core.models import force_offline
 from pebblin_core.winloop import use_selector_loop
 
 
@@ -29,8 +30,10 @@ def run(argv: list[str] | None = None) -> None:
     parser.add_argument("--migrate-only", action="store_true", help="apply migrations and exit")
     args = parser.parse_args(argv)
 
-    use_selector_loop()
     settings = Settings()
+    # First: the app loads its CPU models after this, and they must never reach the Hub.
+    force_offline(settings.data_dir)
+    use_selector_loop()
     if args.migrate_only:
         asyncio.run(_migrate(settings))
         return

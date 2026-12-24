@@ -6,13 +6,16 @@ from threading import Lock
 
 from PIL import Image
 
+from pebblin_core.models import HF_REVISIONS
+
 NSFW_MODEL = "Falconsai/nsfw_image_detection"
 NSFW_THRESHOLD = 0.8
 
 
 class NsfwClassifier:
     def __init__(self, cache_dir: Path | None = None) -> None:
-        """`cache_dir` is where the model is cached; None leaves it to `HF_HOME`."""
+        """`cache_dir` is where the model is cached; None leaves it to `HF_HOME`. The pinned
+        snapshot is loaded on first use and never downloaded."""
         self._cache_dir = cache_dir
         self._model = None
         self._processor = None
@@ -24,13 +27,14 @@ class NsfwClassifier:
                 return
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
-            self._processor = AutoImageProcessor.from_pretrained(
-                NSFW_MODEL, cache_dir=self._cache_dir
-            )
+            pinned = {
+                "cache_dir": self._cache_dir,
+                "revision": HF_REVISIONS[NSFW_MODEL],
+                "local_files_only": True,
+            }
+            self._processor = AutoImageProcessor.from_pretrained(NSFW_MODEL, **pinned)
             self._model = (
-                AutoModelForImageClassification.from_pretrained(
-                    NSFW_MODEL, cache_dir=self._cache_dir
-                )
+                AutoModelForImageClassification.from_pretrained(NSFW_MODEL, **pinned)
                 .to("cpu")
                 .eval()
             )
@@ -46,7 +50,11 @@ class NsfwClassifier:
             probabilities = self._model(**inputs).logits.softmax(-1)[0]
         # By id2label: this model's config.json stores the label2id numbers as strings.
         labels = self._model.config.id2label
-        return next(probabilities[i].item() for i, label in labels.items() if label == "nsfw")
+        nsfw = next((i for i, label in labels.items() if label == "nsfw"), None)
+        if nsfw is None:
+            # A StopIteration here would escape asyncio.to_thread as a baffling error.
+            raise RuntimeError(f"{NSFW_MODEL} has no 'nsfw' label: {sorted(labels.values())}")
+        return probabilities[nsfw].item()
 
     def is_nsfw(self, img: bytes) -> bool:
         return self.score(img) >= NSFW_THRESHOLD

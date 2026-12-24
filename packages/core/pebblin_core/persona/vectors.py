@@ -14,7 +14,7 @@ from pgvector import Vector
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
-from pebblin_core.config import Settings
+from pebblin_core.models import HF_REVISIONS, hub_cache
 from pebblin_core.persona.build import card_inputs, leaks
 from pebblin_core.persona.store import load_prompts
 
@@ -35,8 +35,10 @@ class BgeM3Embedder:
     """bge-m3: 1024 dimensions, unit length."""
 
     def __init__(self, device: str = "cpu", data_dir: Path | None = None) -> None:
+        """Loads, on first use, the pinned snapshot from `<data_dir>/models/hub`, or with no
+        `data_dir` from `HF_HOME`. Never downloads."""
         self._device = device
-        self._cache_dir = (data_dir or Settings().data_dir) / "models" / "hub"
+        self._cache_dir = hub_cache(data_dir)
         self._model = None
         self._lock = Lock()
 
@@ -47,7 +49,11 @@ class BgeM3Embedder:
             from sentence_transformers import SentenceTransformer
 
             self._model = SentenceTransformer(
-                BGE_MODEL, device=self._device, cache_folder=str(self._cache_dir)
+                BGE_MODEL,
+                device=self._device,
+                cache_folder=str(self._cache_dir),
+                revision=HF_REVISIONS[BGE_MODEL],
+                local_files_only=True,
             )
 
     def embed(self, texts: list[str]) -> list[list[float]]:

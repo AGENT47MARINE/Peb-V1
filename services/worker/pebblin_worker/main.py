@@ -14,6 +14,7 @@ from pebblin_core.dates.runner import recover_dates
 from pebblin_core.db import get_pool
 from pebblin_core.jobs import claim_next, complete, fail
 from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.models import force_offline
 from pebblin_core.persona.vectors import BgeM3Embedder
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import SiglipShortlister
@@ -69,8 +70,7 @@ async def _tick_loop(pool: AsyncConnectionPool, deps: Deps) -> None:
         await asyncio.sleep(TICK_SECONDS)
 
 
-async def main() -> None:
-    settings = Settings()
+async def main(settings: Settings) -> None:
     pool = await get_pool(settings)
     cpu_models = CpuModels(
         nsfw=NsfwClassifier(settings.data_dir / "models" / "hub"),
@@ -94,10 +94,12 @@ async def main() -> None:
 
 
 def run() -> None:
+    settings = Settings()
+    force_offline(settings.data_dir)  # first: before any model library reads the variables
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     use_selector_loop()
     try:
-        asyncio.run(main())
+        asyncio.run(main(settings))
     except KeyboardInterrupt:
         log.info("worker stopped")
 

@@ -1056,4 +1056,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from pebblin_core.models import force_offline
+
+    force_offline(Settings().data_dir)  # the CPU models load from disk, never the Hub
     main()
