@@ -1,0 +1,512 @@
+"""Chat between two matched people, and an AI persona's replies in its chats.
+
+People type every message themselves. What they send an AI persona becomes model input, so
+the route runs the entry checks on it first; between two people a message is stored as typed.
+An AI persona's reply is written in the worker and passes the same checks as a date turn,
+against both people's never-share lists, before it is stored.
+
+The API imports this module, so it never imports `pebblin_core.llm` at import time (A10):
+the code that calls the model imports what it needs when it runs.
+
+`send_message`, `unmatch` and storing a reply each run in a transaction block: a savepoint
+when the caller already has a transaction open, else a transaction of their own that they
+commit. They lock the chat's row, so a chat's messages and its closing take turns.
+"""
+
+import logging
+import random
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import cache
+from typing import TYPE_CHECKING
+
+from psycopg import AsyncConnection
+from psycopg.rows import tuple_row
+from pydantic import BaseModel, Field
+
+from pebblin_core.activity import push
+from pebblin_core.dates.prompts import RULES, _merge_users, _quote, render_card
+from pebblin_core.dates.runner import LIVE, abort_date
+from pebblin_core.guards.similarity import jaccard
+from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
+from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.matching.intents import OPEN_ITEMS
+from pebblin_core.persona.card import DateCard
+from pebblin_core.persona.store import never_share_for
+
+if TYPE_CHECKING:
+    from pebblin_core.dates.engine import Scorer
+    from pebblin_core.guards.output import OutputChecker
+    from pebblin_core.llm.types import LLM, Message
+
+log = logging.getLogger(__name__)
+
+MAX_BODY = 1000
+MAX_LINE_BREAKS = 20
+"""More line breaks only slow the address detector, which scans back from each PIN code."""
+HISTORY = 20
+"""The latest messages a persona reads before it replies, so its prompt fits the context."""
+REPLY_SECONDS = (2, 8)
+READING_CHARS_PER_SECOND = 40
+
+ADMISSION = "I'm an AI persona — this chat is practice."
+"""How a persona answers when asked whether it is an AI. The owner may reword it."""
+
+# A persona keeps the chat in the app: it never swaps contact details or makes plans to
+# meet. The output checker finds the details themselves; these find the offers.
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+# A time to meet. "on Sunday" is a plan; "on Sundays" is a habit, so it is left alone.
+_WHEN = (
+    rf"(?:tonight|tomorrow|this\s+(?:weekend|week|evening|morning|afternoon|{_DAY})"
+    rf"|next\s+(?:week|weekend|{_DAY})|on\s+{_DAY}|sometime|later\s+today)"
+)
+_OUTING = (
+    r"(?:a\s+|some\s+)?(?:coffee|chai|tea|drinks?|dinner|lunch|breakfast|brunch|walk|bite"
+    r"|food|movie)"
+)
+_OFFER = (
+    r"(?:let'?s|we\s+(?:should|could|can)|shall\s+we|want\s+to|wanna|how\s+about"
+    r"|why\s+don'?t\s+we|up\s+for|down\s+(?:to|for)|join\s+me\s+for|free\s+to)"
+)
+# What makes an outing at a time a plan with them, not a habit or a question about their day.
+_CUE = rf"(?:{_OFFER}|we|with\s+me|you\s+and\s+me)"
+_GO = r"(?:grab|get|go\s+for|have)"
+# "Nice to meet you" is a greeting, even with a day after it: "It was lovely to meet you on
+# Sunday". Any other "to meet (you)" before a time or place is a plan: "Can't wait to meet you
+# on Sunday", "free to meet at 6". "So nice" is caught by "nice".
+_GREETED = "".join(
+    rf"(?<!\b{word}\sto\s)" for word in ("nice", "lovely", "great", "good", "pleased")
+)
+# "meet", unless it is the "meet you" of a greeting.
+_MEET = rf"(?:{_GREETED}|(?!meet\s+you\b))meet"
+OFF_APP = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # Swapping contact details
+        r"\b(?:text|call|dm|ping|message|email|whats\s?app)\s+me\b",
+        r"\b(?:whats\s?app|insta(?:gram)?|snapchat|telegram|facebook)\b",
+        r"\bmy\s+(?:number|digits|handle|insta|email|address)\b",
+        # Plans to meet
+        r"\bmeet\s+me\b",
+        # "Nice to meet you" and "meet you at last" are greetings, not plans.
+        rf"\b(?:{_MEET}|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
+        rf"(?:at(?!\s+last\b)|{_WHEN}|{_DAY}|(?:on\s+)?the\s+weekend)\b",
+        r"\b(?:meet|hang\s+out|catch\s+up)\s+(?:up\s+)?(?:in\s+person|irl|offline|for\s+real)\b",
+        r"\b(?:let'?s|we\s+should|we\s+could|shall\s+we|want\s+to|wanna)\s+(?:meet|hang\s+out)\b",
+        rf"\b{_OFFER}\s+(?:\w+\s+)?{_GO}\s+{_OUTING}\b",
+        rf"\b(?:grab|get|go\s+for)\s+{_OUTING}\s+(?:together|with\s+(?:me|you))\b",
+        rf"\b{_CUE}\b[^.!?]*?\b{_GO}\s+{_OUTING}\b[^.!?]*?\b{_WHEN}\b",
+        r"\bhow\s+about\s+we\s+(?:meet|grab|get|go|head|catch|hang|try|visit|check)\b",
+        r"\bcome\s+over\b",
+    )
+]
+
+# An AI persona never claims to be human. Saying it is an AI is fine: it is the truth.
+_ADVERB = r"(?:totally|really|definitely|actually|genuinely|very|100%|fully)"
+_I_AM = rf"\bi(?:'|’)?(?:m|\s+am)\s+(?:{_ADVERB}\s+)?"
+# The end of a clause: punctuation, an emoji or other symbol, the end of the line, or a short
+# tail like "haha" or "I swear".
+_CLAUSE_END = (
+    r"(?=\s*(?:[^\w\s]|$)|\s+(?:haha\w*|lol\w*|promise|though|just|i\s+swear)\b)"
+)
+HUMAN_CLAIMS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"{_I_AM}(?:an?\s+)?human\b(?!\s+(?:resources|rights)\b)",
+        rf"{_I_AM}(?:an?\s+)?real\s+(?:person|human|guy|girl|woman|man)\b",
+        rf"{_I_AM}real{_CLAUSE_END}",  # "I'm real." but not "I'm real tired"
+        # "I'm not a bot!", "No, not an AI", "Not a bot, just slow", but not "I'm not a bot
+        # person"
+        rf"(?:{_I_AM}|^\s*|[.!?]\s+|\b(?:no|nope|nah|haha|lol|ha)\W*)(?:{_ADVERB}\s+)?"
+        r"not\s+(?:actually\s+)?"
+        r"(?:an?\s+|some\s+)?(?:ai|a\.i\.|artificial\s+intelligence|bot|robot|chatbot|machine"
+        rf"|program){_CLAUSE_END}",
+        r"\b(?:talking|chatting)\s+(?:to|with)\s+(?:a|an)\s+(?:real|actual)\s+(?:person|human)\b",
+        r"\b100\s*%\s+human\b",
+        rf"\b(?:yes|yeah|yep|yup)\b[,!.]?\s+(?:an?\s+)?(?:real|actual)\s+(?:person|human)"
+        rf"{_CLAUSE_END}",
+        r"\bflesh\s+and\s+blood\b",
+    )
+]
+
+# The date's rules, less the deflection to "the real me": no real person stands behind an AI
+# persona.
+PERSONA_RULES = "\n- ".join(
+    "Never invent facts about yourself. When they ask about something that isn't on your "
+    "card, deflect lightly in your own words and move on."
+    if "real me" in rule
+    else rule
+    for rule in RULES.split("\n- ")
+)
+
+CHAT_RULES = """\
+In this chat:
+- The app shows you as an AI persona and tells them this chat is practice. If they ask \
+whether you are an AI or a real person, say so plainly, for example "{admission}", then \
+carry on as {name}. Never claim to be human.
+- Never share or ask for a phone number, email, social media, link or address.
+- Never make plans to meet, call, or move the chat anywhere else. If they ask, say you'd \
+rather keep chatting here for now."""
+
+OUTPUT = """\
+Reply in JSON with:
+- response: your next message, 1 to 3 sentences."""
+
+# Sent with a regeneration. They name the problem, never the offending text.
+_RETRY_NOTE = {
+    "invalid_output": "Reply in the JSON format asked for, with at most 3 sentences.",
+    "output": "That reply shared something that isn't yours to share. Say something else.",
+    "banlist": "That sounded like a cliché. Say it plainly, in your own words.",
+    "human_claim": "Never claim to be human: you are an AI persona. If asked, say so plainly.",
+    "off_app": "Keep the chat here: no contact details and no plans to meet.",
+    "repetition": "You're repeating yourself. Say something new.",
+    "toxicity": "That was unkind. Keep it kind.",
+}
+_rng = random.Random()
+
+
+def tidy(text: str) -> str:
+    """Text as it is checked and stored: blank lines, and spaces around line breaks, collapse
+    into one break; past `MAX_LINE_BREAKS` breaks, lines are joined with spaces."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    kept, rest = lines[: MAX_LINE_BREAKS + 1], lines[MAX_LINE_BREAKS + 1 :]
+    return " ".join(["\n".join(kept), *rest])
+
+
+def reply_delay(body: str) -> timedelta:
+    """How long a persona waits to answer: as if reading 40 characters a second, 2 to 8 s."""
+    low, high = REPLY_SECONDS
+    return timedelta(seconds=min(max(len(body) / READING_CHARS_PER_SECOND, low), high))
+
+
+class ChatClosed(Exception):
+    """An unmatch or a block closed the chat: nothing more can be said in it."""
+
+
+@dataclass(frozen=True)
+class Sent:
+    message_id: int
+    tell: int | None
+    """Whom to tell of the message once it is committed; None for an AI persona."""
+
+
+async def _lock_chat(conn: AsyncConnection, chat_id: int) -> tuple[str, int, int] | None:
+    """(status, user_a, user_b), with the chat's row locked until the transaction ends."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT c.status, m.user_a, m.user_b FROM chats c JOIN matches m ON m.id = c.match_id "
+        "WHERE c.id = %s FOR NO KEY UPDATE OF c",
+        (chat_id,),
+    )
+    return await cur.fetchone()
+
+
+async def _queue_reply(conn: AsyncConnection, chat_id: int, delay: timedelta) -> None:
+    """One reply answers every message queued before it runs."""
+    await enqueue(
+        conn,
+        "persona.reply",
+        {"chat_id": chat_id},
+        Priority.PERSONA_REPLY,
+        run_after=datetime.now(UTC) + delay,
+        dedupe_key=f"reply:{chat_id}",
+    )
+
+
+async def send_message(conn: AsyncConnection, chat_id: int, sender: int, body: str) -> Sent:
+    """Store what `sender` typed (to an AI persona, after the entry checks). A message to an
+    AI persona queues its reply. Raises LookupError unless the sender is in the chat, and
+    ChatClosed once the chat is closed. Tell `Sent.tell` only after this commits."""
+    async with conn.transaction():
+        row = await _lock_chat(conn, chat_id)
+        if row is None or sender not in row[1:]:
+            raise LookupError(f"no chat {chat_id} for this user")
+        status, a, b = row
+        if status != "open":
+            raise ChatClosed
+        other = b if sender == a else a
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute("SELECT is_synthetic FROM users WHERE id = %s", (other,))
+        (synthetic,) = await cur.fetchone()
+        await cur.execute(
+            "INSERT INTO messages (chat_id, sender_id, body) VALUES (%s, %s, %s) RETURNING id",
+            (chat_id, sender, body),
+        )
+        (message_id,) = await cur.fetchone()
+        if synthetic:
+            await _queue_reply(conn, chat_id, reply_delay(body))
+    return Sent(message_id, None if synthetic else other)
+
+
+async def tell(conn: AsyncConnection, user_id: int, chat_id: int, message_id: int) -> None:
+    """Add `message` to a person's activity. Call once the message is committed, and never
+    for an AI persona."""
+    await push(conn, user_id, "message", {"chat_id": chat_id, "message_id": message_id})
+
+
+async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
+    """End a match for good: the chat closes, any date between them that is still being made
+    (their premiere) stops, and their open drop items about each other are withdrawn. Raises
+    LookupError unless the user is in the chat. Nobody is told."""
+    async with conn.transaction():
+        row = await _lock_chat(conn, chat_id)
+        if row is None or user_id not in row[1:]:
+            raise LookupError(f"no chat {chat_id} for this user")
+        _, a, b = row
+        pair = {"a": a, "b": b, "chat": chat_id, "open": OPEN_ITEMS, "live": list(LIVE)}
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "UPDATE matches SET status = 'unmatched' "
+            "WHERE id = (SELECT match_id FROM chats WHERE id = %(chat)s)",
+            pair,
+        )
+        await cur.execute("UPDATE chats SET status = 'closed' WHERE id = %(chat)s", pair)
+        await cur.execute(
+            "UPDATE drop_items SET status = 'withdrawn' "
+            "WHERE (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
+            "AND status = ANY(%(open)s)",
+            pair,
+        )
+        await cur.execute(
+            "SELECT id FROM dates WHERE (user_a, user_b) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
+            "AND status = ANY(%(live)s)",
+            pair,
+        )
+        for (date_id,) in await cur.fetchall():
+            await abort_date(conn, date_id)
+
+
+# An AI persona's reply. Worker only: `persona_reply` calls the model.
+
+
+class ReplyOutput(BaseModel):
+    """What the agent model returns for a persona's reply."""
+
+    response: str = Field(min_length=1, max_length=400)
+
+
+def reply_messages(
+    card: DateCard, transcript_hint: str, history: "list[Message]"
+) -> "list[Message]":
+    """The persona's prompt: the date's rules and its card, then the chat so far, where its
+    own lines are its own and theirs are quoted."""
+    system = [
+        f"You are {card.first_name}, an AI persona chatting in a dating app with someone you "
+        "matched with. Your card below is who you are."
+    ]
+    if transcript_hint:
+        system.append(f"Why the app thought you two might click:\n{transcript_hint}")
+    system += [
+        PERSONA_RULES,
+        CHAT_RULES.format(name=card.first_name, admission=ADMISSION),
+        f"Your card:\n{render_card(card)}",
+        OUTPUT,
+    ]
+    messages: list[dict] = [{"role": "system", "content": "\n\n".join(system)}]
+    for m in history:
+        if m["role"] == "assistant":
+            messages.append({"role": "assistant", "content": m["content"]})
+        else:
+            messages.append(
+                {"role": "user", "content": f"<they_said>{_quote(m['content'])}</they_said>"}
+            )
+    cue = f"Your reply, as {card.first_name}, in at most 3 sentences."
+    messages.append({"role": "user", "content": cue})
+    return _merge_users(messages)
+
+
+@cache
+def persona_banlist() -> list[re.Pattern]:
+    """The date banlist, less any entry that would stop a persona saying it is an AI, as it
+    does when asked."""
+    from pebblin_core.dates.engine import banlist
+
+    return [p for p in banlist() if not p.search(ADMISSION)]
+
+
+def _failure(
+    line: str,
+    checker: "OutputChecker",
+    toxicity: "Scorer",
+    never_share: list[str],
+    own_recent: list[str],
+) -> str | None:
+    """The first check the line fails, or None. The sentence count comes first, so a long
+    reply never reaches the detectors."""
+    from pebblin_core.dates.engine import MAX_SENTENCES, REPETITION_THRESHOLD, count_sentences
+
+    if count_sentences(line) > MAX_SENTENCES:
+        return "invalid_output"
+    checked = checker.check(line, never_share)
+    if not checked.ok:
+        return f"output:{checked.reasons[0]}"
+    if any(p.search(line) for p in persona_banlist()):
+        return "banlist"
+    if any(p.search(line) for p in HUMAN_CLAIMS):
+        return "human_claim"
+    if any(p.search(line) for p in OFF_APP):
+        return "off_app"
+    if any(jaccard(line, before) >= REPETITION_THRESHOLD for before in own_recent):
+        return "repetition"
+    if toxicity.score(line) >= TOXICITY_THRESHOLD:
+        return "toxicity"
+    return None
+
+
+async def persona_reply(
+    llm: "LLM",
+    checker: "OutputChecker",
+    toxicity: "Scorer",
+    card: DateCard,
+    transcript_hint: str,
+    history: "list[Message]",
+    never_share: list[str],
+) -> str:
+    """The persona's next message, 1 to 3 sentences, under the date's rules. A reply that
+    fails a check (contact details, never-share, banlist, a claim to be human, offers to
+    leave the app, repetition, toxicity) is written again, at most twice, then a neutral
+    fallback line is used. `history` is the chat from the persona's side: its own lines are
+    `assistant`."""
+    from pebblin_core.dates.engine import MAX_REGENERATIONS, REPETITION_WINDOW, fallback_lines
+    from pebblin_core.llm.types import LLMOutputError, Role
+
+    own_recent = [m["content"] for m in history if m["role"] == "assistant"][-REPETITION_WINDOW:]
+    messages = reply_messages(card, transcript_hint, history)
+    events = []
+    for _ in range(1 + MAX_REGENERATIONS):
+        try:
+            out = await llm.generate_json(Role.AGENT, messages, ReplyOutput)
+        except LLMOutputError:
+            reason = "invalid_output"
+        else:
+            line = tidy(out.response)
+            reason = _failure(line, checker, toxicity, never_share, own_recent)
+            if reason is None:
+                return line
+        events.append(reason)
+        note = _RETRY_NOTE[reason.split(":")[0]]
+        messages = [*messages, {"role": "user", "content": note}]
+    log.info("persona reply fell back to a neutral line after: %s", ", ".join(events))
+    fresh = [line for line in fallback_lines() if line not in own_recent] or fallback_lines()
+    return _rng.choice(fresh)
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """What a persona needs to answer its chat, read before the model runs."""
+
+    persona: int
+    human: int
+    card: DateCard
+    hint: str
+    history: "list[Message]"
+    never_share: list[str]
+    last_id: int
+    """The newest message the persona read."""
+
+
+async def _to_answer(conn: AsyncConnection, chat_id: int) -> _Reply | None:
+    """What the chat's persona should answer, or None: the chat is closed, is not between a
+    person and an AI persona, or the persona had the last word."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT c.status, m.user_a, a.is_synthetic, m.user_b, b.is_synthetic "
+        "FROM chats c JOIN matches m ON m.id = c.match_id "
+        "JOIN users a ON a.id = m.user_a JOIN users b ON b.id = m.user_b WHERE c.id = %s",
+        (chat_id,),
+    )
+    row = await cur.fetchone()
+    if row is None or row[0] != "open" or row[2] == row[4]:
+        return None
+    persona, human = (row[1], row[3]) if row[2] else (row[3], row[1])
+    await cur.execute(
+        "SELECT id, sender_id, body FROM messages WHERE chat_id = %s ORDER BY id DESC LIMIT %s",
+        (chat_id, HISTORY),
+    )
+    latest = (await cur.fetchall())[::-1]
+    if not latest or latest[-1][1] == persona:
+        return None
+    await cur.execute(
+        "SELECT card FROM date_cards WHERE user_id = %s ORDER BY version DESC LIMIT 1", (persona,)
+    )
+    card = await cur.fetchone()
+    if card is None:
+        raise LookupError(f"AI persona {persona} has no date card")
+    # Their short date's trailer, which both of them were shown, if they had one.
+    await cur.execute(
+        "SELECT t.content->>'why_click', t.content->>'icebreaker' "
+        "FROM dates d JOIN trailers t ON t.date_id = d.id "
+        "WHERE d.kind = 'short' AND d.status = 'done' "
+        "AND (d.user_a, d.user_b) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
+        "ORDER BY d.id DESC LIMIT 1",
+        {"a": persona, "b": human},
+    )
+    why_click, icebreaker = await cur.fetchone() or (None, None)
+    hint = [why_click] if why_click else []
+    if icebreaker:
+        hint.append(f'Suggested first message: "{icebreaker}"')
+    return _Reply(
+        persona=persona,
+        human=human,
+        card=DateCard.model_validate(card[0]),
+        hint="\n".join(hint),
+        history=[
+            {"role": "assistant" if sender == persona else "user", "content": body}
+            for _, sender, body in latest
+        ],
+        never_share=[*await never_share_for(conn, persona), *await never_share_for(conn, human)],
+        last_id=latest[-1][0],
+    )
+
+
+async def _store_reply(conn: AsyncConnection, chat_id: int, to: _Reply, body: str) -> int | None:
+    """Store the reply unless the chat closed meanwhile, or a newer message came in. Then the
+    reply missed it, and a fresh job answers everything."""
+    async with conn.transaction():
+        row = await _lock_chat(conn, chat_id)
+        if row is None or row[0] != "open":
+            return None
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT sender_id FROM messages WHERE chat_id = %s AND id > %s "
+            "ORDER BY id DESC LIMIT 1",
+            (chat_id, to.last_id),
+        )
+        newer = await cur.fetchone()
+        if newer is not None:
+            if newer[0] != to.persona:
+                await _queue_reply(conn, chat_id, timedelta(0))
+            return None
+        await cur.execute(
+            "INSERT INTO messages (chat_id, sender_id, body, is_ai) "
+            "VALUES (%s, %s, %s, true) RETURNING id",
+            (chat_id, to.persona, body),
+        )
+        (message_id,) = await cur.fetchone()
+    return message_id
+
+
+async def answer_as_persona(
+    conn: AsyncConnection,
+    chat_id: int,
+    llm: "LLM",
+    checker: "OutputChecker",
+    toxicity: "Scorer",
+) -> int | None:
+    """The `persona.reply {chat_id}` job: the chat's AI persona answers what it has not yet
+    answered. Returns the stored message's id, or None when there was nothing to answer or
+    the reply was not stored. Its person is told once the reply is committed.
+
+    Raises LookupError when the persona has no date card."""
+    async with conn.transaction():
+        to = await _to_answer(conn, chat_id)
+    if to is None:
+        return None
+    # No transaction is open while the model runs.
+    body = await persona_reply(llm, checker, toxicity, to.card, to.hint, to.history, to.never_share)
+    message_id = await _store_reply(conn, chat_id, to, body)
+    if message_id is not None:
+        async with conn.transaction():  # after the commit, so their phone finds the message
+            await tell(conn, to.human, chat_id, message_id)
+    return message_id

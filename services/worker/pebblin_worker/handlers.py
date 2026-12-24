@@ -12,6 +12,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
 from pebblin_core.activity import push
+from pebblin_core.chat import answer_as_persona
 from pebblin_core.config import Settings
 from pebblin_core.dates.editor import write_trailer
 from pebblin_core.dates.engine import TurnGuards
@@ -263,3 +264,18 @@ async def trailer_write(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["trailer.write"] = trailer_write
+
+
+# persona.reply
+
+
+async def persona_reply(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    """An AI persona answers its chat."""
+    await _release_key(conn, job.id)  # a message sent from here on queues its own reply
+    guards = await _turn_guards(deps)  # the same CPU models as date turns are checked with
+    await answer_as_persona(
+        conn, job.payload["chat_id"], deps.llm, guards.checker, guards.toxicity
+    )
+
+
+HANDLERS["persona.reply"] = persona_reply
