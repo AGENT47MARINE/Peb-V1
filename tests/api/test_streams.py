@@ -564,3 +564,52 @@ async def test_hub_reconnects_after_losing_its_connection(db, hub):
     async with asyncio.timeout(5):
         assert await queue.get() == {"ch": "user:7", "id": 3}
     assert await listen_backends(db) == 1
+
+
+async def test_hub_survives_an_unexpected_error(db, hub, monkeypatch, caplog):
+    """T18#3: anything but a psycopg.Error killed the listener, and every live stream went
+    silent until a restart."""
+    queue = hub.subscribe("user:7")
+    dispatch, failed = hub._dispatch, []
+
+    def fail_once(payload: str) -> None:
+        if not failed:
+            failed.append(payload)
+            raise RuntimeError("Asha said hello")
+        dispatch(payload)
+
+    monkeypatch.setattr(hub, "_dispatch", fail_once)
+    await notify(db, {"ch": "user:7", "id": 1})
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "resync": True}  # so nothing is missed
+    await notify(db, {"ch": "user:7", "id": 2})
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "id": 2}
+    assert await listen_backends(db) == 1
+    assert "RuntimeError" in caplog.text and "Asha" not in caplog.text
+
+
+async def test_hub_keeps_trying_when_reconnecting_fails_unexpectedly(db, hub, monkeypatch):
+    queue = hub.subscribe("user:7")
+    connect, failed = hub._connect, []
+
+    async def fail_once():
+        if not failed:
+            failed.append(True)
+            raise RuntimeError("no")
+        return await connect()
+
+    monkeypatch.setattr(hub, "_connect", fail_once)
+    await db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE application_name = 'pebblin-hub' AND datname = current_database()"
+    )
+    async with asyncio.timeout(5):
+        assert await queue.get() == {"ch": "user:7", "resync": True}
+    assert failed
+
+
+async def test_stopping_the_hub_still_cancels_its_task(hub):
+    async with asyncio.timeout(5):
+        await hub.stop()
+    assert hub._task.cancelled()
