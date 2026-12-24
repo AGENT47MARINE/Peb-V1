@@ -171,6 +171,36 @@ async def test_a_chat_names_the_trailer_its_icebreaker_came_from(
     assert (await detail(client, token, chat)).json()["trailer_id"] is None
 
 
+async def test_an_icebreaker_is_masked_against_both_never_share_lists(
+    client, db, token, tester_id, chat_partner
+):
+    """C9: the icebreaker was copied when the chat opened; a never-share value of either
+    person added since withholds it (null), and with it the trailer to report beside it.
+    The two first names are no leak."""
+    ravi = chat_partner
+    await insert_trailer(db, await insert_date(db, "short", ravi, tester_id, turns=2))
+    chat = await open_chat(db, tester_id, ravi, icebreaker="Ravi, still at Zorvathi's place?")
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, 'Ravi Mehra', 'person')",
+        (ravi,),
+    )
+    view = (await detail(client, token, chat)).json()
+    assert view["icebreaker"] == "Ravi, still at Zorvathi's place?"
+
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, 'Asha Zorvathi', 'person')",
+        (tester_id,),
+    )
+    for viewer in (token, await session_for(db, ravi)):
+        view = (await detail(client, viewer, chat)).json()
+        assert (view["icebreaker"], view["trailer_id"]) == (None, None)
+
+    # The trailer it came from is still named while its icebreaker is shown.
+    await db.execute("DELETE FROM never_share")
+    await db.execute("UPDATE chats SET icebreaker = 'Hi' WHERE id = %s", (chat,))
+    assert (await detail(client, token, chat)).json()["trailer_id"] is not None
+
+
 @pytest.mark.parametrize(
     ("statuses", "reviewed", "shown"),
     [

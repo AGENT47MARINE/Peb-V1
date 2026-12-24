@@ -584,6 +584,41 @@ async def test_persona_reply_hint_is_their_trailer(pool, db, persona_chat):
     assert "You both love the monsoon." in system and "Flooded trains: yes or no?" in system
 
 
+async def test_persona_reply_hint_is_masked_against_both_never_share_lists(
+    pool, db, persona_chat
+):
+    """C9: the trailer's text was checked when it was written; a never-share value added
+    since keeps it out of the persona's hint. Both first names are no leak."""
+    chat, human, persona = persona_chat
+    spec = make_spec("short", Random(1), None, None)
+    [(date_id,)] = await all_(
+        db,
+        "INSERT INTO dates (kind, user_a, user_b, scenario_id, spec, status) "
+        "VALUES ('short', %s, %s, %s, %s, 'done') RETURNING id",
+        (human, persona, spec.scenario_id, Jsonb(spec.model_dump(mode="json"))),
+    )
+    content = {
+        "why_click": "Kabir, you both love the monsoon.",
+        "icebreaker": f"Still near {HUMAN_SECRET}?",
+    }
+    await db.execute(
+        "INSERT INTO trailers (date_id, content) VALUES (%s, %s)", (date_id, Jsonb(content))
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) "
+        "VALUES (%s, %s, 'address'), (%s, 'Kabir Malhotra', 'person')",
+        (human, HUMAN_SECRET, persona),
+    )
+    await send_message(db, chat, human, "Hi!")
+    llm = FakeLLM(clean_replies(1))
+
+    await run_reply(pool, db, worker(llm))
+
+    system = llm.calls[0].messages[0]["content"]
+    assert "Kabir, you both love the monsoon." in system
+    assert "Zorblax" not in system and "Suggested first message" not in system
+
+
 async def test_no_persona_reply_after_a_block(pool, db, persona_chat):
     chat, human, persona = persona_chat
     await send_message(db, chat, human, "Hello?")

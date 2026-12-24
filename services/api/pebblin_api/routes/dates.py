@@ -42,7 +42,7 @@ class TurnView(BaseModel):
     """The caller's side of the date."""
 
 
-async def _never_share_and_names(
+async def never_share_and_names(
     conn: AsyncConnection, date_id: int
 ) -> tuple[list[str], list[str]]:
     """Both people's never-share values as they are now (`ns_a + ns_b`), and their first
@@ -120,7 +120,7 @@ async def visible_turns(
     rows = await cur.fetchall()
     withheld = {r["idx"] - 1 for r in rows if r["withheld_input"]}
     withheld |= {r["idx"] for r in rows if r["withheld_line"]}
-    never_share, own_names = await _never_share_and_names(conn, date_id)
+    never_share, own_names = await never_share_and_names(conn, date_id)
     withheld |= {
         r["idx"]
         for r in rows

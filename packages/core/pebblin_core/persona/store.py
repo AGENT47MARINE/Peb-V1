@@ -102,6 +102,22 @@ async def never_share_for(conn: AsyncConnection, user_id: int) -> list[str]:
     return [value for (value,) in await cur.fetchall()]
 
 
+async def never_share_and_names(
+    conn: AsyncConnection, user_ids: list[int]
+) -> tuple[list[str], list[str]]:
+    """Every never-share value of `user_ids` as they are now, and their first names, which
+    either side may say (A31c): what stored text is checked against again when it is read
+    (item 9, C9)."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT u.first_name, ARRAY(SELECT n.value FROM never_share n "
+        "WHERE n.user_id = u.id ORDER BY n.id) FROM users u WHERE u.id = ANY(%s) ORDER BY u.id",
+        (list(user_ids),),
+    )
+    rows = await cur.fetchall()
+    return [value for _, values in rows for value in values], [name for name, _ in rows if name]
+
+
 @dataclass(frozen=True)
 class Choice:
     """A prompt or a pet peeve."""

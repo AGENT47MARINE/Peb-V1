@@ -397,6 +397,32 @@ async def test_recap_after_the_first_finish_and_on_each_reaction(
     assert recap["moments"][0]["reactions"] == {"love": 1, "laugh": 1}
 
 
+async def test_the_recap_is_masked_at_read_time(client, db, premiere_pair, ready_premiere):
+    """C9: the stored recap is checked again against both people's never-share lists as
+    they are now: a moment that leaks one is left out, a question that does is null."""
+    p, date_id = premiere_pair, ready_premiere.params["date_id"]
+    recap_url = f"/premieres/{date_id}/recap"
+    await react(client, date_id, p.token, 7, "laugh")
+    await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))
+    await db.execute(
+        "UPDATE recaps SET ask_in_person = 'Ask about Quillmark' WHERE date_id = %s", (date_id,)
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, 'Line 7', 'manual'), "
+        "(%s, 'Quillmark Analytics', 'org')",
+        (p.other, p.tester),
+    )
+
+    for token in (p.token, p.other_token):
+        recap = (await client.get(recap_url, headers=auth(token))).json()
+        assert [m["turn_idx"] for m in recap["moments"]] == [2, 5]
+        assert recap["ask_in_person"] is None
+    # The other's finish returns the recap masked the same way.
+    finished = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.other_token))
+    assert 7 not in [m["turn_idx"] for m in finished.json()["moments"]]
+    assert "Line 7" not in finished.text
+
+
 async def test_the_recap_shows_reactions_only_to_who_has_finished(
     client, db, premiere_pair, ready_premiere
 ):

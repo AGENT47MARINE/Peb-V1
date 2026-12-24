@@ -19,6 +19,8 @@ from pebblin_api.routes.me import _REJECTIONS, EntryRejected
 from pebblin_core.chat import MAX_BODY, ChatClosed, send_message, tell, tidy, unmatch
 from pebblin_core.dates.scenarios import load_scenarios
 from pebblin_core.guards.entry import removal_notice
+from pebblin_core.guards.output import mask_never_share
+from pebblin_core.persona.store import never_share_and_names
 from pebblin_core.photos.store import photo_url
 from pebblin_core.premiere import CardStatus, card_status
 
@@ -184,11 +186,20 @@ WHERE c.id = %s ORDER BY d.id DESC LIMIT 1
 
 @router.get("/{chat_id}")
 async def chat(chat_id: int, user: CurrentUser, conn: Conn) -> ChatView:
+    """The chat. Its icebreaker, copied when the chat opened, is checked again against both
+    people's never-share lists as they are now (C9): withheld, it is null, and so is the
+    trailer to report beside it."""
     row = await _chat(conn, chat_id, user.id)
-    cur = await conn.execute(_ICEBREAKER_TRAILER, (chat_id,))
-    trailer = await cur.fetchone()
+    never_share, own_names = await never_share_and_names(conn, [user.id, row["other_id"]])
+    icebreaker = row["icebreaker"] and mask_never_share(
+        row["icebreaker"], never_share, None, own_names
+    )
+    trailer = None
+    if icebreaker:
+        cur = await conn.execute(_ICEBREAKER_TRAILER, (chat_id,))
+        trailer = await cur.fetchone()
     return ChatView(
-        icebreaker=row["icebreaker"],
+        icebreaker=icebreaker or None,
         status=row["status"],
         other=_other(row),
         is_practice=row["is_synthetic"],

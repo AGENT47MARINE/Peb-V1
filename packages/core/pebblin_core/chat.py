@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from pebblin_core.activity import push
 from pebblin_core.dates.prompts import RULES, _merge_users, _quote, render_card
 from pebblin_core.dates.runner import LIVE, abort_date
+from pebblin_core.guards.output import mask_never_share
 from pebblin_core.guards.similarity import jaccard
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
@@ -476,6 +477,12 @@ async def _to_answer(conn: AsyncConnection, chat_id: int) -> _Reply | None:
         {"a": persona, "b": human},
     )
     why_click, icebreaker = await cur.fetchone() or (None, None)
+    never_share = [*await never_share_for(conn, persona), *await never_share_for(conn, human)]
+    # Checked when the trailer was written; checked again against the lists as they are now
+    # (C9). Both first names are theirs to say.
+    own_names = [name for name in (a_name, b_name) if name]
+    why_click = why_click and mask_never_share(why_click, never_share, None, own_names)
+    icebreaker = icebreaker and mask_never_share(icebreaker, never_share, None, own_names)
     hint = [why_click] if why_click else []
     if icebreaker:
         hint.append(f'Suggested first message: "{icebreaker}"')
@@ -489,7 +496,7 @@ async def _to_answer(conn: AsyncConnection, chat_id: int) -> _Reply | None:
             {"role": "assistant" if sender == persona else "user", "content": body}
             for _, sender, body in latest
         ],
-        never_share=[*await never_share_for(conn, persona), *await never_share_for(conn, human)],
+        never_share=never_share,
         last_id=latest[-1][0],
     )
 
