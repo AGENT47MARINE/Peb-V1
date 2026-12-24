@@ -112,6 +112,22 @@ async def test_the_worker_takes_back_jobs_left_running_before_its_first_job(star
     assert (photos, dates) == (("photos",), ("dates",))
 
 
+async def test_a_failed_recovery_at_start_is_logged_and_the_worker_goes_on(
+    started, settings, monkeypatch, caplog
+):
+    """C7: recover_at_start may fail (a dead hook, a lock); the worker logs the class name
+    and still requeues photos, resumes dates and runs jobs."""
+
+    async def broken(conn, worker_id):
+        raise RuntimeError("deadlock detected")
+
+    monkeypatch.setattr(main, "recover_at_start", broken)
+    await main.main(settings)
+
+    assert [step[0] for step in started["order"]] == ["photos", "dates", "jobs"]
+    assert "recovering jobs at start failed: RuntimeError" in caplog.text
+
+
 # --- item 9: the guard models are loaded at start, off the event loop ---
 
 

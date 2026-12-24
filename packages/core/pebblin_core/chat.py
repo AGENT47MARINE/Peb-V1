@@ -568,12 +568,13 @@ class _NoToxicity:
         return 0.0
 
 
-async def _store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
-    """Answer the chat's person with one of the neutral fallback lines, when its reply job
-    has died twice: the first line that passes a reply's checks against both people's
-    never-share lists and the persona's own recent lines. The toxicity model is not
-    loaded here; the fixed neutral lines carry none. Nothing is stored when the chat has
-    closed, the persona had the last word, or no line passes. Worker only."""
+async def store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
+    """The `persona.fallback {chat_id}` job: answer the chat's person with one of the neutral
+    fallback lines, when its reply job has died twice: the first line that passes a reply's
+    checks against both people's never-share lists and the persona's own recent lines. The
+    toxicity model is not loaded here; the fixed neutral lines carry none. Nothing is stored
+    when the chat has closed, the persona had the last word, or no line passes. Its own
+    transaction: chat lock, then the message, then the tell. Worker only."""
     from pebblin_core.dates.engine import REPETITION_WINDOW, fallback_lines
     from pebblin_core.guards.output import OutputChecker
     from pebblin_core.guards.pii import RegexPiiDetector
@@ -629,7 +630,13 @@ async def _store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
 
 async def _reply_dead(conn: AsyncConnection, payload: dict) -> None:
     """A persona's reply job died. The first time it is queued once more a little later;
-    the second time a neutral fallback line answers, so the person is not left waiting."""
+    the second time a `persona.fallback` job is queued, whose neutral line answers so the
+    person is not left waiting.
+
+    Only queued, never stored here: this runs in the transaction that marks the job dead,
+    which holds the job's `reply:` dedupe entry until it commits. `send_message` takes the
+    chat lock and then waits on that entry to queue the next reply, so taking the chat
+    lock here deadlocked with it (40P01, C7)."""
     chat_id = payload["chat_id"]
     if not payload.get("retry"):
         await enqueue(
@@ -641,7 +648,13 @@ async def _reply_dead(conn: AsyncConnection, payload: dict) -> None:
             dedupe_key=f"reply:{chat_id}",
         )
         return
-    await _store_fallback(conn, chat_id)
+    await enqueue(
+        conn,
+        "persona.fallback",
+        {"chat_id": chat_id},
+        Priority.PERSONA_REPLY,
+        dedupe_key=f"fallback:{chat_id}",
+    )
 
 
 DEAD_HOOKS["persona.reply"] = _reply_dead

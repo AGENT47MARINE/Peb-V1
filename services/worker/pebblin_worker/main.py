@@ -146,7 +146,11 @@ async def main(settings: Settings) -> None:
         async with pool.connection() as conn:
             # First, every job a stopped worker left running, whatever its age: this POC
             # runs exactly one worker, so a crash is recovered now, not after STALE_AFTER.
-            await recover_at_start(conn, worker_id)
+            # A failure here must not stop the worker: the stale sweep tries again (C7).
+            try:
+                await recover_at_start(conn, worker_id)
+            except Exception as exc:
+                log.error("recovering jobs at start failed: %s", type(exc).__name__)
             await requeue_pending_photos(conn)
             await recover_dates(conn)  # dates resume from their persisted turns
         async with httpx.AsyncClient() as http:
