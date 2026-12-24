@@ -1,3 +1,4 @@
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Button, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -26,8 +27,10 @@ const REASONS: [Reason, string][] = [
 
 export default function Practice() {
   const [date, setDate] = useState<{ id: number; persona: Persona }>();
+  const { redo } = useLocalSearchParams(); // opened from the profile, so it can be left
   const personas = useBank(() => api.GET('/practice/personas'));
-  const { busy, failure, submit } = useSubmit('practice');
+  // A redo is not onboarding: a refusal is shown, not routed.
+  const { busy, failure, submit } = useSubmit(redo ? undefined : 'practice');
 
   if (date) {
     return <PracticeDate dateId={date.id} persona={date.persona} onRetry={() => setDate(undefined)} />;
@@ -62,6 +65,7 @@ export default function Practice() {
       )}
       {personas.failed}
       <ErrorText>{failure?.message}</ErrorText>
+      {redo && <Button title="Back to profile" onPress={() => router.back()} />}
     </Page>
   );
 }

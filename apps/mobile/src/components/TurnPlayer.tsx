@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Turn } from '../realtime/dateStream';
 import { AiPersonaBadge } from './AiPersonaBadge';
+import { ReportButton } from './ReportButton';
 
 const TYPING_MS = 1_200;
 
@@ -56,16 +57,19 @@ export function TurnPlayer(props: Props) {
       {turns.slice(0, shown).map((turn) => {
         const own = turn.speaker === turn.you;
         return (
-          <Pressable
-            key={turn.idx}
-            style={[styles.line, own ? styles.own : styles.other]}
-            accessibilityHint={own ? "Long press to say that's not you" : undefined}
-            onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
-            <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
-            {!own && otherIsSynthetic && <AiPersonaBadge />}
-            <Text style={styles.text}>{turn.text}</Text>
-            {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
-          </Pressable>
+          // The report link sits beside the line: inside it, a screen reader could not reach it.
+          <View key={turn.idx} style={[styles.turn, own ? styles.ownSide : styles.otherSide]}>
+            <Pressable
+              style={[styles.line, own ? styles.own : styles.other]}
+              accessibilityHint={own ? "Long press to say that's not you" : undefined}
+              onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
+              <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
+              {!own && otherIsSynthetic && <AiPersonaBadge />}
+              <Text style={styles.text}>{turn.text}</Text>
+              {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
+            </Pressable>
+            <ReportButton targetKind="turn" targetId={turn.id} />
+          </View>
         );
       })}
       {(typing || (stream && !waiting)) && (
@@ -79,9 +83,12 @@ export function TurnPlayer(props: Props) {
 
 const styles = StyleSheet.create({
   lines: { gap: 12 },
-  line: { borderRadius: 12, gap: 4, maxWidth: '85%', padding: 12 },
-  own: { alignSelf: 'flex-end', backgroundColor: '#e3f2fd' },
-  other: { alignSelf: 'flex-start', backgroundColor: '#f1f1f1' },
+  turn: { gap: 4, maxWidth: '85%' },
+  ownSide: { alignSelf: 'flex-end' },
+  otherSide: { alignSelf: 'flex-start' },
+  line: { borderRadius: 12, gap: 4, padding: 12 },
+  own: { backgroundColor: '#e3f2fd' },
+  other: { backgroundColor: '#f1f1f1' },
   speaker: { fontSize: 12, fontWeight: '600' },
   text: { fontSize: 16, lineHeight: 22 },
   flag: { color: '#8a5a00', fontSize: 12 },

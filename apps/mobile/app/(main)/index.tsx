@@ -1,17 +1,18 @@
+import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
 
 import { go, loadMe, resumeStep } from '../../src/onboarding/flow';
 
-/** Sends an unfinished user back into onboarding. The rest is a placeholder until the drop. */
+/** Sends an unfinished user back into onboarding, and everyone else to the drop. */
 export default function Home() {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'offline'>('loading');
+  const [status, setStatus] = useState<'loading' | 'offline'>('loading');
 
   const load = useCallback(() => {
     setStatus('loading');
     loadMe().then(
       ({ me, state }) => {
-        if (me.onboarding_complete) setStatus('ready');
+        if (me.onboarding_complete) router.replace('/drop');
         else go(resumeStep(me.onboarding_step, state));
       },
       () => setStatus('offline'),
@@ -21,7 +22,6 @@ export default function Home() {
 
   return (
     <View style={styles.page}>
-      {status === 'ready' && <Text>You're signed in.</Text>}
       {status === 'offline' && (
         <>
           <Text>Can't reach the server</Text>

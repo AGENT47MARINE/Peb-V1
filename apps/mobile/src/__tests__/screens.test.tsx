@@ -8,7 +8,10 @@ jest.mock('expo-secure-store', () => ({
   setItemAsync: jest.fn(async () => {}),
   deleteItemAsync: jest.fn(async () => {}),
 }));
-jest.mock('../realtime/events', () => ({ startRealtime: jest.fn(() => jest.fn()) }));
+jest.mock('../realtime/events', () => ({
+  startRealtime: jest.fn(() => jest.fn()),
+  onActivity: jest.fn(() => jest.fn()),
+}));
 
 const { startRealtime } = jest.requireMock('../realtime/events');
 const fetchMock = jest.fn<Promise<Response>, [Request]>();
