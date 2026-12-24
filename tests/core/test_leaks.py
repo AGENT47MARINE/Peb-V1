@@ -42,6 +42,8 @@ ADDRESS = "Flat 4, Hiranandani Park, Powai"
         # A typo of the value (word-aligned fuzzy).
         ("I live in Brookfeld Residency", "Brookfield Residency", []),
         ("I'm at zorvex-labs lol", "Zorvex Labs", []),
+        ("I'm in flat 4b these days", "Flat 4B", []),
+        ("ring 98765 43210 any time", "9876543210", []),
     ],
 )
 def test_must_catch(line, value, own):
@@ -77,6 +79,10 @@ def test_must_catch(line, value, own):
         # Fuzzy matching is word-aligned and ignores own names and short words.
         ("Asha, kab milenge?", "Asha K", ["Asha"]),
         ("mehrauli has ruins", "Mehra", []),
+        # Short words left out, one everyday word is not enough for a fuzzy match.
+        ("Let's meet at the flat", "Flat 4B", []),
+        ("Lock the gate, please", "Gate 2", []),
+        ("Line 2", "Line 7", []),
         # More everyday words, sentence-initial or after a quote.
         ("Chai is life.", "Masala Chai Co", []),
         ("We had chai at noon. Coffee later?", "Blue Tokai Coffee", []),

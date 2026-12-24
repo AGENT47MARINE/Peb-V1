@@ -183,10 +183,11 @@ def _word_leaks(word: _Word, token: str) -> bool:
 def _fuzzy(line: list[_Word], tokens: list[str], own: set[str], threshold: int) -> bool:
     """Nearly the value, word for word: the value against each window of the line's words
     of about as many words. Own names and words of 1 or 2 characters are left out of both,
-    so "Asha K" is never compared with "Asha, kab milenge?"."""
+    so "Asha K" is never compared with "Asha, kab milenge?". What is left must not be one
+    everyday word: "Flat 4B" is not near every "flat"."""
     kept = [t for t in tokens if t not in own and len(t) > 2]
     value = " ".join(kept)
-    if len(value) < _MIN_FUZZY_CHARS:
+    if len(value) < _MIN_FUZZY_CHARS or (len(kept) == 1 and is_common(kept[0])):
         return False
     said = [
         w.norm for w in line if len(w.norm) > 2 and not any(_same(w.norm, o) for o in own)
