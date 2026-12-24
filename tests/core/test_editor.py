@@ -239,6 +239,18 @@ async def test_bad_quote_fixed_on_retry():
     assert [x.turn for x in r.trailer.best_lines] == [0, 3, 5]
 
 
+async def test_a_draft_without_quotes_gets_the_one_retry():
+    """Without a line to quote there is no trailer at all, so it is worth asking again."""
+    llm = fake([trailer(quotes=[]), trailer()])
+    r = await make_trailer(llm)
+    assert "word for word" in llm.calls[1].messages[-1]["content"]
+    assert [x.turn for x in r.trailer.best_lines] == [0, 3, 5]
+
+    llm = fake([trailer(quotes=[])] * 2)
+    assert (await make_trailer(llm)).trailer.best_lines == []
+    assert len(llm.calls) == 2  # asked again once, not until it answers
+
+
 async def test_flagged_turn_never_quoted():
     flag = InventedFact(turn=1, speaker="a", claim="B only leaves the house for chai")
     quotes = [q(1, "chai is the only reason I leave the house"), *GOOD_QUOTES[1:]]

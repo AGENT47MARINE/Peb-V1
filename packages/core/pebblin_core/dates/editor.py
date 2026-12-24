@@ -959,6 +959,8 @@ def _edit_trailer(
             problems["quotes"] = _NOTES["quotes"]
         elif quote not in quotes:
             quotes.append(quote)
+    if not quotes:  # none drafted, or none good: without one there is no trailer to show
+        problems["quotes"] = _NOTES["quotes"]
 
     # Each note in its own name: the rank below is why_click's alone (C6, FW-A 8).
     why_click, why_note = date.why_click(draft.why_click, allowed)
@@ -996,8 +998,9 @@ async def write_trailer(
     ns_a: list[str],
     ns_b: list[str],
 ) -> TrailerResult:
-    """A short date's trailer. A draft with a bad quote or claim is regenerated once, then
-    repaired: bad quotes dropped, unsupported sentences cut, failed text replaced."""
+    """A short date's trailer. A draft with a bad quote or claim, or no quote, is
+    regenerated once, then repaired: bad quotes dropped, unsupported sentences cut, failed
+    text replaced."""
     date = _Date(turns, card_a, card_b, guards, [*ns_a, *ns_b])
     messages = date.messages(_TRAILER_TASK, shared=True)
     first = await llm.generate_json(Role.EDITOR, messages, TrailerDraft)

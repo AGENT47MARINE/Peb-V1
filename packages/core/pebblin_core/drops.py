@@ -22,7 +22,13 @@ from psycopg.rows import tuple_row
 
 from pebblin_core.activity import Tell, push, push_all
 from pebblin_core.config import Settings
-from pebblin_core.dates.runner import LIVE, release_items, start_date
+from pebblin_core.dates.runner import (
+    LIVE,
+    LIVE_TRAILER_JOB,
+    NO_TRAILER_COMING,
+    release_items,
+    start_date,
+)
 from pebblin_core.dates.trailers import enqueue_trailer
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.intents import (
@@ -76,13 +82,14 @@ def eta_minutes(settings: Settings, dates: int, trailers: int) -> int:
     return math.ceil(seconds / 60) + 1
 
 
-def like_label(kind: str, viewer_mode: str, target_mode: str) -> str:
-    """The button on a card: a trailer asks for interest; a plain card's Like sends an
-    Ask-me-first user's agent (spec 5.3). With an Off user no date can run, so that Like is
-    plain interest, as `act` records it."""
-    if kind == "trailer":
-        return INTERESTED
-    return SEND_MY_AGENT if viewer_mode == "ask" and target_mode != "off" else LIKE
+def plain_label(viewer_mode: str, target_mode: str, no_trailer: bool) -> str:
+    """The button on a plain card (a trailer's asks for interest). Its Like sends an
+    Ask-me-first user's agent (spec 5.3). With an Off user no date can run, and after a date
+    that will have no trailer (`no_trailer`) no other can, so that Like is plain interest, as
+    `act` records it."""
+    if viewer_mode == "ask" and target_mode != "off" and not no_trailer:
+        return SEND_MY_AGENT
+    return LIKE
 
 
 # --- what the owner of an item sees ---
@@ -139,26 +146,12 @@ async def empty_reason(conn: AsyncConnection, user_id: int, settings: Settings) 
 # --- preparing ---
 
 
-_LIVE_TRAILER_JOB = (
-    "SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write' AND j.status IN ('queued', 'running') "
-    "AND j.payload->>'date_id' = d.id::text"
-)
-_NO_TRAILER_COMING = f"""
-d.status = 'done' AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id)
-AND NOT EXISTS ({_LIVE_TRAILER_JOB})
-AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write'
-            AND j.payload->>'date_id' = d.id::text)
-"""
-"""For `dates d`: its trailer job died, or ended without a trailer to show, and no other is
-on its way. Not a date whose trailer is still to be queued."""
-
-
 async def _date_item_status(conn: AsyncConnection, date_id: int) -> str:
     """A pair's short date that has its trailer already shows it, one that will never have
     one is a plain card, and any other is waited on."""
     cur = await conn.execute(
         "SELECT status = 'done' AND EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
-        f"{_NO_TRAILER_COMING} FROM dates d WHERE id = %s",
+        f"{NO_TRAILER_COMING} FROM dates d WHERE id = %s",
         (date_id,),
     )
     has_trailer, none_coming = await cur.fetchone()
@@ -390,7 +383,7 @@ async def _trailers_pending(conn: AsyncConnection, drop_id: int) -> bool:
     """A date of the batch is still running, or one of its trailers is still to write."""
     cur = await conn.execute(
         f"SELECT EXISTS (SELECT 1 FROM dates d WHERE id IN ({_BATCH}) "
-        f"AND (status = ANY(%(live)s) OR EXISTS ({_LIVE_TRAILER_JOB})))",
+        f"AND (status = ANY(%(live)s) OR EXISTS ({LIVE_TRAILER_JOB})))",
         {"drop": drop_id, "live": list(LIVE)},
     )
     return (await cur.fetchone())[0]
@@ -473,7 +466,7 @@ async def first_drop_eta(conn: AsyncConnection, user_id: int, settings: Settings
         "SELECT count(*) FILTER (WHERE status = ANY(%(live)s)), "
         "count(*) FILTER (WHERE status = ANY(%(live)s) OR status = 'done' "
         "AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) "
-        f"AND (%(unprepared)s OR EXISTS ({_LIVE_TRAILER_JOB}))) "
+        f"AND (%(unprepared)s OR EXISTS ({LIVE_TRAILER_JOB}))) "
         f"FROM dates d WHERE id IN ({_BATCH})",
         {"drop": drop_id, "live": list(LIVE), "unprepared": unprepared},
     )
@@ -606,8 +599,9 @@ async def act_on_item(
     - Interested, on a trailer: the card leaves the list; the chat opens if the other
       person is interested too.
     - Like, on a plain card: a Scout or Off user is interested, an Ask-me-first user sends
-      their agent (`act`). A short date the pair rule now allows starts, and the card waits
-      on it: their trailer turns it into a trailer card.
+      their agent, or is interested if no date or trailer can come of it (`act`). A short
+      date the pair rule now allows starts, and the card waits on it: their trailer turns it
+      into a trailer card.
     """
     cur = conn.cursor(row_factory=tuple_row)
     async with conn.transaction():
@@ -835,7 +829,7 @@ one whose batch is still being prepared (the batch queues it), nor one whose job
 died (`_STUCK` releases its cards)."""
 
 _STUCK = f"""
-SELECT d.id FROM dates d WHERE d.kind = 'short' AND {_NO_TRAILER_COMING}
+SELECT d.id FROM dates d WHERE d.kind = 'short' AND {NO_TRAILER_COMING}
 AND EXISTS (SELECT 1 FROM drop_items i WHERE i.date_id = d.id AND i.status = 'preparing')
 ORDER BY d.id
 """

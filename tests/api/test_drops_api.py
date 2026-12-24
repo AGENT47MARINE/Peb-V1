@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from date_fixtures import auth
 from drops_helpers import (
@@ -249,6 +250,126 @@ async def test_ask_user_and_off_user_meet_by_mutual_like(client, db, token, drop
     assert await all_(db, "SELECT intent FROM pair_intents WHERE actor_id = %s AND "
                       "target_id = %s", (drop_tester, omar)) == [("interested",)]
     assert await all_(db, "SELECT count(*) FROM dates") == [(0,)]
+
+
+async def trailer_job(db, date_id: int, status: str) -> None:
+    await db.execute(
+        "INSERT INTO jobs (kind, payload, priority, status) VALUES ('trailer.write', %s, %s, %s)",
+        (Jsonb({"date_id": date_id}), Priority.TRAILER, status),
+    )
+
+
+async def intent_of(db, actor: int, target: int) -> str:
+    [(intent,)] = await all_(
+        db, "SELECT intent FROM pair_intents WHERE actor_id = %s AND target_id = %s",
+        (actor, target),
+    )
+    return intent
+
+
+@pytest.fixture
+async def like_card(client, token):
+    """Like the tester's only card, and return (the button it showed, the answer)."""
+
+    async def like() -> tuple[str, dict]:
+        [card] = (await get_drop(client, token))["items"]
+        response = await client.post(
+            f"/drop/{card['item_id']}", json={"action": "like"}, headers=auth(token)
+        )
+        assert response.status_code == 200
+        return card["like_label"], response.json()
+
+    return like
+
+
+# "done": the editor found no line to quote. "dead": its job died.
+no_trailer = pytest.mark.parametrize("job", ["done", "dead"])
+
+
+@no_trailer
+async def test_an_ask_like_after_a_date_without_a_trailer_is_interest(
+    db, drop_tester, man, like_card, job
+):
+    """The pair had its one date and no trailer is coming, so there is no agent to send: the
+    Like could only be "sent_agent" again, and never led to a chat."""
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    ravi = await man("Ravi")
+    d = await insert_date(db, drop_tester, ravi)
+    await trailer_job(db, d, job)
+    card = await insert_item(db, drop_tester, ravi, date_id=d)
+    await set_intent(db, drop_tester, ravi, "sent_agent")
+
+    assert await like_card() == ("Like", {"item_id": card, "status": "plain", "chat_id": None})
+
+    assert await intent_of(db, drop_tester, ravi) == "interested"
+    assert ("liked_you", {"user_id": drop_tester}) in await activity(db, ravi)
+    assert await all_(db, "SELECT id FROM dates") == [(d,)]  # no second date
+
+
+@no_trailer
+async def test_two_ask_users_whose_date_has_no_trailer_meet_by_mutual_like(
+    app, db, drop_tester, man, like_card, job
+):
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    ravi = await man("Ravi", ai_mode="ask")
+    d = await insert_date(db, ravi, drop_tester)  # either may be the date's A
+    await trailer_job(db, d, job)
+    await insert_item(db, drop_tester, ravi, date_id=d)
+    his = await insert_item(db, ravi, drop_tester, date_id=d)
+    await set_intent(db, drop_tester, ravi, "sent_agent")
+    await set_intent(db, ravi, drop_tester, "sent_agent")
+
+    label, body = await like_card()
+    assert (label, body["chat_id"]) == ("Like", None)  # his agent is not his own yes
+    acted = await drops.act_on_item(db, ravi, his, "like", app.state.settings)
+
+    assert acted.status == "acted" and acted.chat_id is not None
+
+
+@no_trailer
+async def test_an_ask_like_without_a_trailer_opens_the_chat_with_someone_interested(
+    client, db, token, drop_tester, man, like_card, job
+):
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    ravi, kunal = await man("Ravi"), await man("Kunal")
+    for them in (ravi, kunal):
+        await trailer_job(db, await insert_date(db, drop_tester, them), job)
+        await set_intent(db, them, drop_tester, "interested")
+    await insert_item(db, drop_tester, ravi)
+    await set_intent(db, drop_tester, ravi, "sent_agent")
+    likes = (await client.get("/likes-you", headers=auth(token))).json()["items"]
+    assert [card["like_label"] for card in likes] == ["Like"]  # Kunal's
+
+    label, body = await like_card()
+
+    assert label == "Like"
+    assert body["status"] == "acted" and body["chat_id"] is not None
+
+
+@pytest.mark.parametrize(
+    ("status", "job"),
+    [("running", None), ("done", None), ("done", "queued"), ("done", "running"),
+     ("aborted", "done")],
+)
+async def test_an_ask_like_still_sends_the_agent_while_a_trailer_may_come(
+    db, drop_tester, man, like_card, status, job
+):
+    """Interest is never recorded for an Ask-me-first user who only sent their agent. That
+    holds for another pair's date without a trailer, too."""
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    ravi, other = await man("Ravi"), await man("Other")
+    d = await insert_date(db, drop_tester, ravi, status=status)
+    if job:
+        await trailer_job(db, d, job)
+    await trailer_job(db, await insert_date(db, drop_tester, other), "dead")
+    await trailer_job(db, await insert_date(db, ravi, other), "dead")
+    await insert_item(db, drop_tester, ravi, date_id=d)
+    await set_intent(db, ravi, drop_tester, "interested")
+
+    label, body = await like_card()
+
+    assert (label, body["chat_id"]) == ("Send my agent", None)
+    assert await intent_of(db, drop_tester, ravi) == "sent_agent"
 
 
 async def test_like_on_a_plain_card_starts_a_date(client, db, token, drop_tester, man):
