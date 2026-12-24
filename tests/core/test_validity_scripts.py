@@ -299,11 +299,42 @@ def test_append_section_creates_then_appends(tmp_path):
 def test_is_fallback():
     pair = designed_pairs()[0]  # Meera and Arjun share Gardening and Reading
     a, b = pair.card_a, pair.card_b
-    assert is_fallback("You both mentioned Gardening.", a, b, ["You both love scuba diving."])
+    assert is_fallback("You both listed Gardening.", a, b, ["You both love scuba diving."])
     assert is_fallback("Take a look at what they said.", a, b, [])
-    assert not is_fallback("You both mentioned Gardening.", a, b, ["You both mentioned Gardening."])
-    assert not is_fallback("You both mentioned Football.", a, b, [])
+    assert not is_fallback("You both listed Gardening.", a, b, ["You both listed Gardening."])
+    assert not is_fallback("You both listed Football.", a, b, [])
     assert not is_fallback("Gardening came up early.", a, b, [])
+
+
+def test_is_fallback_knows_every_fallback_line():
+    from pebblin_core.dates.editor import fallback_lines
+
+    for pair in designed_pairs():
+        for line in fallback_lines(pair.card_a, pair.card_b):
+            assert is_fallback(line, pair.card_a, pair.card_b, []), line
+
+
+def test_the_fallback_rate_is_split_by_click_and_clash(monkeypatch):
+    pairs = designed_pairs()
+    click = next(p for p in pairs if p.label == "click")
+    clash = next(p for p in pairs if p.label == "clash")
+    monkeypatch.setattr(phase0, "pair_units", lambda *a, **k: [])
+
+    def edit(why: str) -> dict:
+        return {"calls": 1, "drafts": [{"why_click": "You both love opera."}],
+                "result": {"trailer": {"best_lines": [], "why_click": why,
+                                       "worth_knowing": None, "icebreaker": "Hi?"},
+                           "flags": [], "signals": {"reciprocity": 3, "shared_ground": 3,
+                                                    "humour_fit": 3, "friction_handled": 3}}}
+
+    items = [
+        (click, [], edit("Take a look at what they said.")),
+        (click, [], edit("Gardening came up early.")),
+        (clash, [], edit("Take a look at what they said.")),
+    ]
+    text = phase0.why_click_checks(items)
+    assert "2 of 3 trailers" in text
+    assert "click pairs 1 of 2 (50%)" in text and "clash pairs 1 of 1 (100%)" in text
 
 
 def _turn(idx: int, text: str) -> StoredTurn:

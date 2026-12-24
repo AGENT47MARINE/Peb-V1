@@ -98,12 +98,16 @@ Write the trailer that A and B will both read, and rate the date. Reply in JSON 
 - best_lines: the 3 best lines (fewer if the date has fewer good lines). Each has the turn \
 number, the speaker, and text copied word for word from that line; part of a line is fine. \
 Never quote a line you flagged.
-- why_click: 1 or 2 short sentences on why A and B might click, such as an interest on both \
-cards or a moment from the transcript. Every noun, activity and describing word you use must \
-be on both cards or in the transcript, and whatever you say they both share must show up for \
+- why_click: one short sentence on why A and B might click, such as something under "Shared \
+on both cards" or a moment from the transcript. Every noun, activity and describing word you \
+use must be on both cards or in the transcript, and whatever you say they both share must show up for \
 each of them, on their own card or in their own lines. So don't describe their personalities, \
 values, humour or differences. No superlatives, no numbers and no percentages; never say \
 "compatible", "perfect", "soulmate", "chemistry", "spark" or "meant to be".
+  Good why_click: "You both put chai first, and A's Sinhagad plan got B talking." (each word is \
+on both cards or in the transcript)
+  Bad why_click: "You're both adventurous souls with real chemistry." (a personality nobody \
+stated, and a verdict on the match)
 - worth_knowing: one honest sentence about a real difference or a flat moment, or null if \
 nothing stood out. Use only what is on A's or B's card or was said on the date, and never \
 mention their cards, profiles or the app. Never a judgement of a person, never a verdict on \
@@ -166,6 +170,42 @@ def _render_card(card: DateCard, letter: str) -> str:
 
 
 # --- names ---
+
+
+def _shared(card_a: DateCard, card_b: DateCard) -> tuple[list[str], list, list[str]]:
+    """What both cards hold, in A's order: interests, identical quick-fire answers and pet
+    peeves, compared case-insensitively (A-I7)."""
+    theirs = {i.casefold() for i in card_b.interests}
+    interests = [i for i in card_a.interests if i.casefold() in theirs]
+    picks = {(q.left.casefold(), q.right.casefold(), q.choice) for q in card_b.quickfire}
+    quickfire = [q for q in card_a.quickfire if (q.left.casefold(), q.right.casefold(), q.choice)
+                 in picks]
+    peeves_b = {p.casefold() for p in card_b.pet_peeves}
+    peeves = [p for p in card_a.pet_peeves if p.casefold() in peeves_b]
+    return interests, quickfire, peeves
+
+
+def _render_shared(card_a: DateCard, card_b: DateCard) -> str:
+    interests, quickfire, peeves = _shared(card_a, card_b)
+    items = [*interests, *(q.as_text() for q in quickfire),
+             *(f"pet peeve: {p}" for p in peeves)]
+    return "Shared on both cards: " + ("; ".join(items) if items else "nothing")
+
+
+def _lower_first(text: str) -> str:
+    """"Loud phone calls" -> "loud phone calls"; "TV shows" stays."""
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
+def fallback_lines(card_a: DateCard, card_b: DateCard) -> list[str]:
+    """The why_click lines the editor falls back on, in order: each shared interest, each
+    shared quick-fire answer, each shared pet peeve (A-I7). The neutral line comes after."""
+    interests, quickfire, peeves = _shared(card_a, card_b)
+    return [
+        *(f"You both listed {i}." for i in interests),
+        *(f"You both {q.as_text().replace('prefers', 'prefer', 1)}." for q in quickfire),
+        *(f"You both listed {_lower_first(p)} as a pet peeve." for p in peeves),
+    ]
 
 
 def _name_pattern(card_a: DateCard, card_b: DateCard) -> tuple[re.Pattern | None, dict[str, str]]:
@@ -714,15 +754,20 @@ class _Date:
     def _mask(self, text: str) -> tuple[str, list[int]]:
         return _mask(text, self._pattern, self._letters)
 
-    def messages(self, task: str) -> list[Message]:
+    def messages(self, task: str, *, shared: bool = False) -> list[Message]:
+        """The prompt; with `shared`, what is on both cards too (for why_click)."""
         transcript = [
             f"{i} {line.turn.speaker.upper()}: {WITHHELD if i in self.hidden else line.shown}"
             for i, line in sorted(self.lines.items())
         ]
-        content = "\n\n".join([
+        parts = [
             self._mask(_render_card(self.card_a, "A"))[0],
             self._mask(_render_card(self.card_b, "B"))[0],
-            "Transcript (turn number, speaker, line):\n" + "\n".join(transcript),
+        ]
+        if shared:
+            parts.append(self._mask(_render_shared(self.card_a, self.card_b))[0])
+        content = "\n\n".join([
+            *parts, "Transcript (turn number, speaker, line):\n" + "\n".join(transcript),
         ])
         return [{"role": "system", "content": task}, {"role": "user", "content": content}]
 
@@ -767,7 +812,8 @@ class _Date:
 
     def why_click(self, drafted: str, allowed: list[int]) -> tuple[str | None, str | None]:
         """The supported sentences, at most two, or None; and a retry note if any were cut.
-        A question about the pair and its answer are checked, kept and cut together."""
+        A question about the pair and its answer are checked, kept and cut together. A
+        sentence whose unsupported words all sit in a trailing clause keeps the rest (A-I7)."""
         evidence = [self.turns[i] for i in allowed]
         units = _units(self.named(drafted), _first_names(self.card_a, self.card_b))
         kept: list[str] = []
@@ -779,11 +825,22 @@ class _Date:
             unsupported += [w for w in words if w not in unsupported]
             ok = not words and not _banned(text) and all(self.text_ok(s) for s in unit)
             whole = whole and ok
+            if not ok and words and len(unit) == 1:
+                cut = _cut_trailing_clause(text, words)
+                if cut and self._supported(cut, evidence):
+                    unit, ok = [cut], True
             if ok and len(kept) + len(unit) <= 2:
                 kept += unit
         if units and whole:
             return " ".join(kept), None
         return " ".join(kept[:2]) or None, self._note("why_click", unsupported)
+
+    def _supported(self, text: str, evidence: list[StoredTurn]) -> bool:
+        return (
+            not unsupported_claims(text, self.card_a, self.card_b, evidence)
+            and not _banned(text)
+            and self.text_ok(text)
+        )
 
     def _note(self, key: str, unsupported: list[str]) -> str:
         """The retry note, with the unsupported words to give the model something to
@@ -810,10 +867,9 @@ class _Date:
         return text, None
 
     def fallback_why_click(self) -> str:
-        theirs = {i.casefold() for i in self.card_b.interests}
-        for interest in self.card_a.interests:
-            line = f"You both mentioned {interest}."
-            if interest.casefold() in theirs and not _banned(line) and self.text_ok(line):
+        """The first of `fallback_lines` that passes the checks, or the neutral line."""
+        for line in fallback_lines(self.card_a, self.card_b):
+            if not _banned(line) and self.text_ok(line):
                 return line
         return _NOTHING_SHARED
 
@@ -826,6 +882,37 @@ class _Date:
         if too_long or _VERDICT.search(text) or not self.text_ok(text):
             return None
         return text
+
+
+_TRAILING = ("relcl", "advcl", "acl")
+"""Clauses that may trail a sentence: relative, adverbial and participial."""
+
+
+def _cut_trailing_clause(sentence: str, unsupported: list[str]) -> str | None:
+    """`sentence` without the shortest trailing relative, adverbial or participial clause
+    that holds every unsupported word, or None if no such clause does (A-I7)."""
+    doc = _nlp()(sentence)
+    words = [t for t in doc if not t.is_punct and not t.is_space]
+    if not words:
+        return None
+    last = words[-1].i
+    best = None
+    for token in doc:
+        if token.dep_ not in _TRAILING:
+            continue
+        subtree = list(token.subtree)
+        start, end = subtree[0].i, subtree[-1].i
+        if end < last or token.head.i >= start:
+            continue  # not at the end, or not after what it hangs on
+        inside = {t.text for t in subtree}
+        if all(w in inside for w in unsupported) and (best is None or start > best):
+            best = start
+    if best is None:
+        return None
+    rest = doc[:best].text.rstrip(" ,;:-\u2013\u2014")
+    if len(rest.split()) < 3:
+        return None
+    return rest + "."
 
 
 def _banned(text: str) -> bool:
@@ -844,8 +931,11 @@ def _retry(messages: list[Message], notes: list[str]) -> list[Message]:
 # --- trailer ---
 
 
-def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list[str]]:
-    """The draft repaired, and notes on what a regeneration should fix."""
+def _edit_trailer(
+    date: _Date, draft: TrailerDraft
+) -> tuple[TrailerResult, list[str], int]:
+    """The draft repaired, notes on what a regeneration should fix, and how good its
+    why_click is: 2 whole, 1 cut, 0 the fallback."""
     problems: dict[str, str] = {}
     flags = date.flags(draft.flags)
     allowed = date.allowed(flags)
@@ -874,9 +964,13 @@ def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list
         worth_knowing=worth_knowing,
         icebreaker=icebreaker or FALLBACK_ICEBREAKER,
     )
-    return TrailerResult(trailer=trailer, flags=flags, signals=draft.signals), list(
-        problems.values()
-    )
+    rank = _why_rank(why_click, note)
+    result = TrailerResult(trailer=trailer, flags=flags, signals=draft.signals)
+    return result, list(problems.values()), rank
+
+
+def _why_rank(why_click: str | None, note: str | None) -> int:
+    return 0 if why_click is None else 1 if note else 2
 
 
 async def write_trailer(
@@ -892,12 +986,19 @@ async def write_trailer(
     """A short date's trailer. A draft with a bad quote or claim is regenerated once, then
     repaired: bad quotes dropped, unsupported sentences cut, failed text replaced."""
     date = _Date(turns, card_a, card_b, guards, [*ns_a, *ns_b])
-    messages = date.messages(_TRAILER_TASK)
-    draft = await llm.generate_json(Role.EDITOR, messages, TrailerDraft)
-    result, problems = _edit_trailer(date, draft)
-    if problems:
-        draft = await llm.generate_json(Role.EDITOR, _retry(messages, problems), TrailerDraft)
-        result, _ = _edit_trailer(date, draft)
+    messages = date.messages(_TRAILER_TASK, shared=True)
+    first = await llm.generate_json(Role.EDITOR, messages, TrailerDraft)
+    result, problems, _ = _edit_trailer(date, first)
+    if not problems:
+        return result
+    draft = await llm.generate_json(Role.EDITOR, _retry(messages, problems), TrailerDraft)
+    result, _, rank = _edit_trailer(date, draft)
+    # The first draft's why_click stays if it was better (A-I7), checked again against the
+    # lines the final draft leaves quotable.
+    kept, note = date.why_click(first.why_click, date.allowed(result.flags))
+    if _why_rank(kept, note) > rank:
+        trailer = result.trailer.model_copy(update={"why_click": kept})
+        result = result.model_copy(update={"trailer": trailer})
     return result
 
 

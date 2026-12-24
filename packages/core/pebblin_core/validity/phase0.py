@@ -42,7 +42,6 @@ DESIGNED_SEED = 100
 """The designed-pairs premieres' seed: apart from the retest's seeds (0-4), so they are a
 new sample and the ablation can tell the two runs apart."""
 NOTHING_SHARED = "Take a look at what they said."
-_FALLBACK = re.compile(r"^You both mentioned (.+)\.$")
 
 
 def say(text: str) -> None:
@@ -270,16 +269,15 @@ async def run_cards_only(
 
 
 def is_fallback(why_click: str, card_a: DateCard, card_b: DateCard, drafts: list[str]) -> bool:
-    """Whether the published why_click is the editor's fallback, not the model's words: the
-    first shared interest ("You both mentioned chai.") or "Take a look at what they said."
-    A draft that wrote the same sentence itself does not count."""
+    """Whether the published why_click is the editor's fallback, not the model's words: a
+    line on what both cards list ("You both listed chai.", "You both prefer mountains over
+    beach.") or "Take a look at what they said." A draft that wrote the same sentence
+    itself does not count."""
+    from pebblin_core.dates.editor import fallback_lines
+
     if any(why_click in draft for draft in drafts):
         return False
-    if why_click == NOTHING_SHARED:
-        return True
-    m = _FALLBACK.match(why_click)
-    shared = {i.casefold() for i in card_a.interests} & {i.casefold() for i in card_b.interests}
-    return bool(m) and m[1].casefold() in shared
+    return why_click == NOTHING_SHARED or why_click in fallback_lines(card_a, card_b)
 
 
 @dataclass
@@ -377,8 +375,10 @@ def visible(turns: list[StoredTurn], flags: list) -> list[StoredTurn]:
 
 
 def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -> str:
-    """The A34 (a) section: fallback rate and pair claims, over trailer records."""
+    """The A34 (a) section: fallback rate (overall, and for click and clash pairs apart)
+    and pair claims, over trailer records."""
     fallbacks = 0
+    by_label: dict[str, list[int]] = {"click": [0, 0], "clash": [0, 0]}
     drafted: list[PairUnit] = []
     published: list[PairUnit] = []
     retried = 0
@@ -387,7 +387,11 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
         result = trailer_of(edit)
         drafts = [named(d["why_click"], a, b) for d in edit["drafts"]]
         retried += edit["calls"] > 1
-        fallbacks += is_fallback(result.trailer.why_click, a, b, drafts)
+        fell_back = is_fallback(result.trailer.why_click, a, b, drafts)
+        fallbacks += fell_back
+        by_label.setdefault(pair.label, [0, 0])
+        by_label[pair.label][0] += fell_back
+        by_label[pair.label][1] += 1
         evidence = visible(turns, result.flags)
         for draft in drafts:
             drafted += pair_units(draft, a, b, evidence)
@@ -400,7 +404,9 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
     lines = [
         f"- **why_click fallback rate:** {fallbacks} of {n} trailers"
         f" ({pct(fallbacks, n)}) published the editor's fallback line instead of the model's"
-        f" words. {retried} of {n} needed the one regeneration.",
+        f" words: " + "; ".join(
+            f"{label} pairs {k} of {m} ({pct(k, m)})" for label, (k, m) in by_label.items() if m
+        ) + f". {retried} of {n} needed the one regeneration.",
         f"- **Pair claims in the model's drafts:** {len(drafted)} pair sentences: "
         f"{count(drafted, 'clean')} clean; {count(drafted, 'all flagged')} with every "
         f"one-sided word flagged; {count(drafted, 'partly flagged')} partly flagged (cut for "
