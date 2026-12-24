@@ -48,10 +48,14 @@ def _screen(
     that reads as an instruction or abuse, or holds contact details or a never-share value."""
     kept: dict[str, str] = {}
     for note in notes:
-        note = " ".join(note.split())  # a line break could pose as another line of the card
+        whole = " ".join(note.split())  # a line break could pose as another line of the card
+        note = whole
         if len(note) > NOTE_CHARS:
             note = note[: NOTE_CHARS + 1].rsplit(" ", 1)[0][:NOTE_CHARS]
-        if not note or note.casefold() in kept or leaks(note, list(never_share)):
+        # The whole note too: the cut can leave only a generic word of a value (item 9).
+        if not note or note.casefold() in kept or any(
+            leaks(text, list(never_share)) for text in (whole, note)
+        ):
             continue
         result = check(note)
         if result.rejected is None and not result.removed:

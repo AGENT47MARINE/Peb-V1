@@ -707,3 +707,14 @@ def test_ordinary_profile_answers_pass(text):
 )
 def test_a_score_that_is_not_a_number_fails_closed(injection, toxicity, rejected):
     assert check_entry("hello", det(), inj(injection), tox(toxicity)).rejected == rejected
+
+
+def test_mask_never_share_replaces_a_leak_at_read_time():
+    from pebblin_core.guards.output import mask_never_share
+
+    assert mask_never_share("I work at Zorvex Labs.", ["Zorvex Labs"], "[hidden]") == "[hidden]"
+    assert mask_never_share("I love chai.", ["Zorvex Labs"], "[hidden]") == "I love chai."
+    assert mask_never_share("Hi, I'm Asha!", ["Asha Zorvathi"], "[hidden]",
+                            own_names=["Asha"]) == "Hi, I'm Asha!"
+    assert mask_never_share("Hi, I'm Asha!", ["Asha Zorvathi"], "[hidden]") == "[hidden]"
+    assert mask_never_share("x", [], None) == "x"

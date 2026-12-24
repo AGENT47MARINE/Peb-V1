@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from pebblin_core.activity import push
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
 from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
+from pebblin_core.guards.output import mask_never_share
 from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
 from pebblin_core.locks import lock_pair
 from pebblin_core.matching.intents import pair_ended
@@ -209,13 +210,23 @@ class TrailerView(BaseModel):
     label: str = TRAILER_LABEL
 
 
+# The editor's own fallbacks (dates/editor.py), here so the API need not import the editor
+# and spaCy with it. A test keeps them the same.
+MASKED_WHY_CLICK = "Take a look at what they said."
+MASKED_ICEBREAKER = "Hi! What did you make of our agents' date?"
+
+
 async def trailer_view(conn: AsyncConnection, date_id: int) -> TrailerView | None:
     """The date's trailer for the app, or None if it has none. The lines are the editor's
-    quotes, which never take a withheld or flagged line, under each speaker's first name."""
+    quotes, which never take a withheld or flagged line, under each speaker's first name.
+
+    Everything is checked again against both people's never-share lists as they are now
+    (item 9): a value added since the trailer was written drops its line, and editor text
+    that holds one falls back. The two first names are never a leak here."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
-        "SELECT t.id, t.content, ua.first_name, ub.first_name FROM trailers t "
-        "JOIN dates d ON d.id = t.date_id "
+        "SELECT t.id, t.content, ua.first_name, ub.first_name, d.user_a, d.user_b "
+        "FROM trailers t JOIN dates d ON d.id = t.date_id "
         "JOIN users ua ON ua.id = d.user_a JOIN users ub ON ub.id = d.user_b "
         "WHERE t.date_id = %s",
         (date_id,),
@@ -223,17 +234,24 @@ async def trailer_view(conn: AsyncConnection, date_id: int) -> TrailerView | Non
     row = await cur.fetchone()
     if row is None:
         return None
-    trailer_id, content, name_a, name_b = row
+    trailer_id, content, name_a, name_b, user_a, user_b = row
     trailer = Trailer.model_validate(content)
     names = {"a": name_a, "b": name_b}
+    never_share = [*await never_share_for(conn, user_a), *await never_share_for(conn, user_b)]
+    own = [name for name in (name_a, name_b) if name]
+
+    def mask[T](text: str, placeholder: T) -> str | T:
+        return mask_never_share(text, never_share, placeholder, own)
+
     return TrailerView(
         trailer_id=trailer_id,
         date_id=date_id,
         best_lines=[
             BestLine(speaker_name=names[quote.speaker], text=quote.text)
             for quote in trailer.best_lines
+            if mask(quote.text, None) is not None
         ],
-        why_click=trailer.why_click,
-        worth_knowing=trailer.worth_knowing,
-        icebreaker=trailer.icebreaker,
+        why_click=mask(trailer.why_click, MASKED_WHY_CLICK),
+        worth_knowing=trailer.worth_knowing and mask(trailer.worth_knowing, None),
+        icebreaker=mask(trailer.icebreaker, MASKED_ICEBREAKER),
     )

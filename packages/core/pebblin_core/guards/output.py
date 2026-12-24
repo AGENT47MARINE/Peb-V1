@@ -104,3 +104,12 @@ def leaks(
         ):
             return True
     return False
+
+
+def mask_never_share[T](
+    text: str, never_share: list[str], placeholder: T, own_names: Iterable[str] = ()
+) -> str | T:
+    """`text`, or `placeholder` if it leaks a value of `never_share`: stored text checked
+    again, at read time, against the never-share lists as they are now (item 9). Pass both
+    people's lists, and the two first names as `own_names`."""
+    return placeholder if leaks(text, never_share, own_names) else text
