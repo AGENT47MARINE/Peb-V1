@@ -110,9 +110,7 @@ export default function Profile() {
         title={showCard ? 'Hide your date card' : 'View your date card'}
         onPress={() => setShowCard(!showCard)}
       />
-      {showCard && (
-        <DateCardView waiting={<Text>Your date card is being written. This can take a minute.</Text>} />
-      )}
+      {showCard && <DateCardView />}
     </Page>
   );
 }

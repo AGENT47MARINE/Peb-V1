@@ -34,6 +34,12 @@ export function unwrap<T>({ data, error, response }: Result<T>): T {
   return data as T;
 }
 
+const TOO_EARLY = [
+  'Set your consents first',
+  'Finish your basics first',
+  'Finish your profile first',
+];
+
 /** The server wants an earlier step first: go there. False if there is nowhere to go. */
 async function routedToEarlierStep(error: ApiError, current: Step): Promise<boolean> {
   if (error.status !== 409) return false;
@@ -42,7 +48,7 @@ async function routedToEarlierStep(error: ApiError, current: Step): Promise<bool
     go('date-card');
     return true;
   }
-  if (message !== 'Set your consents first' && message !== 'Finish your profile first') return false;
+  if (!TOO_EARLY.includes(message)) return false;
   const { data } = await api.GET('/me/readiness');
   const step = data?.missing[0];
   if (!step || step === current) return false;

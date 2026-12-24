@@ -4,12 +4,16 @@ import { Button, Text, View } from 'react-native';
 
 import { api } from '../api/client';
 import type { components } from '../api/schema';
-import { Heading, styles } from '../onboarding/ui';
+import type { Step } from '../onboarding/flow';
+import { unwrap, useSubmit } from '../onboarding/submit';
+import { ErrorText, Heading, styles } from '../onboarding/ui';
 import { usePoll } from '../realtime/foreground';
 
 type Card = components['schemas']['DateCard'];
 
 const POLL_MS = 3_000;
+/** A build takes a minute or so. After this long, another try is offered. */
+const SLOW_MS = 180_000;
 
 const DEALBREAKERS: Record<string, string> = {
   dont_want: "don't want",
@@ -17,26 +21,38 @@ const DEALBREAKERS: Record<string, string> = {
   figuring_out: 'figuring it out',
 };
 
-/** The card, or undefined while the laptop is still writing it. */
-async function fetchCard(): Promise<Card | undefined> {
+/** The card, or why there is none: the laptop is writing it, its last try failed, or no reply. */
+async function fetchCard(): Promise<Card | 'writing' | 'failed' | 'unreachable'> {
   try {
-    return (await api.GET('/me/date-card')).data;
+    const { data, response } = await api.GET('/me/date-card');
+    if (data) return data;
+    if (response.status === 409) return 'failed';
+    return response.status === 404 ? 'writing' : 'unreachable';
   } catch {
-    return undefined;
+    return 'unreachable';
   }
 }
 
+export const requestBuild = async () =>
+  void unwrap(await api.POST('/me/date-card/build', { body: { provisional: false } }));
+
+export const WRITING = 'Your date card is being written. This can take a minute.';
+
 type Props = {
-  /** Shown until the card arrives. */
-  waiting: ReactNode;
+  /** The onboarding step this is shown on, if any (see `useSubmit`). */
+  step?: Step;
   /** Shown under the card. */
   children?: ReactNode;
 };
 
-export function DateCardView({ waiting, children }: Props) {
+export function DateCardView({ step, children }: Props) {
   const [card, setCard] = useState<Card>();
+  const [failed, setFailed] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const { busy, failure, submit } = useSubmit(step);
+  const since = useRef(Date.now()); // when the wait for a card began
   const [deleting, setDeleting] = useState(false);
-  // Raised by each delete, so a poll sent before it cannot bring the old list back.
+  // Raised by each delete and rebuild, so a poll sent before it cannot bring back what was.
   const generation = useRef(0);
   const mounted = useRef(true);
   const locked = useRef(false);
@@ -51,11 +67,24 @@ export function DateCardView({ waiting, children }: Props) {
       const asked = generation.current;
       if (locked.current) return;
       void fetchCard().then((next) => {
-        if (next && asked === generation.current) setCard(next);
+        if (asked !== generation.current) return;
+        if (Date.now() - since.current >= SLOW_MS) setSlow(true);
+        if (next === 'unreachable') return;
+        setFailed(next === 'failed');
+        if (typeof next === 'object') setCard(next);
       });
     }, []),
     POLL_MS,
   );
+
+  const rebuild = () =>
+    submit(async () => {
+      await requestBuild();
+      generation.current += 1;
+      since.current = Date.now();
+      setSlow(false);
+      setFailed(false);
+    });
 
   // Notes are deleted by their place in the list, so the next delete waits for the new list.
   async function deleteNote(index: number, note: string) {
@@ -72,7 +101,11 @@ export function DateCardView({ waiting, children }: Props) {
     }
     while (mounted.current) {
       const next = await fetchCard();
-      if (next && !(gone && next.style_notes.includes(note))) {
+      if (next === 'failed') {
+        setFailed(true);
+        break;
+      }
+      if (typeof next === 'object' && !(gone && next.style_notes.includes(note))) {
         setCard(next);
         break;
       }
@@ -82,10 +115,31 @@ export function DateCardView({ waiting, children }: Props) {
     setDeleting(false);
   }
 
-  if (!card) return <>{waiting}</>;
+  const again = (
+    <>
+      <ErrorText>{failure?.message}</ErrorText>
+      <Button title="Try again" disabled={busy} onPress={rebuild} />
+    </>
+  );
+
+  if (!card) {
+    return (
+      <>
+        {failed ? <ErrorText>We couldn't write your date card.</ErrorText> : <Text>{WRITING}</Text>}
+        {(failed || slow) && again}
+      </>
+    );
+  }
 
   return (
     <>
+      {/* The server also rebuilds the card by itself, so the one on screen stays. */}
+      {failed && (
+        <>
+          <ErrorText>We couldn't update your date card.</ErrorText>
+          {again}
+        </>
+      )}
       <Section title="You">{[`${card.first_name} · ${card.age_band} · ${card.region}`]}</Section>
       <Section title="Interests">{card.interests}</Section>
       <Section title="Prompts">{card.prompts.map((p) => `${p.question}: ${p.answer}`)}</Section>

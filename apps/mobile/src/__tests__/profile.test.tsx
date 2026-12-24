@@ -155,6 +155,45 @@ test('the date card is shown on request, and its style notes can be deleted', as
   expect(screen.queryByText('Confirm')).toBeNull();
 });
 
+const dateCard = (style_notes: string[] = []) => ({
+  first_name: 'Asha', age_band: '25–29', region: 'Mumbai', interests: [], prompts: [],
+  quickfire: [], pet_peeves: [], hot_takes: [], dealbreakers: {}, topics: {},
+  style_summary: '', style_notes, version: 1, hash: 'h',
+});
+const failedBuild: [number, object] = [409, { detail: 'x', state: 'failed' }];
+
+test('a rebuild that failed can be tried again from the profile', async () => {
+  account();
+  let reply = failedBuild;
+  serve({
+    'GET /me/date-card': () => reply,
+    'POST /me/date-card/build': () => {
+      reply = [200, dateCard()];
+      return [202, null];
+    },
+  });
+  await open();
+  await fireEvent.press(screen.getByText('View your date card'));
+  expect(await screen.findByText("We couldn't write your date card.")).toBeTruthy();
+  await fireEvent.press(screen.getByText('Try again'));
+  await screen.findByText('None yet.', undefined, { timeout: 8_000 });
+  expect(screen.queryByText('Try again')).toBeNull();
+  await expect(bodyOf('POST /me/date-card/build')).resolves.toEqual({ provisional: false });
+});
+
+test('a card on screen stays when a later rebuild fails', async () => {
+  account();
+  let reply: [number, object] = [200, dateCard(['Keep it short'])];
+  serve({ 'GET /me/date-card': () => reply });
+  await open();
+  await fireEvent.press(screen.getByText('View your date card'));
+  await screen.findByText('Keep it short');
+  reply = failedBuild;
+  await screen.findByText("We couldn't update your date card.", undefined, { timeout: 8_000 });
+  expect(screen.getByText('Keep it short')).toBeTruthy();
+  expect(screen.getByText('Try again')).toBeTruthy();
+});
+
 test('a redone practice date ends back on the drop', async () => {
   account();
   serve({

@@ -393,6 +393,84 @@ describe('date card', () => {
     expect(requests().filter((r) => r.startsWith('DELETE'))).toHaveLength(2);
   });
 
+  const failed: [number, object] = [
+    409,
+    { detail: "We couldn't write your date card. Try again.", state: 'failed' },
+  ];
+  const builds = () => requests().filter((r) => r === 'POST /me/date-card/build').length;
+
+  test('nothing is shown of an older card, or an older failure, before the build is asked for', async () => {
+    let built = () => {};
+    let reply = [200, card(['An old note'])] as [number, object];
+    serve({
+      'POST /me/date-card/build': () =>
+        new Promise<[number, null]>((resolve) => (built = () => resolve([202, null]))),
+      'GET /me/date-card': () => reply,
+    });
+    await start('/date-card');
+    await tick(9000);
+    expect(screen.getByText(/is being written/)).toBeTruthy();
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(requests()).not.toContain('GET /me/date-card');
+    reply = [200, card(['A new note'])];
+    await act(async () => built());
+    expect(await screen.findByText('A new note')).toBeTruthy();
+    expect(screen.getByText('Confirm')).toBeTruthy();
+  });
+
+  test('a build that failed says so and can be tried again', async () => {
+    let reply = failed;
+    serve({
+      'POST /me/date-card/build': () => {
+        if (builds() > 1) reply = [200, card([])];
+        return [202, null];
+      },
+      'GET /me/date-card': () => reply,
+    });
+    await start('/date-card');
+    expect(await screen.findByText("We couldn't write your date card.")).toBeTruthy();
+    expect(screen.queryByText('Confirm')).toBeNull();
+    await press('Try again');
+    await tick(3000);
+    expect(screen.getByText('Confirm')).toBeTruthy();
+    expect(screen.queryByText("We couldn't write your date card.")).toBeNull();
+    expect(builds()).toBe(2);
+  });
+
+  test('a card still being written after 3 minutes offers another try', async () => {
+    serve({
+      'POST /me/date-card/build': [202, null],
+      'GET /me/date-card': [404, { detail: 'Your date card is not ready yet' }],
+    });
+    await start('/date-card');
+    await tick(170_000);
+    expect(screen.queryByText('Try again')).toBeNull();
+    await tick(15_000);
+    await press('Try again');
+    await tick(100);
+    expect(builds()).toBe(2);
+    expect(screen.queryByText('Try again')).toBeNull(); // the wait starts over
+  });
+
+  test('a build that is refused shows why, and can be tried again', async () => {
+    let reply: [number, object | null] = [409, { detail: 'Not now' }];
+    serve({ 'POST /me/date-card/build': () => reply, 'GET /me/date-card': [200, card([])] });
+    await start('/date-card');
+    expect(await screen.findByText('Not now')).toBeTruthy();
+    reply = [202, null];
+    await press('Try again');
+    expect(await screen.findByText('Confirm')).toBeTruthy();
+  });
+
+  test('a build before the basics are saved goes to the basics', async () => {
+    serve({
+      'POST /me/date-card/build': [409, { detail: 'Finish your basics first' }],
+      'GET /me/readiness': [200, { ready: false, missing: ['basics'] }],
+    });
+    await start('/date-card');
+    await at('/basics');
+  });
+
   test('confirming too early routes to the missing step', async () => {
     serve({
       'POST /me/date-card/build': [202, null],
