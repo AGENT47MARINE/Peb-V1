@@ -788,7 +788,16 @@ async def refresh_recap(
         "ask_in_person = excluded.ask_in_person, updated_at = now()",
         (date_id, Jsonb([m.model_dump() for m in recap.moments]), recap.ask_in_person),
     )
+    await notify(conn, f"premiere:{date_id}", recap=True)
     return recap
+
+
+async def recap_saved_at(conn: AsyncConnection, date_id: int) -> datetime | None:
+    """When the recap was last saved, for a stream to tell that it changed."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute("SELECT updated_at FROM recaps WHERE date_id = %s", (date_id,))
+    row = await cur.fetchone()
+    return row and row[0]
 
 
 async def saved_recap(conn: AsyncConnection, date_id: int) -> RecapView | None:
