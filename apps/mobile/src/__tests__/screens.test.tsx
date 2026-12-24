@@ -54,15 +54,18 @@ test('a signed-out visitor sees the tester notice first', async () => {
   expect(startRealtime).not.toHaveBeenCalled();
 });
 
-test('sign-up signs in, goes home and starts realtime', async () => {
-  respond(201, { token: 'new-token' });
+test('sign-up signs in, starts onboarding and starts realtime', async () => {
+  fetchMock.mockImplementationOnce(async () => Response.json({ token: 'new-token' }, { status: 201 }));
+  fetchMock.mockImplementation(async () =>
+    Response.json({ id: 1, ai_mode: 'off', onboarding_step: null, onboarding_complete: false }),
+  );
   await renderRouter('./app');
   await fireEvent.press(screen.getByText('Create an account'));
   await fill(' asha ', '1234');
   await fireEvent.press(screen.getByText('Sign up'));
 
-  await waitFor(() => expect(screen).toHavePathname('/'));
-  expect(requests()).toEqual(['POST /auth/signup']);
+  await waitFor(() => expect(screen).toHavePathname('/consents'));
+  expect(requests()).toEqual(['POST /auth/signup', 'GET /me']);
   await expect(fetchMock.mock.calls[0][0].json()).resolves.toEqual({ username: 'asha', pin: '1234' });
   expect(authStore.getState().token).toBe('new-token');
   expect(startRealtime).toHaveBeenCalledTimes(1);

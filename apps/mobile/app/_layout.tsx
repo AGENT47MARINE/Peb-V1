@@ -18,6 +18,7 @@ export default function RootLayout() {
       </Stack.Protected>
       <Stack.Protected guard={!!token}>
         <Stack.Screen name="(main)" />
+        <Stack.Screen name="(onboarding)" />
       </Stack.Protected>
     </Stack>
   );

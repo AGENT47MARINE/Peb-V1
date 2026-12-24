@@ -1,0 +1,77 @@
+/** Sending an onboarding screen: busy state, server errors, and routing on "too early". */
+import { useRef, useState } from 'react';
+
+import { api } from '../api/client';
+import { go, type Step } from './flow';
+import { showToast } from './toast';
+
+export type Failure = { field?: string; message: string };
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+  ) {
+    super(`HTTP ${status}`);
+  }
+
+  /** The server's own words. A rejected text also names its field. */
+  get failure(): Failure {
+    const { field, message, detail } = (this.body ?? {}) as Record<string, unknown>;
+    if (typeof message === 'string') return { field: field as string | undefined, message };
+    if (typeof detail === 'string') return { message: detail };
+    return { message: this.status === 422 ? 'Please check your answers' : 'Something went wrong' };
+  }
+}
+
+type Result<T> = { data?: T; error?: unknown; response: Response };
+
+/** The reply's data, or an `ApiError`. Anything removed from the user's words is toasted. */
+export function unwrap<T>({ data, error, response }: Result<T>): T {
+  if (!response.ok) throw new ApiError(response.status, error);
+  const removed = (data as { removed_notice?: string[] } | undefined)?.removed_notice;
+  if (removed?.length) showToast(removed);
+  return data as T;
+}
+
+/** The server wants an earlier step first: go there. False if there is nowhere to go. */
+async function routedToEarlierStep(error: ApiError, current: Step): Promise<boolean> {
+  if (error.status !== 409) return false;
+  const { message } = error.failure;
+  if (message === 'AI dates are turned off') {
+    go('date-card');
+    return true;
+  }
+  if (message !== 'Set your consents first' && message !== 'Finish your profile first') return false;
+  const { data } = await api.GET('/me/readiness');
+  const step = data?.missing[0];
+  if (!step || step === current) return false;
+  go(step);
+  return true;
+}
+
+export function useSubmit(step: Step) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const running = useRef(false); // `busy` is not yet set when a second tap lands at once
+
+  async function submit(work: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await work();
+    } catch (error) {
+      if (!(error instanceof ApiError)) setFailure({ message: "Can't reach the server" });
+      else if (!(await routedToEarlierStep(error, step).catch(() => false))) {
+        setFailure(error.failure);
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  return { busy, failure, setFailure, submit };
+}

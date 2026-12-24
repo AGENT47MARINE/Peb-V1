@@ -1,0 +1,89 @@
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import type { Turn } from '../realtime/dateStream';
+import { AiPersonaBadge } from './AiPersonaBadge';
+
+const TYPING_MS = 1_200;
+
+type Props = {
+  turns: Turn[];
+  /** More turns may still arrive. */
+  stream: boolean;
+  /** The time between one line and the next. */
+  pace?: number;
+  otherName: string;
+  otherIsSynthetic: boolean;
+  onLongPressOwnLine?(turn: Turn): void;
+  /** Every line of a finished date has been shown. */
+  onFinished?(): void;
+};
+
+/** Plays a date back line by line, each after a typing indicator. */
+export function TurnPlayer(props: Props) {
+  const { turns, stream, pace = 3500, otherName, otherIsSynthetic } = props;
+  const [shown, setShown] = useState(0);
+  const [typing, setTyping] = useState(false);
+  const lastAt = useRef(0);
+  const waiting = shown < turns.length;
+
+  useEffect(() => {
+    if (!waiting) return;
+    const rest = shown === 0 ? 0 : Math.max(0, pace - TYPING_MS - (Date.now() - lastAt.current));
+    let next: ReturnType<typeof setTimeout>;
+    const start = setTimeout(() => {
+      setTyping(true);
+      next = setTimeout(() => {
+        lastAt.current = Date.now();
+        setTyping(false);
+        setShown(shown + 1);
+      }, TYPING_MS);
+    }, rest);
+    return () => {
+      clearTimeout(start);
+      clearTimeout(next);
+    };
+  }, [shown, waiting, pace]);
+
+  const finished = !stream && !waiting;
+  const onFinished = props.onFinished;
+  useEffect(() => {
+    if (finished) onFinished?.();
+  }, [finished, onFinished]);
+
+  return (
+    <View style={styles.lines}>
+      {turns.slice(0, shown).map((turn) => {
+        const own = turn.speaker === turn.you;
+        return (
+          <Pressable
+            key={turn.idx}
+            style={[styles.line, own ? styles.own : styles.other]}
+            accessibilityHint={own ? "Long press to say that's not you" : undefined}
+            onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
+            <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
+            {!own && otherIsSynthetic && <AiPersonaBadge />}
+            <Text style={styles.text}>{turn.text}</Text>
+            {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
+          </Pressable>
+        );
+      })}
+      {(typing || (stream && !waiting)) && (
+        <Text testID="typing" accessibilityLabel="Typing" style={styles.typing}>
+          • • •
+        </Text>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  lines: { gap: 12 },
+  line: { borderRadius: 12, gap: 4, maxWidth: '85%', padding: 12 },
+  own: { alignSelf: 'flex-end', backgroundColor: '#e3f2fd' },
+  other: { alignSelf: 'flex-start', backgroundColor: '#f1f1f1' },
+  speaker: { fontSize: 12, fontWeight: '600' },
+  text: { fontSize: 16, lineHeight: 22 },
+  flag: { color: '#8a5a00', fontSize: 12 },
+  typing: { color: '#666', fontSize: 18 },
+});
