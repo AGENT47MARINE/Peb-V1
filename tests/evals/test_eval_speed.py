@@ -7,7 +7,7 @@ import pytest
 import eval_speed
 from helpers import TEST_DSN
 from pebblin_core.config import Settings
-from pebblin_core.dates.editor import ReviewDraft, TrailerDraft
+from pebblin_core.dates.editor import Quote, ReviewDraft, TrailerDraft
 from pebblin_core.dates.editor_models import Signals
 from pebblin_core.dates.engine import TurnGuards, TurnOutput
 from pebblin_core.drops import eta_minutes
@@ -37,7 +37,9 @@ class Models:
             return TurnOutput(inner_thought="t", response=f"Honestly, {noun} wins on day {self.n}.",
                               interest_delta=1, wants_to_end=True)
         if schema is TrailerDraft:
-            return TrailerDraft(flags=[], best_lines=[], why_click="You both mentioned chai.",
+            # In every line above, so in turn 0: a trailer with no quote is not published.
+            quote = Quote(turn=0, speaker="a", text="wins on day")
+            return TrailerDraft(flags=[], best_lines=[quote], why_click="You both mentioned chai.",
                                 worth_knowing=None, icebreaker="Chai or coffee?", signals=SIGNALS)
         if schema is ReviewDraft:
             return ReviewDraft(flags=[], default_moments=[0, 1, 2],

@@ -53,8 +53,9 @@ async def on_mode_change(
 ) -> None:
     """Switching to Off or Ask-me-first takes effect at once (spec 5.3): every short date of
     the user's that has not led to an open chat is stopped, its transcript and trailer are
-    deleted, both people's items for it become plain cards, and their "Trailer ready" goes. A withdrawn date counts as
-    aborted, so the pair may have a new one later. Open chats and their premieres stay."""
+    deleted, both people's items for it become plain cards, and their "Trailer ready" goes. A
+    withdrawn date counts as aborted, so the pair may have a new one later. Open chats and
+    their premieres stay."""
     if old.ai_mode == new.ai_mode or new.ai_mode == "scout":
         return
     cur = conn.cursor(row_factory=tuple_row)
