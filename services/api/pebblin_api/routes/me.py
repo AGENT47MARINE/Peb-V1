@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 from pydantic import (
@@ -539,19 +540,34 @@ async def build_card(body: CardBuild, user: ConsentedUser, conn: Conn) -> None:
     await request_card_build(conn, user.id, provisional=body.provisional)
 
 
-@router.get("/date-card")
-async def get_card(user: CurrentUser, conn: Conn) -> DateCard:
-    """404 while a build is waiting or running, so a card about to be replaced is not shown."""
+class CardFailed(BaseModel):
+    detail: str = "We couldn't write your date card. Try again."
+    state: Literal["failed"] = "failed"
+
+
+@router.get("/date-card", response_model=DateCard, responses={409: {"model": CardFailed}})
+async def get_card(user: CurrentUser, conn: Conn) -> DateCard | JSONResponse:
+    """404 while a build is waiting or running, so a card about to be replaced is not shown.
+    409 when the newest build died and no card has been written since: waiting would not
+    help, asking for a new build would."""
     cur = await conn.execute(
-        "SELECT card FROM date_cards WHERE user_id = %(user)s AND NOT EXISTS "
-        "(SELECT 1 FROM jobs WHERE kind = 'card.build' AND payload->>'user_id' = %(user)s::text "
-        "AND status IN ('queued', 'running')) ORDER BY version DESC LIMIT 1",
+        "WITH builds AS (SELECT id, status, updated_at FROM jobs WHERE kind = 'card.build' "
+        "AND payload->>'user_id' = %(user)s::text), "
+        "latest AS (SELECT card, created_at FROM date_cards WHERE user_id = %(user)s "
+        "ORDER BY version DESC LIMIT 1) "
+        "SELECT (SELECT card FROM latest), "
+        "EXISTS (SELECT 1 FROM builds WHERE status IN ('queued', 'running')), "
+        # A dead job's `updated_at` is when it died.
+        "(SELECT status = 'dead' AND NOT EXISTS (SELECT 1 FROM latest "
+        "WHERE latest.created_at > builds.updated_at) FROM builds ORDER BY id DESC LIMIT 1)",
         {"user": user.id},
     )
-    row = await cur.fetchone()
-    if row is None:
+    card, building, failed = await cur.fetchone()
+    if failed and not building:
+        return JSONResponse(CardFailed().model_dump(), status_code=409)
+    if card is None or building:
         raise HTTPException(404, "Your date card is not ready yet")
-    return DateCard.model_validate(row[0])
+    return DateCard.model_validate(card)
 
 
 @router.post("/date-card/confirm", status_code=204)
