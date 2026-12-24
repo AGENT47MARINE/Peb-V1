@@ -13,7 +13,7 @@ import random
 import re
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -27,20 +27,21 @@ from pebblin_core.dates.editor_models import PremiereReview, Signals, TrailerRes
 from pebblin_core.dates.engine import StoredTurn, TurnGuards
 from pebblin_core.dates.scenarios import PREMIERE_SCENARIOS, DateKind, DateSpec, make_spec
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
+from pebblin_core.llm.retry import DEFAULT_BACKOFF, RetryingLLM
+from pebblin_core.llm.retry import is_load_failure as _is_load_failure
 from pebblin_core.llm.types import LLM, LLMOutputError, Message, Role
 from pebblin_core.persona.card import DateCard
 from pebblin_core.validity.designed import DesignedPair, designed_pairs
 
 REPO = Path(__file__).resolve().parents[4]
 EVAL_DIR = REPO / "docs" / "eval"
-RETRY_BACKOFF = (20.0, 60.0, 120.0)
+RETRY_BACKOFF = DEFAULT_BACKOFF
 """Seconds to wait before each retry of a call whose model failed to load: 3 retries."""
 GPU_POLL_SECONDS = 60
 DESIGNED_SEED = 100
 """The designed-pairs premieres' seed: apart from the retest's seeds (0-4), so they are a
 new sample and the ablation can tell the two runs apart."""
 NOTHING_SHARED = "Take a look at what they said."
-_FALLBACK = re.compile(r"^You both mentioned (.+)\.$")
 
 
 def say(text: str) -> None:
@@ -48,49 +49,11 @@ def say(text: str) -> None:
 
 
 # --- a model that may fail to load ---
+# The wrapper is pebblin_core.llm.retry's, which the worker and the seed script use too.
 
 
-def _is_load_failure(error: Exception) -> bool:
-    """A server error (llama-server crashing on load gives HTTP 500) or a dropped connection.
-    Not a bad answer: the gateway and the editor deal with those."""
-    if isinstance(error, httpx.HTTPStatusError):
-        return error.response.status_code >= 500
-    return isinstance(error, httpx.TransportError)
-
-
-class RetryingLLM(LLM):
-    """Retries a call whose model failed to load, after a back-off: phi4 has crashed
-    llama-server on load (Task 5). Gives up after the last retry and raises."""
-
-    def __init__(
-        self,
-        inner: LLM,
-        backoff: tuple[float, ...] = RETRY_BACKOFF,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
-        self._inner, self._backoff, self._sleep = inner, backoff, sleep
-        self.retries = 0
-
-    async def _call(self, make: Callable[[], Awaitable]):
-        for wait in (*self._backoff, None):
-            try:
-                return await make()
-            except Exception as error:
-                if wait is None or not _is_load_failure(error):
-                    raise
-                self.retries += 1
-                say(f"model call failed ({type(error).__name__}); retrying in {wait:.0f} s")
-                await self._sleep(wait)
-
-    async def generate_json[T: BaseModel](
-        self, role: Role, messages: list[Message], schema: type[T], *, images=None
-    ) -> T:
-        return await self._call(
-            lambda: self._inner.generate_json(role, messages, schema, images=images)
-        )
-
-    async def generate_text(self, role: Role, messages: list[Message]) -> str:
-        return await self._call(lambda: self._inner.generate_text(role, messages))
+def _print_retry(error: BaseException, wait: float) -> None:
+    say(f"model call failed ({type(error).__name__}); retrying in {wait:.0f} s")
 
 
 class Recorder(LLM):
@@ -306,16 +269,15 @@ async def run_cards_only(
 
 
 def is_fallback(why_click: str, card_a: DateCard, card_b: DateCard, drafts: list[str]) -> bool:
-    """Whether the published why_click is the editor's fallback, not the model's words: the
-    first shared interest ("You both mentioned chai.") or "Take a look at what they said."
-    A draft that wrote the same sentence itself does not count."""
+    """Whether the published why_click is the editor's fallback, not the model's words: a
+    line on what both cards list ("You both listed chai.", "You both prefer mountains over
+    beach.") or "Take a look at what they said." A draft that wrote the same sentence
+    itself does not count."""
+    from pebblin_core.dates.editor import fallback_lines
+
     if any(why_click in draft for draft in drafts):
         return False
-    if why_click == NOTHING_SHARED:
-        return True
-    m = _FALLBACK.match(why_click)
-    shared = {i.casefold() for i in card_a.interests} & {i.casefold() for i in card_b.interests}
-    return bool(m) and m[1].casefold() in shared
+    return why_click == NOTHING_SHARED or why_click in fallback_lines(card_a, card_b)
 
 
 @dataclass
@@ -327,11 +289,19 @@ class PairUnit:
     """Claim words in it that one side's own card and lines don't have, wherever they sit."""
     flagged: list[str]
     """What the editor's check listed for it."""
+    strict_one_sided: list[str] = field(default_factory=list)
+    """One-sided words by an independent count: every noun, proper noun, adjective and -ing
+    word, none of the editor's exemptions (A-I6)."""
 
     @property
     def unflagged(self) -> list[str]:
         """One-sided words the check did not list."""
         return [w for w in self.one_sided if w not in self.flagged]
+
+    @property
+    def strict_unflagged(self) -> list[str]:
+        """One-sided words by the independent count that the check did not list."""
+        return [w for w in self.strict_one_sided if w not in self.flagged]
 
     @property
     def verdict(self) -> str:
@@ -349,7 +319,8 @@ def pair_units(
 ) -> list[PairUnit]:
     """The pair sentences of a why_click (names in), each with the claim words that fail the
     each-side rule anywhere in it and what the editor flagged. A word the editor let through
-    sat in a clause it judged to be about one person: a person reads those."""
+    sat in a clause it judged to be about one person: a person reads those. The independent
+    count (`strict_one_sided`) takes every noun, proper noun, adjective and -ing word."""
     from pebblin_core.dates import editor as ed  # its claim parts, so both measure alike
 
     names = ed._first_names(card_a, card_b)
@@ -361,16 +332,32 @@ def pair_units(
         docs = [ed._nlp()(s) for s in unit]
         if len(unit) == 1 and not ed._pair_scope(docs[0], names):
             continue
+        def each_side(token) -> bool:
+            return all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
+
         one_sided: list[str] = []
+        strict: list[str] = []
         for doc in docs:
             for token in ed._claims(doc, skip):
-                each = all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
-                if not each and token.text not in one_sided:
+                if not each_side(token) and token.text not in one_sided:
                     one_sided.append(token.text)
+            for token in _content_words(doc, skip):
+                if not each_side(token) and token.text not in strict:
+                    strict.append(token.text)
         joined = " ".join(unit)
         flagged = ed.unsupported_claims(joined, card_a, card_b, turns)
-        units.append(PairUnit(joined, one_sided, flagged))
+        units.append(PairUnit(joined, one_sided, flagged, strict))
     return units
+
+
+def _content_words(doc, skip: set[str]) -> list:
+    """Every noun, proper noun, adjective and -ing word but the two names and the letters:
+    the independent count, with none of the editor's exemptions."""
+    return [
+        t for t in doc
+        if t.is_alpha and t.lower_ not in skip
+        and (t.pos_ in ("NOUN", "PROPN", "ADJ") or t.tag_ == "VBG")
+    ]
 
 
 def named(text: str, card_a: DateCard, card_b: DateCard) -> str:
@@ -388,8 +375,10 @@ def visible(turns: list[StoredTurn], flags: list) -> list[StoredTurn]:
 
 
 def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -> str:
-    """The A34 (a) section: fallback rate and pair claims, over trailer records."""
+    """The A34 (a) section: fallback rate (overall, and for click and clash pairs apart)
+    and pair claims, over trailer records."""
     fallbacks = 0
+    by_label: dict[str, list[int]] = {"click": [0, 0], "clash": [0, 0]}
     drafted: list[PairUnit] = []
     published: list[PairUnit] = []
     retried = 0
@@ -398,7 +387,11 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
         result = trailer_of(edit)
         drafts = [named(d["why_click"], a, b) for d in edit["drafts"]]
         retried += edit["calls"] > 1
-        fallbacks += is_fallback(result.trailer.why_click, a, b, drafts)
+        fell_back = is_fallback(result.trailer.why_click, a, b, drafts)
+        fallbacks += fell_back
+        by_label.setdefault(pair.label, [0, 0])
+        by_label[pair.label][0] += fell_back
+        by_label[pair.label][1] += 1
         evidence = visible(turns, result.flags)
         for draft in drafts:
             drafted += pair_units(draft, a, b, evidence)
@@ -411,29 +404,41 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
     lines = [
         f"- **why_click fallback rate:** {fallbacks} of {n} trailers"
         f" ({pct(fallbacks, n)}) published the editor's fallback line instead of the model's"
-        f" words. {retried} of {n} needed the one regeneration.",
+        f" words: " + "; ".join(
+            f"{label} pairs {k} of {m} ({pct(k, m)})" for label, (k, m) in by_label.items() if m
+        ) + f". {retried} of {n} needed the one regeneration.",
         f"- **Pair claims in the model's drafts:** {len(drafted)} pair sentences: "
         f"{count(drafted, 'clean')} clean; {count(drafted, 'all flagged')} with every "
         f"one-sided word flagged; {count(drafted, 'partly flagged')} partly flagged (cut for "
         f"another word, but a one-sided word was not listed); {count(drafted, 'let through')} "
         "with no one-sided word listed (left out of the pair clause).",
         f"- **Published pair sentences:** {len(published)}; with one-sided words left in: "
-        f"{sum(bool(u.unflagged) for u in published)}. A person checks each below: a slip if "
-        "the word is said of the pair, fine if its clause is about one person.",
+        f"{sum(bool(u.unflagged) for u in published)} by the editor's claim words, "
+        f"{sum(bool(u.strict_unflagged) for u in published)} by an independent count (every "
+        "noun, proper noun, adjective and -ing word, none exempt). A person checks each "
+        "below: a slip if the word is said of the pair, fine if its clause is about one "
+        "person or the word says nothing of a person.",
     ]
     flagged = [u for u in drafted if u.verdict == "all flagged"]
     if flagged:
         lines += ["", "Draft pair sentences cut, every one-sided word flagged:", ""]
         lines += [f"- {md(u.text)} (one-sided: {', '.join(u.one_sided)})" for u in flagged]
     loose = [("draft", u) for u in drafted if u.unflagged]
-    loose += [("published", u) for u in published if u.unflagged]
+    loose += [("published", u) for u in published if u.strict_unflagged or u.unflagged]
     if loose:
         lines += ["", "Pair sentences with one-sided words not flagged (flagged words in "
                   "brackets):", ""]
-        lines += [f"- ({where}) {md(u.text)} — not flagged: {', '.join(u.unflagged)}"
+        lines += [f"- ({where}) {md(u.text)} — " + _loose_words(u)
                   + (f" [flagged: {', '.join(u.flagged)}]" if u.flagged else "")
                   for where, u in loose]
     return "\n".join(lines)
+
+
+def _loose_words(unit: PairUnit) -> str:
+    extra = [w for w in unit.strict_unflagged if w not in unit.unflagged]
+    parts = [f"not flagged: {', '.join(unit.unflagged)}"] if unit.unflagged else []
+    parts += [f"independent count only: {', '.join(extra)}"] if extra else []
+    return "; ".join(parts)
 
 
 # --- A34 (b): the injection guard on ordinary lines ---
@@ -550,7 +555,9 @@ class Session:
 
         keep_awake(True)
         self.http = httpx.AsyncClient()
-        self.llm = RetryingLLM(OllamaGateway(self.settings, self.http))
+        self.llm = RetryingLLM(
+            OllamaGateway(self.settings, self.http), RETRY_BACKOFF, on_retry=_print_retry
+        )
         say(f"models: agent {self.models[0]}, editor {self.models[1]}; runs in {self.out}")
         return self
 
@@ -628,6 +635,7 @@ def load_guards() -> TurnGuards:
 
 __all__ = [
     "PREMIERE_SCENARIOS", "Job", "PairUnit", "Recorder", "RetryingLLM", "Session", "Store",
+    "_is_load_failure",
     "append_section", "balanced_scenarios", "injection_check", "is_fallback", "pair_units",
     "pick_pairs", "run_cards_only", "run_dates", "run_edits", "why_click_checks",
 ]

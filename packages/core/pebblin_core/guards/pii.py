@@ -1,11 +1,13 @@
 """Find contact details, names and organisations in free text."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
-from pebblin_core.config import Settings
 from pebblin_core.guards.places import PLACES
+from pebblin_core.models import hub_cache, snapshot_dir
 
 PiiKind = Literal["phone", "email", "handle", "url", "address", "person", "org"]
 CONTACT_KINDS = frozenset({"phone", "email", "handle", "url", "address"})
@@ -126,17 +128,22 @@ _LOCALITY_BEFORE = re.compile(
 _CLAUSE_END = re.compile(r"[!?\n]|(?<=[a-z0-9]{3})\.(?=\s)")
 
 
+_ADDRESS_REACH = 120
+"""How far before its PIN code an address may begin, in characters."""
+
+
 def _addresses(text: str):
-    """(start, end) of each address, found from its PIN code backwards."""
+    """(start, end) of each address, found from its PIN code backwards. Only the last
+    `_ADDRESS_REACH` characters are searched, so a long text costs no more per PIN."""
     for pin in _PIN.finditer(text):
-        clause = 0
-        for stop in _CLAUSE_END.finditer(text, 0, pin.start()):
+        window = max(0, pin.start() - _ADDRESS_REACH)
+        clause = window
+        for stop in _CLAUSE_END.finditer(text, window, pin.start()):
             # The stop in "Pune. 411001" belongs to the address.
             if text[stop.end() : pin.start()].strip() or not _PLACE_BEFORE.search(
-                text[: stop.end()]
+                text[window : stop.end()]
             ):
                 clause = stop.end()
-        clause = max(clause, pin.start() - 120)
         before = text[clause : pin.start()]
         anchor = _PLACE_BEFORE.search(before) or _LABEL_BEFORE.search(before)
         if not anchor and _HAS_CUE.search(before):
@@ -149,30 +156,86 @@ def _addresses(text: str):
             yield clause + min([anchor.start(), *starts]), end
 
 
+_DOT = r"(?:\s*[\[(]\s*dot\s*[\])]\s*|\s+dot\s+)"
+_AT = r"(?:\s*[\[(]\s*at\s*[\])]\s*|\s+at\s+)"
+_MAIL_HOSTS = (
+    r"(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|rediffmail|icloud|proton(?:mail)?)"
+)
+_UPI = r"(?:ok\w+|ybl|paytm|upi|apl|ibl|axl)"
+_TLDS = "com|in|me|io|co|org|net|app|ly|gg|ee"
+# 91, 0091, 091 or 0 before an Indian mobile number.
+_PHONE_PREFIX = r"(?:\+?91[\s.-]?|0091[\s.-]?|091[\s.-]?|0)?"
+
 _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ("email", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
+    (
+        "email",  # spelled out: "karan dot mehta at gmail dot com", "neha [at] gmail [dot] com"
+        re.compile(
+            rf"(?i:[\w+-]+(?:{_DOT}[\w+-]+|\.[\w+-]+)*{_AT}[\w-]+(?:{_DOT}[\w-]+)*{_DOT}"
+            r"(?:com|in|net|org|co|io|me|edu|ac))\b"
+        ),
+    ),
+    ("email", re.compile(rf"(?i:[\w.+-]+{_AT}{_MAIL_HOSTS}(?:\.[a-z]{{2,}})+)\b")),
+    # A UPI id ("asha@okaxis") or a mail host with no ending ("asha@gmail").
+    ("email", re.compile(rf"(?i:[\w.+-]+@(?:{_UPI}|{_MAIL_HOSTS}))\b(?!\.\w)")),
     ("handle", re.compile(r"(?<![\w.@])@\w(?:[\w.]*\w)")),
     ("url", re.compile(r"(?i:https?://|www\.)\S*[\w/]")),
     (
         "url",  # a bare domain; the lower-case ending keeps "chai.Indeed" out
-        re.compile(
-            r"(?<![\w.@-])(?:[A-Za-z0-9-]+\.)+(?:com|in|me|io|co|org|net|app|ly|gg)\b"
-            r"(?:/\S*[\w/])?"
-        ),
+        re.compile(rf"(?<![\w.@-])(?:[A-Za-z0-9-]+\.)+(?:{_TLDS})\b(?:/\S*[\w/])?"),
     ),
-    ("phone", re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")),
+    # Any case when a path follows: "Instagram.Com/asha".
+    ("url", re.compile(rf"(?<![\w.@-])(?:[A-Za-z0-9-]+\.)+(?i:{_TLDS})/\S*[\w/]")),
+    ("phone", re.compile(rf"(?<!\d){_PHONE_PREFIX}[6-9]\d{{4}}[\s.-]?\d{{5}}(?!\d)")),
+    ("phone", re.compile(rf"(?<!\d){_PHONE_PREFIX}[6-9]\d{{2}}[\s.-]\d{{3}}[\s.-]\d{{4}}(?!\d)")),
     ("phone", re.compile(r"\+[1-9](?:[\s-]?\d){7,14}(?!\d)")),
 ]
+
+# A handle with no "@", after the name of where it lives: "insta: tanvi_bakes".
+_HANDLE_AFTER_PLATFORM = re.compile(
+    r"(?i:\b(?:insta(?:gram)?|ig|snap(?:chat)?|twitter|x|telegram|tg|fb|facebook|linkedin)\b)"
+    r"(?P<link>(?:\s*(?:(?i:\b(?:id|handle|pe|par|is)\b)|[:=-]))*)\s*"
+    r"(?P<handle>[A-Za-z0-9_][A-Za-z0-9_.]{1,28}[A-Za-z0-9_])(?![\w@])"
+)
+_STRONG_LINK = re.compile(r"(?i:\b(?:id|handle|pe|par)\b)|[:=-]")
+_NOT_HANDLES = frozenset(
+    "the and for not off too also only just mostly private public dead inactive deleted "
+    "same here there below above pics photos reels stories posts account profile link bio "
+    "none nothing mine please pls dm message msg".split()
+)
+
+
+def _handles_after_platforms(text: str):
+    """(start, end) of each handle named after its platform. After ":", "-", "id",
+    "handle", "pe" or "par" any name counts, bar a few ordinary words; after "is" or
+    nothing, only one that has a digit, "_" or "." ("my snap is asha.k99", not
+    "my insta is private")."""
+    for m in _HANDLE_AFTER_PLATFORM.finditer(text):
+        handle = m["handle"]
+        if handle.casefold() in _NOT_HANDLES:
+            continue
+        if _STRONG_LINK.search(m["link"]) or re.search(r"[\d_.]", handle):
+            yield m.start("handle"), m.end("handle")
+
+
+def _ascii_digits(text: str) -> str:
+    """`text` with Devanagari and other non-ASCII decimal digits as ASCII ones, one
+    character for one, so positions stay the same."""
+    return "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() and not c.isascii() else c for c in text
+    )
 
 
 class RegexPiiDetector:
     def find(self, text: str) -> list[PiiSpan]:
+        plain = _ascii_digits(text)  # matched on; the spans keep the text as written
         spans = [
             _span(text, kind, m.start(), m.end())
             for kind, pattern in _PATTERNS
-            for m in pattern.finditer(text)
+            for m in pattern.finditer(plain)
         ]
-        spans += [_span(text, "address", start, end) for start, end in _addresses(text)]
+        spans += [_span(text, "handle", *where) for where in _handles_after_platforms(plain)]
+        spans += [_span(text, "address", start, end) for start, end in _addresses(plain)]
         return _dedupe(spans)
 
 
@@ -209,25 +272,24 @@ def _load_analyzer():
     return AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
 
 
-def _load_gliner(device: str):
+def _load_gliner(device: str, data_dir: Path | None = None):
+    """GLiNER from the folder of its pinned snapshot. Given the model id, GLiNER would ask
+    the Hub for the whole repo, with 1.2 GB of unused ONNX weights."""
     from gliner import GLiNER
-    from huggingface_hub import snapshot_download
 
-    # Given the model id, GLiNER fetches the whole repo, with 1.2 GB of unused ONNX weights.
-    path = snapshot_download(
-        GLINER_MODEL,
-        cache_dir=Settings().data_dir / "models" / "hub",
-        allow_patterns=["*.json", "pytorch_model.bin", "spm.model"],
-    )
-    return GLiNER.from_pretrained(path, map_location=device)
+    path = snapshot_dir(GLINER_MODEL, hub_cache(data_dir))
+    return GLiNER.from_pretrained(str(path), local_files_only=True, map_location=device)
 
 
 class MlPiiDetector:
-    """Presidio plus GLiNER. `analyzer` and `gliner` replace the loaded models in tests."""
+    """Presidio plus GLiNER. `analyzer` and `gliner` replace the loaded models in tests.
+    GLiNER loads from `<data_dir>/models/hub`, or with no `data_dir` from `HF_HOME`."""
 
-    def __init__(self, device: str = "cpu", *, analyzer=None, gliner=None):
+    def __init__(
+        self, device: str = "cpu", *, analyzer=None, gliner=None, data_dir: Path | None = None
+    ):
         self._analyzer = analyzer or _load_analyzer()
-        self._gliner = gliner or _load_gliner(device)
+        self._gliner = gliner or _load_gliner(device, data_dir)
 
     def find(self, text: str) -> list[PiiSpan]:
         # Email and URL recognisers are left out: regex covers them, and Presidio's

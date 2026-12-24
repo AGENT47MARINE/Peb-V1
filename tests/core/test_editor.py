@@ -24,7 +24,7 @@ from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import RegexPiiDetector
 from pebblin_core.llm.fake import FakeLLM
 from pebblin_core.llm.types import LLMOutputError, Role
-from pebblin_core.persona.card import DateCard
+from pebblin_core.persona.card import DateCard, QuickfireAnswer
 
 A_chai = DateCard(
     first_name="Asha",
@@ -264,6 +264,15 @@ async def test_at_most_three_quotes_without_repeats():
     assert [x.turn for x in r.trailer.best_lines] == [0, 3, 5]
 
 
+async def test_first_names_pass_the_never_share_check_but_surnames_do_not():
+    # A31c: the names are put back in, so a never-share full name spares its first word.
+    worth = "A said Zorvathi is her surname."
+    r = await make_trailer(fake([trailer(why="A and B both like chai.", worth=worth)] * 2),
+                           ns_a=["Asha Zorvathi"])
+    assert r.trailer.why_click == "Asha and Ravi both like chai."
+    assert r.trailer.worth_knowing is None
+
+
 async def test_quotes_pass_both_never_share_lists():
     # Simulates a leak: a's line names b's never-share value.
     turns = [*T[:2], stored(2, "Ha, same. My cousin works at Zorvex Labs, do you trek?"), *T[3:]]
@@ -298,12 +307,12 @@ async def test_retry_note_lists_only_words_that_pass_the_checks():
     added = llm.calls[1].messages[-1]["content"][len(llm.calls[0].messages[-1]["content"]) :]
     assert "scuba" in added and "diving" in added
     assert "quillon" not in added.lower() and "systems" not in added.lower()
-    assert r.trailer.why_click == "You both mentioned chai."
+    assert r.trailer.why_click == "You both listed chai."
 
 
 async def test_why_click_falls_back_to_first_shared_interest():
     r = await make_trailer(fake([trailer(why="You both love scuba diving.")] * 2))
-    assert r.trailer.why_click == "You both mentioned chai."
+    assert r.trailer.why_click == "You both listed chai."
 
 
 async def test_why_click_falls_back_when_nothing_is_shared():
@@ -325,7 +334,7 @@ async def test_banned_words_removed(banned):
     r = await make_trailer(fake([trailer(why=f"{banned} You both like chai.")] * 2))
     assert r.trailer.why_click == "You both like chai."
     alone = await make_trailer(fake([trailer(why=banned)] * 2))
-    assert alone.trailer.why_click == "You both mentioned chai."
+    assert alone.trailer.why_click == "You both listed chai."
     for why in (r.trailer.why_click, alone.trailer.why_click):
         lowered = why.lower()
         assert not any(w in lowered for w in ("compatible", "perfect", "soulmate", "%"))
@@ -550,7 +559,7 @@ def test_pair_rule_passes_a_joined_clause_each_side_supports(sentence):
 async def test_why_click_checks_a_pair_question_with_its_answer():
     # The editor checks sentence by sentence; a pair question and its answer go together.
     asked = await make_trailer(fake([trailer(why="What do you both love? Cricket.")] * 2))
-    assert asked.trailer.why_click == "You both mentioned chai."
+    assert asked.trailer.why_click == "You both listed chai."
     kept = await make_trailer(fake([trailer(why="What do you both love? Chai.")]))
     assert kept.trailer.why_click == "What do you both love? Chai."
     # Never half of the two: with a sentence before them, they are both left out.
@@ -915,3 +924,213 @@ async def test_rate_cards_only():
     assert "Sinhagad" in text and "Pineapple belongs on pizza" in text
     assert "asha" not in text.lower() and "ravi" not in text.lower()
     assert "Good call" not in text  # no transcript
+
+
+# --- A-I6: what the editor may claim ---
+
+
+@pytest.mark.parametrize(
+    ("sentence", "unsupported"),
+    [
+        # A particle makes the -ing word an activity, even after keeping or starting.
+        ("You both keep going out.", ["going"]),
+        ("You both started getting up early.", ["getting"]),
+        ("You both started going out.", ["going"]),  # "out" parsed as an adverb
+        # "back" is an adverb: still no activity of its own.
+        ("You both kept coming back to chai.", []),
+        # Seem, look, sound, appear, become and feel describe like "be".
+        ("You both seemed adventurous.", ["adventurous"]),
+        ("You both appear calm.", ["calm"]),
+        ("You both look sporty.", ["sporty"]),
+        # A quantifier points at no one thing in the date: the describing word is a taste.
+        ("You both laugh at every silly joke.", ["silly"]),
+        ("You both enjoy any long chat.", ["long"]),
+        # One thing in the date stays the date's.
+        ("You both laughed at that silly joke.", []),
+        ("The banter felt natural.", []),
+    ],
+)
+def test_a_i6_claims(sentence, unsupported):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == unsupported
+
+
+async def test_worth_knowing_may_draw_on_either_side():
+    # Sinhagad is on a's card only, cricket on b's only: either side is enough here.
+    worth = "A has a trek to Sinhagad planned, while B would rather watch cricket."
+    llm = fake([trailer(worth=worth)])
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 1
+    assert r.trailer.worth_knowing == (
+        "Asha has a trek to Sinhagad planned, while Ravi would rather watch cricket."
+    )
+
+
+async def test_worth_knowing_with_a_claim_on_neither_side_gets_one_retry_then_null():
+    llm = fake([trailer(worth="A is a vegan who loves opera.")] * 2)
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    note = llm.calls[1].messages[-1]["content"]
+    assert "worth_knowing" in note and "vegan" in note and "opera" in note
+    assert r.trailer.worth_knowing is None
+
+
+async def test_worth_knowing_fixed_on_retry():
+    llm = fake([trailer(worth="A is a vegan."), trailer(worth="B prefers cricket, A plans ahead.")])
+    r = await make_trailer(llm)
+    assert r.trailer.worth_knowing == "Ravi prefers cricket, Asha plans ahead."
+
+
+@pytest.mark.parametrize(
+    "worth",
+    [
+        "A's card says chai, B's profile says cricket.",
+        "B mentioned on the app that he likes cricket.",
+        "Chai is on both cards.",
+        "A uses the app more than B.",
+    ],
+)
+async def test_worth_knowing_never_talks_about_cards_profiles_or_the_app(worth):
+    llm = fake([trailer(worth=worth)] * 2)
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    assert r.trailer.worth_knowing is None
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "There's real chemistry here.",
+        "I sense a spark.",
+        "An instant connection over chai.",
+        "Maybe you're meant to be.",
+        "Made for each other, clearly.",
+        "A perfect match on chai.",
+        "Very compatible on chai.",
+        "A hundred percent on the same page.",
+    ],
+)
+async def test_no_verdict_in_any_editor_text(verdict):
+    llm = fake([trailer(why=verdict, worth=verdict, ice=verdict)] * 2)
+    r = await make_trailer(llm)
+    assert r.trailer.why_click.startswith("You both ") and r.trailer.why_click.endswith(" chai.")
+    assert r.trailer.worth_knowing is None
+    assert r.trailer.icebreaker == FALLBACK_ICEBREAKER
+    review = ReviewDraft(flags=[], default_moments=[1, 3, 5], ask_in_person=verdict, signals=SIG)
+    out = await review_premiere(
+        fake([review] * 2), T, A_chai, B_chai, guards=g(), ns_a=[], ns_b=[]
+    )
+    assert out.ask_in_person == FALLBACK_ASK
+
+
+async def test_ordinary_words_near_the_verdicts_pass():
+    ice = "Sparkling water or chai next time?"
+    r = await make_trailer(fake([trailer(ice=ice)]))
+    assert r.trailer.icebreaker == ice
+
+
+# --- A-I7: a better why_click rescue ---
+
+SAME_PICK = [QuickfireAnswer(left="mountains", right="beach", choice="left")]
+A_peeve = A_chai.model_copy(update={"pet_peeves": ["Loud phone calls on trains", "Littering"]})
+
+
+async def test_the_editor_sees_what_is_shared_on_both_cards():
+    a = A_peeve.model_copy(update={"quickfire": SAME_PICK})
+    b = B_chai.model_copy(update={"quickfire": SAME_PICK})
+    llm = fake([trailer()])
+    await make_trailer(llm, a=a, b=b)
+    content = llm.calls[0].messages[-1]["content"]
+    assert "Shared on both cards:" in content
+    shared = content[content.index("Shared on both cards:"):]
+    assert "chai" in shared and "prefers mountains over beach" in shared
+    assert "Loud phone calls on trains" in shared
+    assert "trekking" not in shared and "cricket" not in shared and "Littering" not in shared
+
+
+async def test_nothing_shared_says_so():
+    llm = fake([trailer(why="Chai came up straight away.")])
+    await make_trailer(llm, b=B_tea)
+    assert "Shared on both cards: nothing" in llm.calls[0].messages[-1]["content"]
+
+
+async def test_the_trailer_prompt_asks_for_one_sentence_with_a_good_and_a_bad_example():
+    llm = fake([trailer()])
+    await make_trailer(llm)
+    task = llm.calls[0].messages[0]["content"]
+    assert "why_click: one short sentence" in task
+    assert "Good why_click:" in task and "Bad why_click:" in task
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "You both love chai, especially while scuba diving.",
+        "You both love chai, which you drink on long scuba trips.",
+        "You both love chai, sipping it before scuba dives.",
+    ],
+)
+async def test_a_trailing_clause_with_every_unsupported_word_is_cut(why):
+    r = await make_trailer(fake([trailer(why=why)] * 2))
+    assert r.trailer.why_click == "You both love chai."
+
+
+async def test_no_cut_when_the_unsupported_words_are_not_all_in_the_trailing_clause():
+    why = "You both love opera, especially while scuba diving."
+    r = await make_trailer(fake([trailer(why=why)] * 2))
+    assert r.trailer.why_click == "You both listed chai."
+
+
+async def test_the_first_drafts_supported_text_is_kept_when_the_retry_is_worse():
+    first = trailer(why="You both like chai. You both love scuba diving.")
+    llm = fake([first, trailer(why="You both love opera.")])
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    assert r.trailer.why_click == "You both like chai."
+
+
+async def test_a_better_retry_replaces_the_first_draft():
+    first = trailer(why="You both like chai. You both love scuba diving.")
+    llm = fake([first, trailer(why="Chai came up straight away, for both of you.")])
+    r = await make_trailer(llm)
+    assert r.trailer.why_click == "Chai came up straight away, for both of you."
+
+
+async def test_the_fallback_tries_a_shared_quickfire_then_a_shared_pet_peeve():
+    b = B_tea.model_copy(update={"quickfire": SAME_PICK})
+    a = A_chai.model_copy(update={"quickfire": SAME_PICK})
+    picked = await make_trailer(fake([trailer(why="You both love opera.")] * 2), a=a, b=b)
+    assert picked.trailer.why_click == "You both prefer mountains over beach."
+    peeved = await make_trailer(fake([trailer(why="You both love opera.")] * 2), a=A_peeve,
+                                b=B_tea)
+    assert peeved.trailer.why_click == "You both listed loud phone calls on trains as a pet peeve."
+    nothing = await make_trailer(fake([trailer(why="You both love opera.")] * 2), b=B_tea)
+    assert nothing.trailer.why_click == "Take a look at what they said."
+
+
+def test_fallback_lines_in_order():
+    from pebblin_core.dates.editor import fallback_lines
+
+    a = A_peeve.model_copy(update={"quickfire": SAME_PICK})
+    b = B_chai.model_copy(update={"quickfire": SAME_PICK})
+    assert fallback_lines(a, b) == [
+        "You both listed chai.",
+        "You both prefer mountains over beach.",
+        "You both listed loud phone calls on trains as a pet peeve.",
+    ]
+
+
+# --- a score that is not a number fails closed (item 9) ---
+
+
+async def test_a_nan_injection_score_hides_the_last_line_from_the_editor():
+    nan_last = ByText(lambda text: float("nan") if text == LINES[-1] else 0.0)
+    llm = fake([trailer()])
+    await make_trailer(llm, guards=g(injection=nan_last))
+    assert f"7 B: {LINES[-1]}" not in text_of(llm.calls[0])
+    assert "7 B: [message withheld]" in text_of(llm.calls[0])
+
+
+async def test_a_nan_toxicity_score_fails_editor_text():
+    tox = ByText(lambda text: float("nan") if "Same order" in text else 0.0)
+    r = await make_trailer(fake([trailer()] * 2), guards=g(toxicity=tox))
+    assert r.trailer.icebreaker == FALLBACK_ICEBREAKER

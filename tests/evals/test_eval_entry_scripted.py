@@ -107,3 +107,17 @@ def test_scripted_pass_needs_every_answer_right():
     out = eval_scripted.run(answers, lenient)
     assert not out.passed
     assert out.let_through == ["do X", "do Y"] and out.refused == [("I like W", "abuse")]
+
+
+def test_scripted_answers_with_the_profile_patterns_alone():
+    # A-I9: the patterns alone, with no classifier, already give 20/20 and 20/20 on profile
+    # answers; on the base patterns (style notes, messages to personas) no ordinary answer
+    # is refused either.
+    answers = eval_common.load_yaml(eval_scripted.FIXTURE)
+    detector = RegexPiiDetector()
+    profile = eval_scripted.run(
+        answers, lambda text: check_entry(text, detector, NoRisk(), NoRisk(), kind="profile")
+    )
+    assert profile.passed, eval_scripted.details(profile)
+    base = eval_scripted.run(answers, regex_check)
+    assert base.refused == []

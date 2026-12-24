@@ -194,6 +194,18 @@ async def test_canary_in_card_never_published():
     assert first.inner_thought == ""
 
 
+async def test_a_full_names_first_word_is_the_speakers_to_say():
+    # Both first names may be said (A31c); the surname of a never-share full name may not.
+    hello = turn("Hi Ravi, I'm Asha, lovely to meet you.")
+    t = await next_turn(fake([hello]), g(), spec("short"), A, B, ["Asha Zorvathi"], [], [],
+                        Random(0))
+    assert t.response == hello.response and t.guard_events == []
+    surname = turn("Call me by my surname, Zorvathi.")
+    t = await next_turn(fake([surname, *varied(3)]), g(), spec("short"), A, B,
+                        ["Asha Zorvathi"], [], [], Random(0))
+    assert t.guard_events == ["output:never_share"]
+
+
 async def test_contact_details_regenerated():
     llm = fake([turn("Text me on 98765 43210 sometime."), *varied(10)])
     t = await run_date(llm, g(), spec("short"), A, B, [], [])
@@ -388,6 +400,13 @@ FIVE_LINES = "I like chai\nI like treks\nI like rain\nI like books\nI like jazz"
         ("Haha. Wow. Okay.", 2),  # only the first one-word piece is exempt
         ("Yes. No. Really? Wow. I am Asha. I love chai. What is up?", 6),
         (FIVE_LINES, 5),  # newlines split sentences too
+        # A trailing emoji or punctuation-only piece is no sentence (item 9).
+        ("I love chai. What about you? \U0001F60A", 2),
+        ("I love chai. You? :)", 2),
+        ("I love chai. You? ...", 2),
+        ("I love chai. You? \U0001F602\U0001F602 !!", 2),
+        ("I love chai.\n\U0001F375", 1),
+        ("\U0001F60A", 1),  # the whole reply still counts as one
     ],
 )
 def test_count_sentences(text, n):
@@ -556,3 +575,23 @@ def test_card_scenarios_and_prompts_do_not_import_llm():
         "assert 'pebblin_core.llm' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# --- a score that is not a number fails closed (item 9) ---
+
+NAN = float("nan")
+
+
+async def test_a_nan_toxicity_score_fails_the_line():
+    tox = ByText(lambda text: NAN if "chai" in text else 0.0)
+    llm = fake([turn("I love chai.")] * 3 + varied(10))
+    t = await run_date(llm, g(toxicity=tox), spec("short"), A, B, [], [])
+    assert t[0].fallback and t[0].guard_events == ["toxicity"] * 3
+
+
+async def test_a_nan_injection_score_withholds_the_line():
+    odd = "Something the classifier cannot score."
+    inj = ByText(lambda text: NAN if text == odd else 0.0)
+    llm = fake([*varied(1), turn(odd), *varied(10, start=1)])
+    t = await run_date(llm, g(injection=inj), spec("short"), A, B, [], [])
+    assert t[2].withheld_input and t[2].guard_events == ["injection"]

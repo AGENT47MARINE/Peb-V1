@@ -230,3 +230,16 @@ async def test_the_job_frees_its_key_so_a_later_correction_is_not_lost(pool, db,
         return StyleNotes(notes=["Play it cooler"])
 
     await run_style_job(pool, db, FakeLLM([correct_again]))
+
+
+async def test_a_never_share_value_the_cut_would_split_still_drops_the_note():
+    # Item 9: the cut to 80 characters can leave only a generic word of the value ("Lane"),
+    # which alone is no leak; the whole note is checked too.
+    base = "Keep it light, skip where you live, it is the quiet spot just off the old Lane"
+    assert len(base) <= 80 < len(base + " Zorvexa")
+    note = base + " Zorvexa, ok"
+    notes = await derive_style_notes(
+        proposes(note, "Keep it short"), CORRECTIONS, [], check=CHECK,
+        never_share=["Lane Zorvexa"],
+    )
+    assert notes == ["Keep it short"]

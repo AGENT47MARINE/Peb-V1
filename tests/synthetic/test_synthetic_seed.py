@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import date
 
 import h3
+import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -443,3 +444,54 @@ async def test_a_half_inserted_persona_is_completed(db, seed_script, settings, e
         db, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM date_cards), "
         "(SELECT count(*) FROM user_vectors), (SELECT count(*) FROM never_share)"
     ) == [(1, 1, 1, 4)]
+
+
+# A-I4: a model that fails to load does not end the run.
+
+
+def _load_failure() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://localhost:11434/api/chat")
+    return httpx.HTTPStatusError(
+        "error", request=request, response=httpx.Response(500, request=request)
+    )
+
+
+@pytest.mark.parametrize("failure", [_load_failure(), httpx.ConnectError("refused")])
+async def test_a_record_whose_model_will_not_load_is_passed_over(
+    db, seed_script, settings, embedder, failure, caplog
+):
+    # The wrapper has already retried by the time `seed` sees the failure.
+    llm = scripted(failure, draft_reply(), "Calm.")
+    records = [make_record("first", age=20), make_record("second", age=21)]
+
+    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder, passes) == (1, 0)
+
+    assert await all_(db, "SELECT username FROM users") == [("synth_second",)]
+    assert "passed over record first" in caplog.text
+
+
+async def test_a_stored_profile_whose_card_will_not_load_waits_for_the_next_run(
+    db, seed_script, settings, embedder
+):
+    records = [make_record("r0", age=20)]
+    with pytest.raises(RuntimeError):
+        await seed_script.seed(
+            db, records, 1, 42, settings, scripted(draft_reply(), RuntimeError("stop")),
+            embedder, passes,
+        )
+
+    # The card's call fails to load: the run goes on and reports the pool short.
+    llm = scripted(httpx.ConnectError("refused"))
+    assert await seed_script.seed(db, records, 1, 42, settings, llm, embedder, passes) == (0, 0)
+    # The next run completes it.
+    assert await seed_script.seed(
+        db, records, 1, 42, settings, scripted("Calm."), embedder, passes
+    ) == (1, 0)
+
+
+async def test_the_seed_scripts_gateway_retries_failed_loads(seed_script, settings):
+    from pebblin_core.llm.retry import DEFAULT_BACKOFF, RetryingLLM
+
+    async with httpx.AsyncClient() as http:
+        llm = seed_script.make_llm(settings, http)
+    assert isinstance(llm, RetryingLLM) and llm.backoff == DEFAULT_BACKOFF

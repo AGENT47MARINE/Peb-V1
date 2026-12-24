@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, create_model
 
 from pebblin_core.config import Settings
 from pebblin_core.llm.types import LLM, Message, Role
+from pebblin_core.models import HF_REVISIONS
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.taxonomy import denylist_hits, load_taxonomy
 
@@ -61,12 +62,14 @@ class SiglipShortlister:
                 return
             from transformers import AutoModel, AutoProcessor
 
-            cache_dir = self._models_dir / "hub"
-            self._processor = AutoProcessor.from_pretrained(SIGLIP_MODEL, cache_dir=cache_dir)
+            pinned = {
+                "cache_dir": self._models_dir / "hub",
+                "revision": HF_REVISIONS[SIGLIP_MODEL],
+                "local_files_only": True,
+            }
+            self._processor = AutoProcessor.from_pretrained(SIGLIP_MODEL, **pinned)
             self._model = (
-                AutoModel.from_pretrained(SIGLIP_MODEL, cache_dir=cache_dir)
-                .to(self._device)
-                .eval()
+                AutoModel.from_pretrained(SIGLIP_MODEL, **pinned).to(self._device).eval()
             )
 
     def _embed_texts(self, texts: list[str]) -> np.ndarray:

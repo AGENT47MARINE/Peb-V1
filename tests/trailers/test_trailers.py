@@ -413,3 +413,53 @@ def test_trailers_module_imports_no_model_code():
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+async def test_the_view_masks_what_a_never_share_list_holds_now(db, pair):
+    # Item 9: a value added to a never-share list after the trailer was written is masked
+    # when the trailer is read: the line goes, and editor text falls back.
+    from pebblin_core.dates.editor import FALLBACK_ICEBREAKER
+    from pebblin_core.guards.pii import PiiSpan
+    from pebblin_core.persona.store import add_never_share
+
+    a, b = pair
+    d = await done_short_date(db, a, b)
+    content = {**CONTENT, "worth_knowing": "Ravi had Sinhagad on his mind.",
+               "why_click": "You both love masala chai."}
+    await all_(
+        db, "INSERT INTO trailers (date_id, content, signals) VALUES (%s, %s, %s) RETURNING id",
+        (d, Jsonb(content), Jsonb(SIGNALS.model_dump())),
+    )
+    await add_never_share(db, b, [PiiSpan("Sinhagad Road", "address", 0, 13, False)])
+    await add_never_share(db, a, [PiiSpan("Masala Labs", "employer", 0, 11, False)])
+
+    view = await trailer_view(db, d)
+
+    assert [x.text for x in view.best_lines] == [QUOTES[1].text, QUOTES[2].text]
+    assert view.why_click == "Take a look at what they said."
+    assert view.worth_knowing is None
+    assert view.icebreaker == ICEBREAKER  # clean, so kept
+    assert FALLBACK_ICEBREAKER != ICEBREAKER
+
+
+async def test_the_view_never_masks_the_two_first_names(db, pair):
+    from pebblin_core.guards.pii import PiiSpan
+    from pebblin_core.persona.store import add_never_share
+
+    a, b = pair
+    d = await done_short_date(db, a, b)
+    content = {**CONTENT, "why_click": "Asha and Ravi both like chai."}
+    await all_(
+        db, "INSERT INTO trailers (date_id, content, signals) VALUES (%s, %s, %s) RETURNING id",
+        (d, Jsonb(content), Jsonb(SIGNALS.model_dump())),
+    )
+    await add_never_share(db, b, [PiiSpan("Asha Zorvathi", "name", 0, 13, False)])
+
+    assert (await trailer_view(db, d)).why_click == "Asha and Ravi both like chai."
+
+
+def test_the_views_fallbacks_are_the_editors():
+    from pebblin_core.dates import editor, trailers
+
+    assert trailers.MASKED_WHY_CLICK == editor._NOTHING_SHARED
+    assert trailers.MASKED_ICEBREAKER == editor.FALLBACK_ICEBREAKER
