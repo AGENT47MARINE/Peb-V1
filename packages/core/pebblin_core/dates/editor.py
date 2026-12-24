@@ -241,13 +241,18 @@ _NOT_CLAIMS = frozenset(
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
-_PAIR_WORDS = re.compile(r"\b(?:both|you two|each of you|neither|in common)\b", re.IGNORECASE)
+_PAIR_WORDS = re.compile(
+    r"\b(?:both|you two|the two of you|each of you|neither|in common|common ground|mutual)\b",
+    re.IGNORECASE,
+)
 """Words that make a clause about the pair: each claim in it must hold for each side. The
-verb "share" and the two first names joined ("Asha and Ravi") do too (A33 e)."""
+verb "share", "shared" on a noun ("a shared love of chai") and the two first names joined
+("Asha and Ravi") do too (A33 e, e2)."""
 _VERBS = ("VERB", "AUX")
 _SUBJECTS = ("nsubj", "nsubjpass")
-_REPORTED = ("relcl", "acl", "ccomp")
-"""Clauses inside another: a pair word in one covers the clause it sits in (A33 b2)."""
+_INSIDE = ("relcl", "acl", "csubj", "csubjpass")
+"""Clauses inside another, free relatives too ("what you both share is ..."): a pair word in
+one covers the clause it sits in (A33 b2, e2)."""
 
 
 def _sentences(text: str) -> list[str]:
@@ -337,12 +342,26 @@ def _clause(verb, names: set[str]) -> set[int]:
     return kept
 
 
+def _is_inside(verb) -> bool:
+    """Whether `verb`'s clause sits inside the one above it. A reported clause counts only
+    after its head ("Asha says you both love cricket"): the parser also calls the first of
+    two clauses joined by a semicolon, dash or comma a complement of the second, and those
+    stay apart (A33 e2)."""
+    return verb.dep_ in _INSIDE or (verb.dep_ == "ccomp" and verb.i > verb.head.i)
+
+
+def _shared_modifier(token) -> bool:
+    """"shared" on a noun ("a shared love of cricket"), which the parser tags as an adjective
+    or as a verb."""
+    return token.lower_ == "shared" and token.dep_ == "amod"
+
+
 def _pair_clause(token, names: set[str]) -> set[int] | None:
     """The clause a pair word governs, climbing out of a relative or reported clause to the
-    one it sits in ("cricket is something you both love"). None when the parse gives no verb
-    to hang it on."""
-    verb = _head_verb(token)
-    while verb is not None and verb.dep_ in _REPORTED:
+    one it sits in ("cricket is something you both love"). A modifier's clause is the one
+    governing its noun. None when the parse gives no verb to hang it on."""
+    verb = _head_verb(token.head if _shared_modifier(token) else token)
+    while verb is not None and _is_inside(verb):
         verb = _head_verb(verb.head)
     return None if verb is None else _clause(verb, names)
 
@@ -357,7 +376,8 @@ def _pair_scope(doc, names: set[str]) -> set[int]:
     anchors += [t for t in doc if _joins_names(t, names)]
     anchors += [
         t for t in doc
-        if t.lemma_.lower() == "share" and t.pos_ == "VERB" and not _about_one_person(t, names)
+        if _shared_modifier(t)
+        or (t.lemma_.lower() == "share" and t.pos_ == "VERB" and not _about_one_person(t, names))
     ]
     scope: set[int] = set()
     for anchor in anchors:
@@ -393,9 +413,10 @@ def unsupported_claims(
     """The claim words of `why_click` (nouns, gerunds, describing adjectives) without
     support, case-insensitively and singular or plural. A word is supported when it is on
     both cards or in the transcript; in a clause about the pair ("both", "you two", "each
-    of you", "neither", "in common", "share", "Asha and Ravi"), it must be on each side's
-    own card or in its own lines. A sub-clause leaves the pair only when its subject names
-    one person (A33 b2). Whether the word is meant the same way ("you both hate chai") is
+    of you", "the two of you", "neither", "in common", "common ground", "mutual", "share",
+    "shared", "Asha and Ravi"), it must be on each side's own card or in its own lines. A
+    sub-clause leaves the pair only when its subject names one person (A33 b2); so does a
+    one-person clause joined on by a semicolon, dash or comma (A33 e2). Whether the word is meant the same way ("you both hate chai") is
     not checked."""
     names = {w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)}
     skip = {"a", "b"} | names

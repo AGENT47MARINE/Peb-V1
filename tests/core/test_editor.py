@@ -453,6 +453,59 @@ def test_pair_rule_leaves_out_a_sub_clause_about_one_person():
     assert unsupported_claims("Asha shared her Sinhagad plan.", A_chai, B_chai, TREK) == []
 
 
+@pytest.mark.parametrize(
+    ("sentence", "turns"),
+    [
+        # A clause about one person joined on by a semicolon, dash or comma stays out of the
+        # pair clause, though the parser hangs the pair clause off it (A33 e2).
+        ("You both love trekking; Asha is planning a Sinhagad trip.", TREK),
+        ("You both love trekking \u2014 Asha is planning a Sinhagad trip.", TREK),
+        ("You both love trekking \u2014 Asha is already eyeing Sinhagad.", TREK),
+        ("You both love trekking, Asha is planning a Sinhagad trip.", TREK),
+        ("You both love chai; Ravi is more into cricket.", T),
+        ("You both love chai; he would rather watch cricket.", T),
+    ],
+)
+def test_pair_rule_leaves_out_a_joined_clause_about_one_person(sentence, turns):
+    assert unsupported_claims(sentence, A_chai, B_chai, turns) == []
+
+
+def test_pair_rule_still_covers_a_pair_clause_joined_to_one_about_one_person():
+    # Only the one-person clause is let off: the pair clause keeps the each-side check.
+    cricket = "You both love cricket; Asha is planning a Sinhagad trip."
+    assert unsupported_claims(cricket, A_chai, B_chai, TREK) == ["cricket"]
+    # Reported speech, the clause after its verb, is still about the pair.
+    assert unsupported_claims("Asha says you both love cricket.", A_chai, B_chai, T) == ["cricket"]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "unsupported"),
+    [
+        # Cricket, the mountains and pizza are on b's side only (b's card, b's lines).
+        # A free relative: the pair word covers the clause it is the subject of.
+        ("What you both share is a love of cricket.", ["cricket"]),
+        ("What you have in common is cricket.", ["cricket"]),
+        # "shared" on a noun covers the clause governing that noun.
+        ("There's a shared love of cricket here.", ["cricket"]),
+        ("Your shared love of cricket stood out.", ["cricket"]),
+        # "one" is a noun to the parser, so a claim.
+        ("A shared love of the mountains runs through this one.", ["mountains", "one"]),
+        ("Expect a shared soft spot for pizza.", ["soft", "pizza"]),
+        ("You have a mutual love of cricket.", ["cricket"]),
+        ("Your common ground is cricket.", ["cricket"]),
+        ("The two of you could talk about cricket for hours.", ["cricket", "hours"]),
+    ],
+)
+def test_pair_rule_more_pair_words(sentence, unsupported):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == unsupported
+
+
+def test_one_sided_words_pass_without_a_pair_word():
+    # What the sentences above fail on is the pair rule's doing: b said each word.
+    for word in ("cricket", "mountains", "pizza"):
+        assert unsupported_claims(f"Ravi likes {word}.", A_chai, B_chai, T) == [], word
+
+
 def test_output_models_are_light():
     # The API's views may import them (A10, A33): no language-model package, no spaCy.
     code = (
