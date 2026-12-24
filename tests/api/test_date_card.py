@@ -60,7 +60,23 @@ async def jobs(db) -> list:
     return await all_(db, "SELECT kind, payload, priority, dedupe_key FROM jobs ORDER BY id")
 
 
+@pytest.mark.parametrize("missing", ["birth_date", "first_name", "gender"])
+async def test_a_build_before_basics_is_refused(client, db, token, uid, missing):
+    """T16#1: it used to answer 202, and the job then died on the missing birth date."""
+    await make_ready(db)
+    await db.execute(f"UPDATE users SET {missing} = NULL")
+
+    response = await client.post(
+        "/me/date-card/build", json={"provisional": False}, headers=auth(token)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Finish your basics first"}
+    assert await jobs(db) == []
+
+
 async def test_card_build_runs_in_worker_not_api(client, db, token, uid):
+    await make_ready(db)
     for _ in range(2):
         response = await client.post(
             "/me/date-card/build", json={"provisional": True}, headers=auth(token)
@@ -77,6 +93,7 @@ async def test_latest_card_or_404_while_building(client, db, token, uid):
     async def get():
         return await client.get("/me/date-card", headers=auth(token))
 
+    await make_ready(db)
     assert (await get()).status_code == 404
     await add_card(db, uid, 1, "Old.")
     await add_card(db, uid, 2, "New.")

@@ -533,6 +533,9 @@ class CardBuild(BaseModel):
 
 @router.post("/date-card/build", status_code=202)
 async def build_card(body: CardBuild, user: ConsentedUser, conn: Conn) -> None:
+    """409 before the basics are saved: the job would only die on them, after a 202."""
+    if "basics" in (await readiness(conn, user.id)).missing:
+        raise HTTPException(409, "Finish your basics first")
     await request_card_build(conn, user.id, provisional=body.provisional)
 
 
