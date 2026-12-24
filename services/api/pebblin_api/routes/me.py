@@ -39,6 +39,7 @@ from pebblin_core.persona.store import (
     load_prompts,
     load_quickfire,
     set_field,
+    unlist_first_name,
 )
 from pebblin_core.taxonomy import Tag, load_taxonomy
 
@@ -147,9 +148,10 @@ class Checked:
     def __init__(self, clean: dict[str, str], removed: list):
         self.clean, self.removed = clean, removed
 
-    async def save_removed(self, conn, user_id: int) -> Saved:
-        """Add what was cut out to the user's never-share list."""
-        await add_never_share(conn, user_id, self.removed)
+    async def save_removed(self, conn, user_id: int, first_name: str | None = None) -> Saved:
+        """Add what was cut out to the user's never-share list. `first_name` when this
+        request saves one."""
+        await add_never_share(conn, user_id, self.removed, first_name)
         return Saved(removed_notice=removal_notice(self.removed))
 
 
@@ -205,13 +207,21 @@ async def put_basics(
     if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
     checked = await _check_texts(guards, {"first_name": body.first_name})
+    first_name = checked.clean["first_name"]
+    # "Call me Asha": the name in the introduction is the first name, not what is left once
+    # it is cut, and nothing was taken from the agent (A5).
+    introduced = next((s for s in checked.removed if s.kind == "person"), None)
+    if introduced:
+        first_name = introduced.text.strip()
+        checked.removed.remove(introduced)
     async with connection(request) as conn:
-        saved = await checked.save_removed(conn, user.id)
+        saved = await checked.save_removed(conn, user.id, first_name)
+        await unlist_first_name(conn, user.id, first_name)
         await conn.execute(
             "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, "
             "interested_in = %s, age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
             (
-                checked.clean["first_name"],
+                first_name,
                 body.birth_date,
                 body.gender,
                 [g for g in get_args(Gender) if g in body.interested_in],

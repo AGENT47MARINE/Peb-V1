@@ -294,6 +294,43 @@ async def test_first_name_with_a_contact_is_refused(client, db, consented):
     assert await stored(db) == []
 
 
+@pytest.mark.parametrize(
+    ("typed", "name", "listed", "notice"),
+    [
+        ("call me Asha", "Asha", [], []),
+        ("I'm Asha", "Asha", [], []),
+        ("Asha", "Asha", [], []),
+        ("I'm Asha. 9876543210", "Asha", ["9876543210"],
+         ["We removed your phone number from what your agent knows"]),
+    ],
+)
+async def test_a_name_typed_as_an_introduction_is_the_name_and_is_not_listed(
+    client, db, consented, uid, typed, name, listed, notice
+):
+    """A5: "call me Asha" was saved as "call me", with "Asha" on the never-share list."""
+    r = await put(client, consented, "basics", {**BASICS, "first_name": typed})
+    assert r.status_code == 200
+    assert r.json() == {"removed_notice": notice}
+    assert await all_(db, "SELECT first_name FROM users") == [(name,)]
+    assert await never_share_for(db, uid) == listed
+
+
+async def test_a_name_listed_earlier_is_unlisted_when_it_becomes_the_first_name(
+    client, db, consented, uid
+):
+    answers = prompts("my name is Asha", "I love rain", "Someone curious")
+    (await put(client, consented, "prompts", answers)).raise_for_status()
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, 'Asha Kulkarni', 'person')",
+        (uid,),
+    )
+    assert await never_share_for(db, uid) == ["Asha", "Asha Kulkarni"]
+
+    r = await put(client, consented, "basics", {**BASICS, "first_name": "asha"})
+    assert r.json() == {"removed_notice": []}
+    assert await never_share_for(db, uid) == ["Asha Kulkarni"]  # a longer value stays
+
+
 async def test_first_name_that_is_only_a_contact_is_refused(client, db, consented):
     r = await put(client, consented, "basics", {**BASICS, "first_name": "9876543210"})
     assert r.status_code == 422
