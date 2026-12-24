@@ -103,7 +103,7 @@ async def test_no_private_anywhere(full_loop_client: FullLoop):
                 for event in await drain(loop.live_url, path + SSE_QUERY.get(template, ""), token):
                     walked.setdefault(template, []).append(event["status"])
                     if "data" in event:
-                        data_events[template] += 1
+                        data_events[template] += event.get("event") != "ready"  # no content
                         assert_no_private(event["data"])
                         check_text(where, json.dumps(event["data"]))
                 continue

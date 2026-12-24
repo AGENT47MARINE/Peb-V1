@@ -128,6 +128,12 @@ class SseReader:
                 pass
             return _event(lines)
 
+    async def ready(self) -> int:
+        """Wait for the activity stream's first event; return the position it carries."""
+        event = await self.next_event()
+        assert event == {"event": "ready", "id": event["id"], "data": {}}
+        return int(event["id"])
+
     async def next_raw(self) -> list[str]:
         """The lines of the next event, pings included, exactly as sent."""
         async with asyncio.timeout(10):

@@ -362,6 +362,7 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
         async with http.stream("GET", "/events", headers=auth(token)) as response:
             stream = SseReader(response)
             await stream.connected()
+            assert await stream.ready() == old
             first = await push(pool, tester_id, payload={"n": 1})
             event = await stream.next_event()  # not `old`: no cursor means live only
         assert event["id"] == str(first) and "event" not in event
@@ -376,13 +377,31 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
         headers = {**auth(token), "Last-Event-ID": str(first)}
         async with http.stream("GET", "/events", headers=headers) as response:
             stream = SseReader(response)
+            assert await stream.ready() == first  # where it resumes, not the newest row
             replayed = [await stream.next_event() for _ in range(2)]
             fourth = await push(pool, tester_id, payload={"n": 4})
             replayed.append(await stream.next_event())
         assert [e["data"]["id"] for e in replayed] == [second, third, fourth]
 
         async with http.stream("GET", f"/events?after_id={old}", headers=auth(token)) as response:
-            assert (await SseReader(response).next_event())["data"]["id"] == first
+            stream = SseReader(response)
+            assert await stream.ready() == old
+            assert (await stream.next_event())["data"]["id"] == first
+
+
+async def test_ready_gives_a_position_before_the_first_event(live_url, pool, token, tester_id):
+    """T28#4: a phone that dropped before any event had no id to resume from, and lost what
+    was sent meanwhile."""
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with http.stream("GET", "/events", headers=auth(token)) as response:
+            stream = SseReader(response)
+            assert await stream.next_raw() == ["event: ready", "data: {}", "id: 0"]
+        missed = await push(pool, tester_id)
+        headers = {**auth(token), "Last-Event-ID": "0"}
+        async with http.stream("GET", "/events", headers=headers) as response:
+            stream = SseReader(response)
+            assert await stream.ready() == 0
+            assert (await stream.next_event())["data"]["id"] == missed
 
 
 async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
@@ -396,6 +415,7 @@ async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
     ):
         stream = SseReader(response)
         await stream.connected()
+        await stream.ready()
         assert await stream.next_raw() == PING_LINES
         assert await stream.next_raw() == PING_LINES
 
@@ -430,6 +450,8 @@ async def test_streams_end_with_their_session(
             streams = [SseReader(events), SseReader(turns)]
             for stream in streams:
                 await stream.connected()
+                if stream is streams[0]:
+                    await stream.ready()
                 assert await stream.next_raw() == PING_LINES
             if ended == "signed_out":
                 await db.execute("DELETE FROM sessions WHERE token = %s", (token,))
@@ -456,6 +478,7 @@ async def test_hub_single_listen_connection(app, live_url, pool, db, token, test
             streams.append(SseReader(response))
         for stream in streams:
             await stream.connected()
+            await stream.ready()
         assert await listen_backends(db) == 1
         assert app.state.hub.subscribers(f"user:{tester_id}") == 3
         activity_id = await push(pool, tester_id)
