@@ -2,16 +2,17 @@
 
 import subprocess
 import sys
+import textwrap
 
 import pytest
 from psycopg.types.json import Jsonb
 
-from helpers import all_, save_fresh_card
+from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api.privacy import assert_no_private
 from pebblin_core.dates.editor import Quote, TrailerDraft
-from pebblin_core.dates.runner import start_date
+from pebblin_core.dates.runner import MAX_CARD_WAITS, start_date
 from pebblin_core.dates.trailers import enqueue_trailer, on_short_done, trailer_view
-from pebblin_core.jobs import Priority
+from pebblin_core.jobs import MAX_ATTEMPTS, Priority, enqueue
 from pebblin_core.llm.fake import FakeLLM
 from pebblin_core.llm.types import Role
 from pebblin_core.matching.intents import block
@@ -211,7 +212,7 @@ async def test_already_chatting_stores_icebreaker_without_push(pool, db, pair, d
     assert await activity(db, a) == [] and await activity(db, b) == []
 
 
-async def test_only_preparing_items_of_the_date_become_trailers(pool, db, person, deps):
+async def test_only_open_items_still_linked_to_the_date_become_trailers(pool, db, person, deps):
     a, b, c = await person("Asha"), await person("Ravi"), await person("Kiran")
     d = await done_short_date(db, a, b)
     other = await done_short_date(db, c, a, status="running")
@@ -226,7 +227,9 @@ async def test_only_preparing_items_of_the_date_become_trailers(pool, db, person
 
     assert await item_of(db, shown) == ("trailer", d)
     assert await item_of(db, passed) == ("acted", None)
-    assert await item_of(db, late) == ("plain", d)
+    # The date ended after the drop showed Asha a plain card: she is shown the trailer.
+    assert await item_of(db, late) == ("trailer", d)
+    assert await activity(db, a) == []  # she sent no agent, so nothing is announced
     assert await item_of(db, expired) == ("expired", d)
     assert await item_of(db, elsewhere) == ("preparing", other)
 
@@ -271,6 +274,95 @@ async def test_a_second_trailer_job_changes_nothing(pool, db, person, deps):
     ]
     assert (await trailer_row(db, d))[0] == CONTENT
     assert await activity(db, a) == [("trailer_ready", {"item_id": sent, "date_id": d})]
+
+
+# --- no trailer after all: plain cards (Review Focus 3) ---
+
+OLLAMA_DOWN = ConnectionError("Ollama refused the connection")
+
+
+async def run_until_dead(pool, db, llm) -> None:
+    """Run the one queued job MAX_ATTEMPTS times, skipping its back-off, until it is dead."""
+    for _ in range(MAX_ATTEMPTS):
+        await db.execute("UPDATE jobs SET run_after = now() WHERE status = 'queued'")
+        assert await run_once(pool, worker(llm), "test")
+
+
+async def test_a_dead_trailer_job_leaves_plain_cards(pool, db, person):
+    """The editor stays unreachable, so the job dies. A drop at its hour leaves an Ask-me-first
+    send alone (A21), so without this the item would stay "preparing" until it expired."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi")
+    d = await done_short_date(db, a, b)
+    await set_intent(db, a, b, "sent_agent")
+    drop = await insert_drop(db, a, prepared=True, delivered=True)
+    sent = await insert_item(db, a, b, "preparing", d, drop_id=drop)
+    mirror = await insert_item(db, b, a, "preparing", d)
+    await short_done(pool, d)
+    editor = FakeLLM([OLLAMA_DOWN] * MAX_ATTEMPTS)
+
+    await run_until_dead(pool, db, editor)
+
+    assert len(editor.calls) == MAX_ATTEMPTS
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'trailer.write'") == [("dead",)]
+    assert await item_of(db, sent) == ("plain", d)
+    assert await item_of(db, mirror) == ("plain", d)
+    assert await trailer_row(db, d) is None
+    assert await activity(db, a) == [] and await activity(db, b) == []
+
+
+@pytest.mark.parametrize("how", ["lost_turn", "no_card"])
+async def test_a_failed_date_leaves_plain_cards(pool, db, person, how):
+    """An Ask-me-first send whose date fails (A7) has no trailer to wait for."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi")
+    await set_intent(db, a, b, "sent_agent")
+    if how == "lost_turn":
+        await save_fresh_card(db, a)
+        await save_fresh_card(db, b)
+    async with pool.connection() as conn:
+        d = await start_date(conn, "short", a, b)
+    sent = await insert_item(db, a, b, "preparing", d)
+
+    if how == "lost_turn":  # Ollama is down for every try of turn 0
+        await run_until_dead(pool, db, FakeLLM([OLLAMA_DOWN] * MAX_ATTEMPTS))
+    else:  # turn 0 has waited for date cards as long as it may (A32)
+        await db.execute("DELETE FROM jobs")
+        payload = {"date_id": d, "idx": 0, "wait": MAX_CARD_WAITS}
+        await enqueue(db, "date.turn", payload, Priority.SHORT_TURN)
+        assert await run_once(pool, worker(FakeLLM([])), "test")
+
+    end_reason = "no_card" if how == "no_card" else None
+    assert await all_(db, "SELECT status, end_reason FROM dates") == [("failed", end_reason)]
+    assert await item_of(db, sent) == ("plain", d)
+    assert await trailer_jobs(db) == []
+
+
+async def test_a_process_that_only_runs_dates_still_queues_trailers(db, pair):
+    """In a subprocess that never imported the trailers module: a short date's end loads it,
+    so its done handler cannot be missed."""
+    d = await done_short_date(db, *pair)
+    code = textwrap.dedent(
+        """
+        import asyncio, sys
+        import psycopg
+        from pebblin_core.dates import runner
+        from pebblin_core.winloop import use_selector_loop
+
+        assert "short" not in runner.DONE_HANDLERS, "registered before any date ended"
+
+        async def main(dsn, date_id):
+            async with await psycopg.AsyncConnection.connect(dsn) as conn:
+                await runner.on_date_done(conn, date_id)
+                await conn.commit()
+
+        use_selector_loop()
+        asyncio.run(main(sys.argv[1], int(sys.argv[2])))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, TEST_DSN, str(d)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert await trailer_jobs(db) == [({"date_id": d}, Priority.TRAILER, f"trailer:{d}")]
 
 
 async def test_a_sent_agent_date_ends_with_its_trailer(pool, db, person):

@@ -3,7 +3,7 @@ it, and shown the same to both people (spec 5.5, 5.6).
 
 The API may import this module, so it reaches no model (A10): the worker's `trailer.write`
 job calls the editor between `trailer_inputs` and `save_trailer`, with no transaction open.
-Importing it registers the short kind's done handler, as the worker does.
+Importing it registers the short kind's done handler and what happens when its job dies.
 """
 
 from dataclasses import dataclass
@@ -16,8 +16,8 @@ from pydantic import BaseModel
 
 from pebblin_core.activity import push
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
-from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns
-from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
+from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
 from pebblin_core.matching.intents import lock_pair, pair_ended
 from pebblin_core.persona.card import DateCard
 from pebblin_core.persona.store import never_share_for
@@ -60,6 +60,15 @@ async def on_short_done(conn: AsyncConnection, date_id: int) -> None:
 
 DONE_HANDLERS["short"] = on_short_done
 
+
+async def _trailer_dead(conn: AsyncConnection, payload: dict) -> None:
+    """The trailer could not be written (the editor kept failing). The items waiting on it
+    become plain cards rather than stay "preparing" until they expire: the drop at its hour
+    leaves an Ask-me-first send alone (A21), so nothing else would release them."""
+    await release_items(conn, payload["date_id"])
+
+
+DEAD_HOOKS["trailer.write"] = _trailer_dead
 
 # --- writing: the worker's `trailer.write` job ---
 
@@ -118,8 +127,9 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
     it while the editor wrote), the pair blocked or unmatched, or another job stored it.
 
     - The turns the editor flagged are marked, for "not confirmed: ask them".
-    - Each drop item still preparing for the date becomes a trailer card. Items acted on or
-      withdrawn were unlinked from the date, so they never come back.
+    - Each drop item still linked to the date and open becomes a trailer card: one still
+      preparing, or one a late date left plain ("they are shown it", spec 5.3). Items acted
+      on or withdrawn were unlinked from the date, so they never come back.
     - A pair already chatting gets the icebreaker on their chat, and nobody is told.
     - Otherwise the item of someone who sent their agent moves to the top ("Trailer ready")
       and is announced with `trailer_ready`. Its NOTIFY is delivered when this commits.
@@ -157,7 +167,7 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
         )
         await cur.execute(
             "UPDATE drop_items SET status = 'trailer' "
-            "WHERE date_id = %s AND status = 'preparing' RETURNING id",
+            "WHERE date_id = %s AND status IN ('preparing', 'plain') RETURNING id",
             (date_id,),
         )
         items = [item_id for (item_id,) in await cur.fetchall()]
