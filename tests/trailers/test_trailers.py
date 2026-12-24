@@ -310,6 +310,28 @@ async def test_a_dead_trailer_job_leaves_plain_cards(pool, db, person):
     assert await activity(db, a) == [] and await activity(db, b) == []
 
 
+async def test_a_trailer_without_a_line_is_not_published(pool, db, person):
+    """T22#5: the editor's every quote was refused, and a "trailer" with no line in it was
+    shown and announced. The cards become plain instead."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi")
+    d = await done_short_date(db, a, b)
+    await set_intent(db, a, b, "sent_agent")
+    drop = await insert_drop(db, a, prepared=True, delivered=True)
+    sent = await insert_item(db, a, b, "preparing", d, drop_id=drop)
+    mirror = await insert_item(db, b, a, "preparing", d)
+    await short_done(pool, d)
+    made_up = Quote(turn=0, speaker="a", text="Nobody ever said these words on the date")
+    draft = DRAFT.model_copy(update={"best_lines": [made_up]})
+
+    assert await run_all(pool, worker(FakeLLM([draft, draft]))) == 1  # asked once more
+
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'trailer.write'") == [("done",)]
+    assert await trailer_row(db, d) is None
+    assert await item_of(db, sent) == ("plain", d)
+    assert await item_of(db, mirror) == ("plain", d)
+    assert await activity(db, a) == [] and await activity(db, b) == []
+
+
 @pytest.mark.parametrize("how", ["lost_turn", "no_card"])
 async def test_a_failed_date_leaves_plain_cards(pool, db, person, how):
     """An Ask-me-first send whose date fails (A7) has no trailer to wait for."""
