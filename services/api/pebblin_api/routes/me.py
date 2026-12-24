@@ -21,6 +21,7 @@ from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUse
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
 from pebblin_core.guards.entry import removal_notice
+from pebblin_core.guards.pii import CONTACT_KINDS
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
 from pebblin_core.persona.build import Readiness, age_on, readiness
@@ -38,6 +39,7 @@ from pebblin_core.persona.store import (
     load_prompts,
     load_quickfire,
     set_field,
+    unlist_first_name,
 )
 from pebblin_core.taxonomy import Tag, load_taxonomy
 
@@ -137,15 +139,19 @@ _REJECTIONS = {
 }
 
 
+_CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
+
+
 class Checked:
     """Fields that passed the entry checks, and what was cut out of them."""
 
     def __init__(self, clean: dict[str, str], removed: list):
         self.clean, self.removed = clean, removed
 
-    async def save_removed(self, conn, user_id: int) -> Saved:
-        """Add what was cut out to the user's never-share list."""
-        await add_never_share(conn, user_id, self.removed)
+    async def save_removed(self, conn, user_id: int, first_name: str | None = None) -> Saved:
+        """Add what was cut out to the user's never-share list. `first_name` when this
+        request saves one."""
+        await add_never_share(conn, user_id, self.removed, first_name)
         return Saved(removed_notice=removal_notice(self.removed))
 
 
@@ -163,6 +169,9 @@ async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         # An emoji alone is a fine name, so this applies only where something was cut.
         if result.removed and not any(c.isalnum() for c in result.clean):
+            # A first name is no answer about oneself, so it gets the plain notice.
+            if field != "first_name" and any(s.kind in CONTACT_KINDS for s in result.removed):
+                raise EntryRejected(field, _CONTACT_ONLY)
             raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
         clean[field] = result.clean
         removed += result.removed
@@ -198,13 +207,21 @@ async def put_basics(
     if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
     checked = await _check_texts(guards, {"first_name": body.first_name})
+    first_name = checked.clean["first_name"]
+    # "Call me Asha": the name in the introduction is the first name, not what is left once
+    # it is cut, and nothing was taken from the agent (A5).
+    introduced = next((s for s in checked.removed if s.kind == "person"), None)
+    if introduced:
+        first_name = introduced.text.strip()
+        checked.removed.remove(introduced)
     async with connection(request) as conn:
-        saved = await checked.save_removed(conn, user.id)
+        saved = await checked.save_removed(conn, user.id, first_name)
+        await unlist_first_name(conn, user.id, first_name)
         await conn.execute(
             "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, "
             "interested_in = %s, age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
             (
-                checked.clean["first_name"],
+                first_name,
                 body.birth_date,
                 body.gender,
                 [g for g in get_args(Gender) if g in body.interested_in],

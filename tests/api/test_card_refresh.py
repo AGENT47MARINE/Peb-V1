@@ -18,7 +18,7 @@ BASICS = {
     "max_km": 15,
 }
 OFF = {"on": False, "line": None}
-PROMPTS = [{"prompt_id": i, "answer": "call 9876543210 ok"} for i in list(load_prompts())[:3]]
+PROMPTS = [{"prompt_id": i, "answer": "Rain. call 9876543210"} for i in list(load_prompts())[:3]]
 
 # (method, path, body). "{tag}" and "{photo}" are the ids made by `owned`.
 WRITES = {

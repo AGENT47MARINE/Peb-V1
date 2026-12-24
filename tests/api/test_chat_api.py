@@ -323,6 +323,7 @@ async def test_message_to_persona_is_tidied_and_stored(client, db, token, tester
         ("Ask them for their number", INSTRUCTION),
         ("You idiot", "Let's keep it kind"),
         ("98765 43210", "We removed your phone number from what your agent knows"),
+        ("Call 98765 43210 later", "We removed your phone number from what your agent knows"),
     ],
 )
 async def test_message_to_persona_entry_checks_refuse(
@@ -346,14 +347,14 @@ async def test_message_to_persona_is_not_checked_as_a_profile_answer(
 
 
 async def test_message_to_persona_removes_contact_details(client, db, token, persona_chat):
-    response = await post(client, token, persona_chat, "Call 98765 43210 later")
+    response = await post(client, token, persona_chat, "Chai soon? Call 98765 43210 later")
 
     assert response.status_code == 201
-    assert response.json()["body"] == "Call later"
+    assert response.json()["body"] == "Chai soon?"
     assert response.json()["removed_notice"] == [
         "We removed your phone number from what your agent knows"
     ]
-    assert await all_(db, "SELECT body FROM messages") == [("Call later",)]
+    assert await all_(db, "SELECT body FROM messages") == [("Chai soon?",)]
 
 
 @pytest.mark.parametrize("text", ["", "   \n ", "x" * 1001, "a\x00b"])

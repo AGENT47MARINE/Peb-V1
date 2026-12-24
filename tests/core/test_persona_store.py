@@ -75,6 +75,29 @@ async def test_never_share_skips_only_a_person_span_of_the_first_name(db, make_u
     assert await never_share_for(db, uid) == ["Asha Rao", "Asha"]
 
 
+async def test_never_share_skips_the_first_name_being_saved_and_the_current_one(db, make_users):
+    """A5: in any case, trimmed, and whether or not the text said it was the writer's."""
+    [uid] = await make_users(first_name=" Asha ")
+    spans = [PiiSpan(text, "person", 0, len(text), own) for text, own in
+             [("asha", True), (" ASHA ", False), ("Priya", True), ("Priya Rao", True)]]
+    await add_never_share(db, uid, spans, first_name="priya ")
+    assert await never_share_for(db, uid) == ["Priya Rao"]
+
+
+async def test_unlist_first_name_deletes_only_person_rows_equal_to_it(db, make_users):
+    from pebblin_core.persona.store import unlist_first_name
+
+    one, two = await make_users(2)
+    for uid in (one, two):
+        await add_never_share(db, uid, [
+            PiiSpan(text, kind, 0, len(text), True) for text, kind in
+            [("ASHA", "person"), ("Asha Kulkarni", "person"), ("Asha", "org"), ("Rao", "person")]
+        ])
+    await unlist_first_name(db, one, " asha ")
+    assert await never_share_for(db, one) == ["Asha Kulkarni", "Asha", "Rao"]
+    assert await never_share_for(db, two) == ["ASHA", "Asha Kulkarni", "Asha", "Rao"]
+
+
 async def test_never_share_skips_spans_that_would_withhold_everyday_words(db, make_users):
     """C4: a cut span that is one common word, has no letters or is under 3 characters is
     never listed, so a misread "Insta: love it" cannot withhold "love" everywhere. Phone
