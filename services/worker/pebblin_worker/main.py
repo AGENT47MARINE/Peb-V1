@@ -1,10 +1,17 @@
-"""The worker process: `uv run python -m pebblin_worker.main`."""
+"""The worker process: `uv run python -m pebblin_worker.main`.
+
+Ollama must be on this machine: a remote `PEBBLIN_OLLAMA_URL` is refused unless
+`PEBBLIN_ALLOW_REMOTE_OLLAMA=1` is set, because every model call carries persona cards and
+date turns (docs/runbooks/phase0-remote.md).
+"""
 
 import asyncio
+import ipaddress
 import logging
 import os
 import socket
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 import httpx
 from psycopg_pool import AsyncConnectionPool
@@ -14,16 +21,27 @@ from pebblin_core.dates.runner import recover_dates
 from pebblin_core.db import get_pool
 from pebblin_core.jobs import claim_next, complete, fail
 from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.llm.retry import RetryingLLM
 from pebblin_core.models import force_offline
 from pebblin_core.persona.vectors import BgeM3Embedder
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.tagging import SiglipShortlister
 from pebblin_core.winloop import use_selector_loop
-from pebblin_worker.handlers import HANDLERS, CpuModels, Deps, requeue_pending_photos
+from pebblin_worker.handlers import (
+    HANDLERS,
+    CpuModels,
+    Deps,
+    load_turn_guards,
+    requeue_pending_photos,
+)
 from pebblin_worker.scheduler import tick
 
 IDLE_SECONDS = 1.0
 TICK_SECONDS = 60.0
+WORKER_BACKOFF = (15.0, 45.0)
+"""Seconds before each retry of a call whose model failed to load. Short, so that a job
+with a retried call still ends inside the queue's 5-minute stale-job limit."""
+ALLOW_REMOTE_OLLAMA = "PEBBLIN_ALLOW_REMOTE_OLLAMA"
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +88,51 @@ async def _tick_loop(pool: AsyncConnectionPool, deps: Deps) -> None:
         await asyncio.sleep(TICK_SECONDS)
 
 
+def _is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_ollama_url(settings: Settings) -> None:
+    """Refuse an Ollama on another machine unless `PEBBLIN_ALLOW_REMOTE_OLLAMA=1`; allowed,
+    say so loudly. The Phase 0 scripts do not ask: they hold no real user's data."""
+    host = urlsplit(settings.ollama_url).hostname
+    if _is_loopback(host):
+        return
+    if os.environ.get(ALLOW_REMOTE_OLLAMA) != "1":
+        raise SystemExit(
+            f"PEBBLIN_OLLAMA_URL points at {host}, not this machine: every model call would "
+            f"send persona cards and date turns there. Set {ALLOW_REMOTE_OLLAMA}=1 to allow it."
+        )
+    log.warning(
+        "REMOTE OLLAMA: model calls, with persona cards and date turns, go to %s (%s=1)",
+        host, ALLOW_REMOTE_OLLAMA,
+    )
+
+
+def make_llm(settings: Settings, http: httpx.AsyncClient) -> RetryingLLM:
+    """The gateway, with a call whose model failed to load tried again; a timeout is not."""
+    return RetryingLLM(OllamaGateway(settings, http), WORKER_BACKOFF, retry_timeouts=False)
+
+
+async def warm_up(deps: Deps) -> None:
+    """Load the CPU models that check each date turn, off the event loop, so the first date
+    does not wait for them. A model that will not load is logged; the first turn tries again."""
+    try:
+        deps.turn_guards = await asyncio.to_thread(load_turn_guards)
+    except Exception as exc:
+        log.error("turn guards did not load: %s", type(exc).__name__)
+
+
 async def main(settings: Settings) -> None:
+    check_ollama_url(settings)
     pool = await get_pool(settings)
     cpu_models = CpuModels(
         nsfw=NsfwClassifier(settings.data_dir / "models" / "hub"),
@@ -84,8 +146,10 @@ async def main(settings: Settings) -> None:
             await requeue_pending_photos(conn)
             await recover_dates(conn)  # dates resume from their persisted turns
         async with httpx.AsyncClient() as http:
-            llm = OllamaGateway(settings, http)
-            deps = Deps(settings, llm=llm, cpu_models=cpu_models, embedder=embedder)
+            deps = Deps(
+                settings, llm=make_llm(settings, http), cpu_models=cpu_models, embedder=embedder
+            )
+            await warm_up(deps)
             async with asyncio.TaskGroup() as group:
                 group.create_task(_job_loop(pool, deps, worker_id))
                 group.create_task(_tick_loop(pool, deps))
@@ -96,7 +160,9 @@ async def main(settings: Settings) -> None:
 def run() -> None:
     settings = Settings()
     force_offline(settings.data_dir)  # first: before any model library reads the variables
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     use_selector_loop()
     try:
         asyncio.run(main(settings))
