@@ -28,7 +28,7 @@ export function RecapCard({ recap, dateId, turns, them }: Props) {
         const kinds = Object.keys(moment.reactions) as ReactionKind[];
         return (
           <View key={moment.turn_idx} style={local.moment}>
-            <Text style={local.speaker}>{moment.speaker_name}</Text>
+            <Text style={local.speaker}>{moment.speaker_name || 'Someone'}</Text>
             {theirs && them.is_synthetic && <AiPersonaBadge />}
             <Text style={card.line}>{moment.text}</Text>
             {kinds.length > 0 && (

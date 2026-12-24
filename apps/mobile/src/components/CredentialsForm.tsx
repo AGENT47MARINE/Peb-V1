@@ -45,6 +45,7 @@ export function CredentialsForm({ title, action, submit }: Props) {
       <Text style={styles.title}>{title}</Text>
       <TextInput
         style={styles.input}
+        accessibilityLabel="Username"
         placeholder="Username"
         autoCapitalize="none"
         autoCorrect={false}
@@ -54,6 +55,7 @@ export function CredentialsForm({ title, action, submit }: Props) {
       />
       <TextInput
         style={styles.input}
+        accessibilityLabel="PIN"
         placeholder="PIN (4–6 digits)"
         keyboardType="number-pad"
         secureTextEntry

@@ -120,7 +120,7 @@ export default function Chat() {
       }
       setPremiere({ dateId, view, recap, turns });
     } catch (error) {
-      premiereOver.current = error instanceof ApiError && error.status === 404;
+      if (error instanceof ApiError && error.status === 404) premiereOver.current = true;
       if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
         setPremiere(null);
       }
@@ -185,7 +185,7 @@ export default function Chat() {
   }
 
   const other = chat?.other;
-  const name = other?.first_name ?? 'this person';
+  const name = other?.first_name || 'Someone';
   const open = chat?.status === 'open';
   const suggest = open && chat.icebreaker && messages.every((m) => m.sender !== 'me');
 

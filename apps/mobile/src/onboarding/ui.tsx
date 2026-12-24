@@ -93,6 +93,8 @@ export const styles = StyleSheet.create({
   heading: { fontSize: 18, fontWeight: '600' },
   error: { color: '#b00020' },
   field: { gap: 6 },
+  /** For a link in small type: room for a finger. */
+  touch: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, minWidth: 44 },
   input: { borderColor: '#999', borderRadius: 8, borderWidth: 1, padding: 12 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderColor: '#999', borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10 },

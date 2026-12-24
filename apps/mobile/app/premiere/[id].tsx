@@ -212,6 +212,7 @@ export default function Premiere() {
   }
 
   const them = view?.them;
+  const theirName = them?.first_name || 'Someone';
   const lapsed = session?.status === 'lapsed' && session.by === 'me' && session.id === waitedFor;
   const solo = <Button title="Watch on your own" onPress={watchAlone} />;
   const invited = session?.status === 'inviting' && session.by === 'them';
@@ -233,7 +234,7 @@ export default function Premiere() {
               : `Your agents are still on their date, about ${view.eta_min} min`}
           </Heading>
           <View style={styles.row}>
-            <Text>With {them.first_name}</Text>
+            <Text>{`With ${theirName}`}</Text>
             {them.is_synthetic && <AiPersonaBadge />}
           </View>
           <ErrorText>{failure?.message}</ErrorText>
@@ -252,7 +253,7 @@ export default function Premiere() {
               <Text>
                 {session.by === 'me'
                   ? 'Waiting for them to join'
-                  : `${them!.first_name} wants to watch together`}
+                  : `${theirName} wants to watch together`}
               </Text>
               {joinButton}
               {solo}
@@ -273,7 +274,7 @@ export default function Premiere() {
         <>
           {mode === 'solo' && invited && (
             <>
-              <Text>{`${them.first_name} wants to watch together`}</Text>
+              <Text>{`${theirName} wants to watch together`}</Text>
               {joinButton}
             </>
           )}
@@ -285,7 +286,7 @@ export default function Premiere() {
               together ? (ended ? turns.length : turns.filter((t) => t.idx <= line).length) : undefined
             }
             pace={pace.current}
-            otherName={them.first_name}
+            otherName={theirName}
             otherIsSynthetic={them.is_synthetic}
             onFinished={finish}
             onPressLine={(turn) => setOpen(open === turn.idx ? null : turn.idx)}
