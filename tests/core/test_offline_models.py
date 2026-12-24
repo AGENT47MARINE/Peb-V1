@@ -183,6 +183,19 @@ def test_nsfw_classifier_loads_offline(monkeypatch, tmp_path):
     _assert_pinned(model, NSFW_MODEL, tmp_path)
 
 
+def test_nsfw_classifier_warm_loads_the_pinned_model_once(monkeypatch, tmp_path):
+    from pebblin_core.photos.cpu_models import NSFW_MODEL, NsfwClassifier
+
+    processor, model = Recorder(), Recorder()
+    _fake_module(monkeypatch, "transformers", AutoImageProcessor=_cls(processor),
+                 AutoModelForImageClassification=_cls(model))
+    classifier = NsfwClassifier(tmp_path)
+    classifier.warm()
+    classifier.warm()
+    assert len(processor.calls) == len(model.calls) == 1
+    _assert_pinned(model, NSFW_MODEL, tmp_path)
+
+
 def test_siglip_loads_offline(monkeypatch, tmp_path):
     from pebblin_core.photos.tagging import SIGLIP_MODEL, SiglipShortlister
 
@@ -253,6 +266,30 @@ def test_api_run_goes_offline_first(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "_migrate", fake_migrate)
     main.run(["--migrate-only"])
     assert order == [f"offline {tmp_path}", "migrate"]
+
+
+def test_create_app_goes_offline_first(clean_env, tmp_path):
+    """A uvicorn started without `pebblin_api.main.run` is offline too: `create_app` goes
+    offline before it makes anything that loads a model. Calling it again changes nothing."""
+    from pebblin_api import app as app_module
+    from pebblin_core.config import Settings
+
+    order: list[str] = []
+    real_guards = app_module.EntryGuards
+    clean_env.setattr(app_module, "EntryGuards", lambda: order.append("guards") or real_guards())
+    real_offline = app_module.force_offline
+    clean_env.setattr(
+        app_module, "force_offline", lambda d: order.append("offline") or real_offline(d)
+    )
+
+    app_module.create_app(Settings(_env_file=None, data_dir=tmp_path), warm_models=False)
+    assert order == ["offline", "guards"]
+    assert os.environ["HF_HOME"] == str(tmp_path / "models")
+    assert all(os.environ[name] == "1" for name in OFFLINE)
+
+    app_module.create_app(Settings(_env_file=None, data_dir=tmp_path / "x"), warm_models=False)
+    assert os.environ["HF_HOME"] == str(tmp_path / "models")
+    assert all(os.environ[name] == "1" for name in OFFLINE)
 
 
 def test_seed_goes_offline_first(monkeypatch, tmp_path):

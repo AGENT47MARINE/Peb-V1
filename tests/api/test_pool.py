@@ -101,9 +101,8 @@ class Warmable:
         self.threads: list[str] = []
 
     def warm(self) -> None:
+        """The public warm-up, and nothing private: both models are warmed through it."""
         self.threads.append(threading.current_thread().name)
-
-    _load = warm  # the NSFW classifier's loader
 
 
 async def test_the_api_warms_its_cpu_models_before_serving(db):

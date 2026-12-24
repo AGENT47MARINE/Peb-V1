@@ -14,6 +14,7 @@ from pebblin_api.routes import auth, dates, dev, drops, events, me, photos, prac
 from pebblin_api.routes import chats, reports
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
+from pebblin_core.models import force_offline
 from pebblin_core.photos.cpu_models import NsfwClassifier
 from pebblin_core.photos.store import limit_pillow
 from pebblin_core.winloop import use_selector_loop
@@ -31,8 +32,7 @@ async def _warm(app: FastAPI) -> None:
     """Load the CPU models before the first request: a request that loaded them would hold
     its pooled connection, and every other checked request its own, for the whole load
     (final review C-I2). Off the event loop."""
-    # TODO(FW-A): a public load on NsfwClassifier; `_load` is idempotent and thread-safe.
-    for name, load in (("entry guards", app.state.guards.warm), ("nsfw", app.state.nsfw._load)):
+    for name, load in (("entry guards", app.state.guards.warm), ("nsfw", app.state.nsfw.warm)):
         try:
             await asyncio.to_thread(load)
         except Exception:  # as before, the first request that needs it loads it, or fails
@@ -41,6 +41,9 @@ async def _warm(app: FastAPI) -> None:
 
 def create_app(settings: Settings, *, warm_models: bool = True) -> FastAPI:
     """The API. `warm_models` loads the CPU models as it starts; tests turn it off."""
+    # Offline before anything that loads a model, for a uvicorn started without
+    # `pebblin_api.main.run` too. It sets defaults only, so a second call changes nothing.
+    force_offline(settings.data_dir)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

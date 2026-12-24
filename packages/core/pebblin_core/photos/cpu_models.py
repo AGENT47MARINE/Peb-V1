@@ -21,6 +21,11 @@ class NsfwClassifier:
         self._processor = None
         self._lock = Lock()
 
+    def warm(self) -> None:
+        """Load the model now, as a process starts, rather than at the first score.
+        Idempotent and thread-safe; blocking, so run it in a thread."""
+        self._load()
+
     def _load(self) -> None:
         with self._lock:
             if self._model is not None:
