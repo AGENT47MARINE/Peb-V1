@@ -119,10 +119,12 @@ async def test_an_everyday_word_cut_as_a_contact_is_never_listed(app, client, db
     from pebblin_core.guards.output import leaks
     from pebblin_core.guards.pii import CompositePiiDetector, RegexPiiDetector
 
-    from conftest import WordScore
+    class NeverSure:  # the classifiers find nothing in "Insta: love it"
+        def score(self, text: str) -> float:
+            return 0.0
 
     detector = CompositePiiDetector(RegexPiiDetector(), ReadsLoveAsAHandle())
-    guards = EntryGuards(lambda: (detector, WordScore("jailbreak"), WordScore("idiot")))
+    guards = EntryGuards(lambda: (detector, NeverSure(), NeverSure()))
     app.dependency_overrides[get_guards] = lambda: guards
 
     (await put(client, consented, "prompts", p3("Insta: love it"))).raise_for_status()

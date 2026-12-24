@@ -431,7 +431,8 @@ async def test_the_view_masks_what_a_never_share_list_holds_now(db, pair):
         (d, Jsonb(content), Jsonb(SIGNALS.model_dump())),
     )
     await add_never_share(db, b, [PiiSpan("Sinhagad Road", "address", 0, 13, False)])
-    await add_never_share(db, a, [PiiSpan("Masala Labs", "employer", 0, 11, False)])
+    # Two of its words in a row: "masala" alone is an everyday word (C1).
+    await add_never_share(db, a, [PiiSpan("Masala Chai Co", "employer", 0, 14, False)])
 
     view = await trailer_view(db, d)
 
