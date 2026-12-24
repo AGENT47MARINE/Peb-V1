@@ -16,7 +16,7 @@ from pgvector import Vector
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
-from pebblin_core.activity import Tell, push_all
+from pebblin_core.activity import Tell, forget_trailers, push_all
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.jobs import Priority, enqueue
@@ -307,7 +307,8 @@ async def persona_decides(
 async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
     """Block someone, in effect both ways: their chat closes, any date between them stops,
     their open drop items about each other are withdrawn, and neither can act on the other
-    again, and Watch together in their chat ends. The picks leave out blocked pairs.
+    again, Watch together in their chat ends, and "Trailer ready" for their date leaves both
+    feeds. The picks leave out blocked pairs.
     Nobody is told."""
     if blocker == blocked:
         raise ValueError("a user cannot block themselves")
@@ -343,6 +344,10 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
             "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
+        await cur.execute(
+            f"SELECT id FROM dates WHERE kind = 'short' AND (user_a, user_b) IN {_PAIR}", pair
+        )
+        await forget_trailers(conn, [date_id for (date_id,) in await cur.fetchall()])
 
 
 # What a reporter may report: something of each kind that they were shown.

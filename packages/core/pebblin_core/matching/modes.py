@@ -7,6 +7,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
+from pebblin_core.activity import forget_trailers
 from pebblin_core.dates.runner import LIVE, abort_date
 
 AiMode = Literal["scout", "ask", "off"]
@@ -52,7 +53,7 @@ async def on_mode_change(
 ) -> None:
     """Switching to Off or Ask-me-first takes effect at once (spec 5.3): every short date of
     the user's that has not led to an open chat is stopped, its transcript and trailer are
-    deleted, and both people's items for it become plain cards. A withdrawn date counts as
+    deleted, both people's items for it become plain cards, and their "Trailer ready" goes. A withdrawn date counts as
     aborted, so the pair may have a new one later. Open chats and their premieres stay."""
     if old.ai_mode == new.ai_mode or new.ai_mode == "scout":
         return
@@ -80,6 +81,7 @@ async def on_mode_change(
         "(SELECT id FROM drop_items WHERE date_id = ANY(%s) ORDER BY id FOR UPDATE)",
         (every,),
     )
+    await forget_trailers(conn, every)
 
 
 CONSENT_HANDLERS.append(on_mode_change)

@@ -64,3 +64,13 @@ async def push_all(conn: AsyncConnection, tells: list[Tell]) -> None:
     people never deadlock. Each user's own keep their order."""
     for user_id, kind, payload in sorted(tells, key=lambda tell: tell[0]):
         await push(conn, user_id, kind, payload)
+
+
+async def forget_trailers(conn: AsyncConnection, date_ids: list[int]) -> None:
+    """Take "Trailer ready" for these dates out of everyone's activity: their trailers are
+    withdrawn, and the row would lead to a card without one. Locked in id order."""
+    await conn.execute(
+        "DELETE FROM activity WHERE id IN (SELECT id FROM activity "
+        "WHERE kind = 'trailer_ready' AND payload->>'date_id' = ANY(%s) ORDER BY id FOR UPDATE)",
+        ([str(date_id) for date_id in date_ids],),
+    )

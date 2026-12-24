@@ -194,6 +194,35 @@ async def test_withdrawn_while_trailer_pending_publishes_nothing(
     assert await activity(db, a) == [] and await activity(db, b) == []
 
 
+async def unmatch_pair(pool, a: int, b: int) -> None:
+    """Ravi unmatches Asha."""
+    async with pool.connection() as conn:
+        await unmatch(conn, await open_chat(conn, a, b), b)
+
+
+@pytest.mark.parametrize("withdraw", [mode_change, block_pair, unmatch_pair])
+async def test_a_withdrawn_trailer_leaves_the_activity_feed(pool, db, person, withdraw):
+    """T22#4: "Trailer ready" stayed in Activity and led to a card without its trailer."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi", ai_mode="ask")
+    c = await person("Kiran")
+    d, other = await done_short_date(db, a, b), await done_short_date(db, a, c)
+    async with pool.connection() as conn:
+        await push_all(conn, [
+            (a, "trailer_ready", {"item_id": 1, "date_id": d}),
+            (b, "trailer_ready", {"item_id": 2, "date_id": d}),
+            (a, "trailer_ready", {"item_id": 3, "date_id": other}),
+            (a, "premiere_ready", {"date_id": d, "chat_id": 1}),  # not a trailer's row
+        ])
+
+    await withdraw(pool, a, b)
+
+    assert await activity(db, a) == [
+        ("trailer_ready", {"item_id": 3, "date_id": other}),
+        ("premiere_ready", {"date_id": d, "chat_id": 1}),
+    ]
+    assert await activity(db, b) == []
+
+
 async def test_already_chatting_stores_icebreaker_without_push(pool, db, pair, deps):
     a, b = pair
     d = await done_short_date(db, a, b)
