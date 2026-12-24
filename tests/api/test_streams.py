@@ -133,6 +133,35 @@ async def test_lines_holding_a_current_never_share_value_are_withheld(
         assert [e["data"]["withheld"] for e in streamed[:-1]] == [t["withheld"] for t in turns]
 
 
+async def test_read_time_masking_catches_part_of_a_value_but_not_a_first_name(
+    client, db, token, tester_id, make_users
+):
+    """The read-time mask is the output checker's (`mask_never_share`): a distinctive word
+    of a value is a leak, but neither person's first name is, though each is a word of a
+    value (A31c)."""
+    [other] = await make_users(1, first_name="Ravi")
+    await db.execute("UPDATE users SET first_name = 'Asha' WHERE id = %s", (tester_id,))
+    date_id = await insert_date(db, "short", other, tester_id, turns=4)
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    await db.execute(
+        "UPDATE date_turns SET response = CASE idx "
+        "WHEN 0 THEN 'Call me by my surname, Zorvathi.' "
+        "WHEN 1 THEN 'Lovely to meet you, Asha. I am Ravi.' "
+        "WHEN 2 THEN 'My family runs Mehra Logistics.' ELSE response END "
+        "WHERE date_id = %s",
+        (date_id,),
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES "
+        "(%s, 'Asha Zorvathi', 'person'), (%s, 'Ravi Mehra', 'person')",
+        (tester_id, other),
+    )
+    for viewer in (token, await session_for(db, other)):
+        turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(viewer))).json()
+        assert [t["withheld"] for t in turns] == [True, False, True, False]
+        assert turns[1]["text"] == "Lovely to meet you, Asha. I am Ravi."
+
+
 async def test_practice_turns_are_for_the_owner_only(client, db, done_date, make_users):
     date_id = done_date.params["date_id"]
     [(persona,)] = await all_(db, "SELECT user_b FROM dates WHERE id = %s", (date_id,))

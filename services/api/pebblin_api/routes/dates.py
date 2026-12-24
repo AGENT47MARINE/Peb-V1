@@ -18,7 +18,7 @@ from pebblin_api import sse
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core.dates.prompts import WITHHELD
 from pebblin_core.dates.runner import WITHHELD_LINE
-from pebblin_core.guards.similarity import normalise
+from pebblin_core.guards.output import mask_never_share
 from pebblin_core.matching.intents import pair_ended
 from pebblin_core.premiere import card_status
 
@@ -42,23 +42,25 @@ class TurnView(BaseModel):
     """The caller's side of the date."""
 
 
-# TODO(FW-A): use the read-time never-share helper in `guards/output.py` once it lands; the
-# controller reconciles at merge (final review FW-B 12).
-def _holds_never_share(text: str, values: list[str]) -> bool:
-    """Whether `text` holds one of `values` as whole words, any case or punctuation. No
-    fuzzy match, which misfires on short lines."""
-    line = f" {normalise(text)} "
-    return any((value := normalise(v)) and f" {value} " in line for v in values)
-
-
-async def _never_share_of(conn: AsyncConnection, date_id: int) -> list[str]:
-    """Both people's never-share values as they are now."""
-    cur = await conn.execute(
-        "SELECT n.value FROM dates d JOIN never_share n ON n.user_id IN (d.user_a, d.user_b) "
+async def _never_share_and_names(
+    conn: AsyncConnection, date_id: int
+) -> tuple[list[str], list[str]]:
+    """Both people's never-share values as they are now (`ns_a + ns_b`), and their first
+    names, which either agent may say (A31c)."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT ua.first_name, ub.first_name, "
+        "ARRAY(SELECT n.value FROM never_share n WHERE n.user_id = d.user_a ORDER BY n.id), "
+        "ARRAY(SELECT n.value FROM never_share n WHERE n.user_id = d.user_b ORDER BY n.id) "
+        "FROM dates d JOIN users ua ON ua.id = d.user_a JOIN users ub ON ub.id = d.user_b "
         "WHERE d.id = %s",
         (date_id,),
     )
-    return [value for (value,) in await cur.fetchall()]
+    row = await cur.fetchone()
+    if row is None:  # deleted with its user
+        return [], []
+    name_a, name_b, ns_a, ns_b = row
+    return ns_a + ns_b, [name for name in (name_a, name_b) if name]
 
 
 async def _side(conn: AsyncConnection, date_id: int, user_id: int) -> Side:
@@ -118,8 +120,12 @@ async def visible_turns(
     rows = await cur.fetchall()
     withheld = {r["idx"] - 1 for r in rows if r["withheld_input"]}
     withheld |= {r["idx"] for r in rows if r["withheld_line"]}
-    never_share = await _never_share_of(conn, date_id)
-    withheld |= {r["idx"] for r in rows if _holds_never_share(r["response"], never_share)}
+    never_share, own_names = await _never_share_and_names(conn, date_id)
+    withheld |= {
+        r["idx"]
+        for r in rows
+        if mask_never_share(r["response"], never_share, None, own_names) is None
+    }
     if status != "done":
         rows = rows[:-1]
     return status, [

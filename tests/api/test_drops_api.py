@@ -111,6 +111,24 @@ async def test_drop_shows_trailer_and_plain_cards(client, app, db, token, drop_t
     assert (await client.get(photo, headers=auth(token))).status_code == 200
 
 
+async def test_a_card_answer_may_say_its_owners_first_name(client, db, token, drop_tester, man):
+    """A card's own first name is no leak, though it is a word of the owner's never-share
+    full name (A31c); another word of that value still hides the answer."""
+    ravi = await man("Ravi")
+    await set_field(db, ravi, "prompts", [
+        {"prompt_id": "perfect_sunday", "answer": "Ravi, chai lover, at your service."},
+        {"prompt_id": "green_flag", "answer": "Ask me about the Mehra side of the family."},
+    ], "user")
+    await add_never_share(db, ravi, [PiiSpan("Ravi Mehra", "person", 0, 10, True)])
+    await insert_item(db, drop_tester, ravi)
+
+    [item] = (await get_drop(client, token))["items"]
+
+    assert item["person"]["prompts"] == [
+        {"question": "My perfect Sunday", "answer": "Ravi, chai lover, at your service."}
+    ]
+
+
 async def test_cards_not_to_show_are_hidden(client, db, token, drop_tester, man):
     await insert_drop(db, drop_tester, day=date.today() - timedelta(days=1))
     undelivered = await insert_drop(db, drop_tester, delivered=False)
