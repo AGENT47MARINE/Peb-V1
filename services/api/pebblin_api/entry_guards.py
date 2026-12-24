@@ -26,6 +26,13 @@ class EntryGuards:
         self._models = None
         self._lock = threading.Lock()  # one load, and one thread in the tokenizers at a time
 
+    def warm(self) -> None:
+        """Load the models now, as the API starts, so no request waits for the load while
+        it holds the lock. Blocking: run it in a thread."""
+        with self._lock:
+            if self._models is None:
+                self._models = self._load()
+
     def _check(self, texts: list[str]) -> list[EntryResult]:
         with self._lock:
             if self._models is None:

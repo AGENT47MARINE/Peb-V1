@@ -197,10 +197,15 @@ async def _add_mirror(
     if passed:
         return
     if date_id is not None:
+        # A trailer already written for the date shows on the card at once, as
+        # `save_trailer` shows it on the cards waiting then (final review B minor).
         await cur.execute(
-            "UPDATE drop_items SET date_id = %s WHERE user_id = %s AND target_id = %s "
+            "UPDATE drop_items SET date_id = %(date)s, status = CASE WHEN EXISTS "
+            "(SELECT 1 FROM trailers t WHERE t.date_id = %(date)s) THEN 'trailer' "
+            "ELSE status END "
+            "WHERE user_id = %(user)s AND target_id = %(target)s "
             "AND status IN ('plain', 'preparing')",
-            (date_id, tester, picked_by),
+            {"date": date_id, "user": tester, "target": picked_by},
         )
         if cur.rowcount:
             return
@@ -333,8 +338,12 @@ async def _close_batch(conn: AsyncConnection, drop_id: int, now: datetime) -> No
     # reads whether the drop is prepared. This share lock waits for that turn to commit, so
     # the select below sees the date done; or the turn waits for this commit, and then sees
     # the drop prepared and queues its trailer itself. Either way the trailer is queued.
+    # Only live dates: a done one has no final turn to wait for, and a mode change may hold
+    # a live date while it updates a done one (the deadlock of the final review).
     await conn.execute(
-        f"SELECT 1 FROM dates WHERE id IN ({_BATCH}) ORDER BY id FOR SHARE", {"drop": drop_id}
+        f"SELECT 1 FROM dates WHERE id IN ({_BATCH}) AND status = ANY(%(live)s) "
+        "ORDER BY id FOR SHARE",
+        {"drop": drop_id, "live": list(LIVE)},
     )
     cur = await conn.execute(
         f"SELECT id FROM dates d WHERE id IN ({_BATCH}) AND status = 'done' "
@@ -503,14 +512,16 @@ async def follow_up(conn: AsyncConnection, actor: int, target: int, result: Inte
     if result.start_short_date:
         pair["date"] = await start_date(conn, "short", actor, target)
         await conn.execute(
-            "UPDATE drop_items SET date_id = %(date)s WHERE status IN ('plain', 'preparing') "
-            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))",
+            "UPDATE drop_items SET date_id = %(date)s WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status IN ('plain', 'preparing') "
+            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) ORDER BY id FOR UPDATE)",
             pair,
         )
     if result.chat_id is not None:
         await conn.execute(
-            "UPDATE drop_items SET status = 'acted' WHERE status = ANY(%(open)s) "
-            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))",
+            "UPDATE drop_items SET status = 'acted' WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status = ANY(%(open)s) "
+            "AND (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
 
@@ -638,7 +649,8 @@ async def act_on_liker(
     has sent their agent to the user or is interested in them, and the pair has not blocked
     either way or unmatched. The action goes through `act` as on a drop card, on the user's
     open card for them, or on a new one outside any drop, so a trailer of their date has a
-    place to show."""
+    place to show. None, too, when their open card is one the user has not been shown yet:
+    in a drop still to be delivered, say."""
     async with conn.transaction():
         await lock_user(conn, user_id)
         await lock_pair(conn, user_id, liker)
@@ -647,6 +659,8 @@ async def act_on_liker(
         if await pair_ended(conn, user_id, liker):
             return None
         item_id = await _open_item(conn, user_id, liker)
+        if item_id is not None and not await _visible(conn, item_id):
+            return None
         if item_id is None:
             expires_at = now + timedelta(days=ITEM_DAYS)
             item_id = await _insert_item(conn, user_id, liker, None, "plain", None, expires_at)
@@ -655,6 +669,13 @@ async def act_on_liker(
         if item_id is None:
             return None
         return await _act_on_card(conn, user_id, liker, item_id, action, settings)
+
+
+async def _visible(conn: AsyncConnection, item_id: int) -> bool:
+    cur = await conn.execute(
+        f"SELECT 1 FROM drop_items i WHERE i.id = %s AND {VISIBLE}", (item_id,)
+    )
+    return await cur.fetchone() is not None
 
 
 async def _open_item(conn: AsyncConnection, user_id: int, target: int) -> int | None:
@@ -725,7 +746,7 @@ async def _queue_missing(
             kind,
             {"user_id": user_id, **payload},
             Priority.DROP_PREP,
-            run_after=now + RETRY_AFTER if died else None,
+            delay=RETRY_AFTER if died else None,  # on the database's clock
             dedupe_key=key.format(user=user_id),
         )
 
@@ -768,8 +789,12 @@ async def tick_batch_trailers(conn: AsyncConnection, settings: Settings, now: da
         )
         drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
     for drop_id in drop_ids:
-        async with conn.transaction():
-            await close_batch_if_done(conn, drop_id, now)
+        try:  # each drop on its own: one that raises does not hold up the rest
+            async with conn.transaction():
+                await close_batch_if_done(conn, drop_id, now)
+        except Exception as exc:
+            # The class name only: a message can carry a turn's text.
+            log.error("drop %s: closing its batch failed: %s", drop_id, type(exc).__name__)
 
 
 _LOST_TRAILERS = f"""
@@ -811,18 +836,22 @@ async def tick_deliver(conn: AsyncConnection, settings: Settings, now: datetime)
         rows = await cur.fetchall()
     for drop_id, day, first in rows:
         due = (day < today and after_hour) if first else (day < today or after_hour)
-        async with conn.transaction():
-            if due:
-                await deliver(conn, drop_id, now)
-            elif first:
-                await deliver_first_if_ready(conn, drop_id, now)
+        try:  # each drop on its own: one that raises does not hold up the rest
+            async with conn.transaction():
+                if due:
+                    await deliver(conn, drop_id, now)
+                elif first:
+                    await deliver_first_if_ready(conn, drop_id, now)
+        except Exception as exc:
+            log.error("drop %s: delivering it failed: %s", drop_id, type(exc).__name__)
 
 
 async def tick_expire(conn: AsyncConnection, settings: Settings, now: datetime) -> None:
     """Open items nobody acted on expire, silently, 7 days after they were added."""
     async with conn.transaction():
         await conn.execute(
-            "UPDATE drop_items SET status = 'expired' WHERE status = ANY(%s) AND expires_at <= %s",
+            "UPDATE drop_items SET status = 'expired' WHERE id IN (SELECT id FROM drop_items "
+            "WHERE status = ANY(%s) AND expires_at <= %s ORDER BY id FOR UPDATE)",
             (OPEN_ITEMS, now),
         )
 

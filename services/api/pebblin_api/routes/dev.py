@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from pebblin_api import deps
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core import drops
-from pebblin_core.deletion import delete_user_data
+from pebblin_core.deletion import delete_user_data, remove_photo_files
 from pebblin_core.matching.intents import OPEN_ITEMS, act
 
 router = APIRouter(prefix="/dev")
@@ -86,5 +86,8 @@ async def persona_interested(
 
 @router.delete("/me", status_code=204)
 async def delete_me(user: CurrentUser, conn: Conn, request: Request) -> None:
-    """Delete everything of the caller's, photos included. Their session ends with it."""
-    await delete_user_data(conn, request.app.state.settings, user.id)
+    """Delete everything of the caller's, photos included. Their session ends with it. The
+    photo files go once the rows' deletion has committed."""
+    paths = await delete_user_data(conn, request.app.state.settings, user.id)
+    await conn.commit()
+    remove_photo_files(user.id, paths)

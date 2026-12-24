@@ -75,6 +75,11 @@ class CardAction(BaseModel):
     action: Literal["like", "interested", "pass"]
 
 
+class LikerAction(BaseModel):
+    action: Literal["like", "pass"]
+    """The "Likes you" card offers Like and Pass only (final review C minor)."""
+
+
 class Acted(BaseModel):
     item_id: int
     status: Literal["preparing", "plain", "trailer", "acted", "expired", "withdrawn"]
@@ -210,11 +215,11 @@ async def get_likes_you(user: CurrentUser, conn: Conn) -> LikesYou:
 
 @router.post("/likes-you/{user_id}")
 async def act_on_liker(
-    user_id: int, body: CardAction, user: CurrentUser, conn: Conn, request: Request
+    user_id: int, body: LikerAction, user: CurrentUser, conn: Conn, request: Request
 ) -> Acted:
-    """Like, Interested or Pass on someone who has liked the user. 404 unless they have
-    sent their agent to the user or are interested in them, and neither has blocked the
-    other."""
+    """Like or Pass on someone who has liked the user. 404 unless they have sent their
+    agent to the user or are interested in them, neither has blocked the other, and any
+    open card the user has for them is one they have been shown."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute("SELECT 1 FROM users WHERE id = %s", (user_id,))
     acted = None

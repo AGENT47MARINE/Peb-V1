@@ -9,7 +9,7 @@ import httpx
 import psycopg
 import pytest
 
-from date_fixtures import SseReader, auth, insert_date, parse_sse, session_for
+from date_fixtures import PING_LINES, SseReader, auth, insert_date, parse_sse, session_for
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api import sse
 from pebblin_api.hub import EventHub
@@ -66,7 +66,8 @@ async def test_stream_replay_after(client, db, done_date):
         db, "SELECT id FROM date_turns WHERE date_id = %s AND idx = 4", (date_id,)
     )
     assert turns[0]["data"] == {
-        "id": turn_id, "idx": 4, "speaker": "a", "text": "Line 4", "flagged": False, "you": "a"
+        "id": turn_id, "idx": 4, "speaker": "a", "text": "Line 4", "flagged": False,
+        "withheld": False, "you": "a",
     }
     assert done == {"event": "done", "data": {"you": "a", "status": "done"}}
 
@@ -91,10 +92,45 @@ async def test_turns_carry_row_ids_and_flags(client, db, done_date):
     assert [t["idx"] for t in turns] == list(range(8))
     assert all(t["id"] == ids[t["idx"]] for t in turns)
     assert [t["text"] for t in turns][1:4] == ["Line 1", WITHHELD, "Line 3"]
+    assert [t["withheld"] for t in turns] == [i == 2 for i in range(8)]  # contract 3
     assert [t["flagged"] for t in turns] == [i == 5 for i in range(8)]
     assert {t["you"] for t in turns} == {"a"}
     after = await client.get(f"/dates/{date_id}/turns?after=5", headers=auth(done_date.token))
     assert [t["idx"] for t in after.json()] == [6, 7]
+
+
+async def test_lines_holding_a_current_never_share_value_are_withheld(
+    client, db, token, tester_id, make_users
+):
+    """Final review FW-B 12: a line saved before a value joined either person's never-share
+    list is masked when read. Whole words only, so a short line is not caught by a near
+    miss."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, turns=6)
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    await db.execute(
+        "UPDATE date_turns SET response = CASE idx "
+        "WHEN 1 THEN 'I work at Quillmark Analytics, honestly.' "
+        "WHEN 2 THEN 'Ask me about QUILLMARK  analytics!' "
+        "WHEN 3 THEN 'Quillmarker is not a word.' "
+        "WHEN 4 THEN 'My sister is called Zorvathi.' ELSE response END "
+        "WHERE date_id = %s",
+        (date_id,),
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES "
+        "(%s, 'Quillmark Analytics', 'org'), (%s, 'Zorvathi', 'person')",
+        (other, tester_id),
+    )
+    for viewer in (token, await session_for(db, other)):
+        turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(viewer))).json()
+        assert [t["withheld"] for t in turns] == [False, True, True, False, True, False]
+        assert [t["text"] == WITHHELD for t in turns] == [t["withheld"] for t in turns]
+        assert "Quillmark Analytics" not in json.dumps(turns)
+        streamed = parse_sse(
+            (await client.get(f"/dates/{date_id}/stream", headers=auth(viewer))).text
+        )
+        assert [e["data"]["withheld"] for e in streamed[:-1]] == [t["withheld"] for t in turns]
 
 
 async def test_practice_turns_are_for_the_owner_only(client, db, done_date, make_users):
@@ -123,6 +159,48 @@ async def test_short_date_turns_wait_for_the_trailer(client, db, token, tester_i
     stranger_token = await session_for(db, stranger)
     response = await client.get(f"/dates/{date_id}/turns", headers=auth(stranger_token))
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("ended", ["block", "blocked", "unmatch"])
+async def test_a_block_or_unmatch_ends_access_to_short_date_turns(
+    client, db, token, tester_id, make_users, ended
+):
+    """Final review C-I1: once the pair has blocked either way or unmatched, neither side
+    may read their short date's transcript, as a list or a stream."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, turns=6)
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    if ended == "unmatch":
+        [(match_id,)] = await all_(
+            db, "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'unmatched') "
+            "RETURNING id", (min(other, tester_id), max(other, tester_id)),
+        )
+        await db.execute(
+            "INSERT INTO chats (match_id, status) VALUES (%s, 'closed')", (match_id,)
+        )
+    else:
+        blocker, blocked = (tester_id, other) if ended == "block" else (other, tester_id)
+        await db.execute(
+            "INSERT INTO blocks (blocker_id, blocked_id) VALUES (%s, %s)", (blocker, blocked)
+        )
+    for viewer in (token, await session_for(db, other)):
+        for path in ("turns", "stream"):
+            response = await client.get(f"/dates/{date_id}/{path}", headers=auth(viewer))
+            assert response.status_code == 404
+
+
+@pytest.mark.parametrize("status", ["aborted", "failed"])
+async def test_a_stopped_short_date_is_gone(client, db, token, tester_id, make_users, status):
+    """An aborted (withdrawn by a mode change, say) or failed short date answers 410, as a
+    stopped premiere does, rather than waiting on a trailer that will never come."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, status=status, turns=3)
+    if status == "aborted":
+        await db.execute("UPDATE dates SET end_reason = 'withdrawn' WHERE id = %s", (date_id,))
+        await db.execute("DELETE FROM date_turns WHERE date_id = %s", (date_id,))
+    for path in ("turns", "stream"):
+        response = await client.get(f"/dates/{date_id}/{path}", headers=auth(token))
+        assert response.status_code == 410
 
 
 async def test_only_a_done_date_releases_its_newest_line(client, db, token, tester_id, make_users):
@@ -279,6 +357,9 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
 
 
 async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
+    """Exactly `event: ping\ndata: {}\n\n`, with no id, so `Last-Event-ID` never moves
+    (final review D-I3): the phone's watchdog hears it where it cannot hear a comment."""
+    assert sse.PING == b"event: ping\ndata: {}\n\n"
     monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
     async with (
         httpx.AsyncClient(base_url=live_url, timeout=30) as http,
@@ -286,7 +367,50 @@ async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
     ):
         stream = SseReader(response)
         await stream.connected()
-        assert await stream.next_comment() == ": keep-alive"
+        assert await stream.next_raw() == PING_LINES
+        assert await stream.next_raw() == PING_LINES
+
+
+async def test_an_idle_date_stream_pings(live_url, db, token, tester_id, make_users, monkeypatch):
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "practice", tester_id, other, status="running", turns=0)
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.connected()
+        assert await stream.next_raw() == PING_LINES
+
+
+@pytest.mark.parametrize("ended", ["signed_out", "expired"])
+async def test_streams_end_with_their_session(
+    live_url, db, token, tester_id, make_users, monkeypatch, ended
+):
+    """Final review C minor: each keep-alive checks the session again, and a stream whose
+    session was signed out or ran out ends, so a stale phone stops hearing anything."""
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "practice", tester_id, other, status="running", turns=0)
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with (
+            http.stream("GET", "/events", headers=auth(token)) as events,
+            http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as turns,
+        ):
+            streams = [SseReader(events), SseReader(turns)]
+            for stream in streams:
+                await stream.connected()
+                assert await stream.next_raw() == PING_LINES
+            if ended == "signed_out":
+                await db.execute("DELETE FROM sessions WHERE token = %s", (token,))
+            else:
+                await db.execute(
+                    "UPDATE sessions SET expires_at = now() - interval '1 second' "
+                    "WHERE token = %s", (token,),
+                )
+            for stream in streams:
+                assert await stream.ended()
 
 
 async def test_events_need_a_session(client):

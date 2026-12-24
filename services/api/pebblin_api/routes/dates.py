@@ -1,7 +1,8 @@
 """A date's turns, as a list and as a live stream, for the people allowed to read them.
 
-Only what the turn guards passed is sent: never inner thoughts or scores, and never a line
-that was withheld from the other agent as an injection.
+Only what the turn guards passed is sent: never inner thoughts or scores, never a line that
+was withheld from the other agent as an injection, and never a line that holds a value
+either person has on their never-share list now, though it was saved before.
 """
 
 from collections.abc import AsyncIterator
@@ -17,6 +18,8 @@ from pebblin_api import sse
 from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core.dates.prompts import WITHHELD
 from pebblin_core.dates.runner import WITHHELD_LINE
+from pebblin_core.guards.similarity import normalise
+from pebblin_core.matching.intents import pair_ended
 from pebblin_core.premiere import card_status
 
 router = APIRouter(prefix="/dates")
@@ -33,15 +36,37 @@ class TurnView(BaseModel):
     text: str
     flagged: bool
     """The editor marked it as an invented fact: "not confirmed: ask them"."""
+    withheld: bool
+    """`text` is the withheld placeholder: the phone shows no reaction bar (contract 3)."""
     you: Side
     """The caller's side of the date."""
 
 
+# TODO(FW-A): use the read-time never-share helper in `guards/output.py` once it lands; the
+# controller reconciles at merge (final review FW-B 12).
+def _holds_never_share(text: str, values: list[str]) -> bool:
+    """Whether `text` holds one of `values` as whole words, any case or punctuation. No
+    fuzzy match, which misfires on short lines."""
+    line = f" {normalise(text)} "
+    return any((value := normalise(v)) and f" {value} " in line for v in values)
+
+
+async def _never_share_of(conn: AsyncConnection, date_id: int) -> list[str]:
+    """Both people's never-share values as they are now."""
+    cur = await conn.execute(
+        "SELECT n.value FROM dates d JOIN never_share n ON n.user_id IN (d.user_a, d.user_b) "
+        "WHERE d.id = %s",
+        (date_id,),
+    )
+    return [value for (value,) in await cur.fetchall()]
+
+
 async def _side(conn: AsyncConnection, date_id: int, user_id: int) -> Side:
-    """The caller's side of a date they may read. 404 for anyone else, and for the persona
-    of a practice date; 409 for a short date until its trailer is written, and for a
-    premiere until the editor has reviewed it; 410 for a premiere once its chat has closed
-    or it failed, as on the premiere's own routes."""
+    """The caller's side of a date they may read. 404 for anyone else, for the persona of a
+    practice date, and for a short date whose pair has blocked either way or unmatched;
+    409 for a short date until its trailer is written, and for a premiere until the editor
+    has reviewed it; 410 for a short date that was aborted or failed, and for a premiere
+    once its chat has closed or it failed, as on the premiere's own routes."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
         "SELECT kind, user_a, user_b, EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
@@ -56,8 +81,13 @@ async def _side(conn: AsyncConnection, date_id: int, user_id: int) -> Side:
     kind, user_a, user_b, has_trailer, reviewed, status, chat_open = row
     if user_id not in (user_a, user_b) or (kind == "practice" and user_id != user_a):
         raise HTTPException(404, "Date not found")
-    if kind == "short" and not has_trailer:
-        raise HTTPException(409, "The trailer isn't ready yet")
+    if kind == "short":
+        if await pair_ended(conn, user_a, user_b):  # final review C-I1
+            raise HTTPException(404, "Date not found")
+        if status in ("aborted", "failed"):
+            raise HTTPException(410, "This date is no longer available")
+        if not has_trailer:
+            raise HTTPException(409, "The trailer isn't ready yet")
     if kind == "premiere":
         if card_status(status, reviewed) == "unavailable" or not chat_open:
             raise HTTPException(410, "This premiere is no longer available")
@@ -88,6 +118,8 @@ async def visible_turns(
     rows = await cur.fetchall()
     withheld = {r["idx"] - 1 for r in rows if r["withheld_input"]}
     withheld |= {r["idx"] for r in rows if r["withheld_line"]}
+    never_share = await _never_share_of(conn, date_id)
+    withheld |= {r["idx"] for r in rows if _holds_never_share(r["response"], never_share)}
     if status != "done":
         rows = rows[:-1]
     return status, [
@@ -97,6 +129,7 @@ async def visible_turns(
             speaker=r["speaker"],
             text=WITHHELD if r["idx"] in withheld else r["response"],
             flagged=r["flagged_invented"],
+            withheld=r["idx"] in withheld,
             you=you,
         )
         for r in rows
@@ -111,7 +144,7 @@ async def turns(date_id: int, user: CurrentUser, conn: Conn, after: int = -1) ->
 
 
 async def _turn_events(
-    request: Request, date_id: int, you: Side, after: int
+    request: Request, date_id: int, user_id: int, you: Side, after: int
 ) -> AsyncIterator[bytes]:
     hub, pool = request.app.state.hub, request.app.state.pool
     channel = f"date:{date_id}"
@@ -128,7 +161,9 @@ async def _turn_events(
                 yield sse.event({"you": you, "status": status}, name="done")
                 return
             if not await sse.woken(queue):
-                yield sse.comment("keep-alive")
+                if (ping := await sse.keep_alive(request, user_id)) is None:
+                    return  # signed out, or the session ran out
+                yield ping
     finally:
         hub.unsubscribe(channel, queue)
 
@@ -146,4 +181,4 @@ async def stream(
     is saved. Event ids are turn indices. Ends with a `done` event once the date ends."""
     you = await _side(conn, date_id, user.id)
     start = after if last_event_id is None else last_event_id
-    return sse.response(_turn_events(request, date_id, you, start))
+    return sse.response(_turn_events(request, date_id, user.id, you, start))

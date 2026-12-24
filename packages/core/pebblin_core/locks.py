@@ -1,9 +1,33 @@
 """Advisory locks that several modules take, kept here so none of them imports another to
-share one.
+share one; and the order every lock in the code base is taken in.
 
-Lock order across the code base: the pair lock, then dates, then the chat, then Watch
-together sessions, then drop items; and a user's row, then the chat, then a premiere's
-reactions lock. Take them in that order and never the other way round.
+Three chains. Take locks along them, never back up one:
+
+1. **Users' rows, then the pair lock.** `act`, `act_on_liker` and the dev routes lock the
+   acting user's row (`lock_user`), and the target's `FOR SHARE` where its mode matters,
+   before `lock_pair`. Several users' rows are locked in id order.
+2. **The pair lock, then dates (D), then the chat (C), then Watch together sessions (S),
+   then drop items (DI).** `block`, `unmatch`, a trailer's save, a premiere's start and
+   retry, and a mode change (`on_mode_change`). Several rows of one table are locked in
+   one statement, in id order (`... WHERE id IN (SELECT ... ORDER BY id FOR UPDATE)`):
+   dates in `_WITHDRAWABLE` and `_close_batch`, drop items in `deliver`, `block`,
+   `unmatch`, `on_mode_change`, `follow_up` and `tick_expire`. A drop's row comes before
+   its dates (`deliver`, `_close_batch`).
+3. **A user's row, then the chat, then a premiere's reactions.** Sending a message,
+   reactions and the recap's refresh; a persona reply's tell locks the person's row
+   `FOR KEY SHARE` and then the chat `FOR SHARE`.
+
+Safe inversions, which cannot deadlock against the chains:
+
+- `FOR KEY SHARE` on a user's row, taken by any insert that references it (an activity
+  push, say) after other locks, conflicts only with `FOR UPDATE` on that row: account
+  deletion, which takes the user's row first and then its drops, dates, chats and drop
+  items in id order, and tries again if Postgres still picks it to break a deadlock.
+- The runner holds a date `FOR NO KEY UPDATE` while it saves a turn and then reads the
+  drop: `_close_batch` takes the batch's live dates `FOR SHARE` in id order and only
+  waits for that turn; it never holds a date the turn needs.
+- Locks taken in separate transactions (a review's read, then its write after the model
+  call) never wait on each other while the model runs.
 """
 
 from psycopg import AsyncConnection

@@ -1,8 +1,9 @@
 """Reports and blocks, on every chat and profile.
 
 Every AI-written line can be reported as what it is: a persona's reply (`persona_reply`, a
-message id), a date turn (`turn`, the turn row's id) or a trailer (`trailer`, its id). The
-app labels these "Report this AI message". A reason is stored, never logged.
+message id), a date turn (`turn`, the turn row's id), a trailer (`trailer`, its id) or a
+premiere's recap (`recap`, the premiere's date id). The app labels these "Report this AI
+message". A reason is stored, never logged.
 """
 
 from typing import Annotated

@@ -21,6 +21,37 @@ def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+async def test_a_nul_in_a_username_is_refused(client):
+    """Final review C minor: 422, not the 500 of Postgres refusing to store it."""
+    for path in ("/auth/signup", "/auth/login"):
+        response = await client.post(path, json={"username": "as\x00ha", "pin": "1234"})
+        assert response.status_code == 422
+
+
+async def test_a_json_body_over_64_kb_is_refused(client):
+    """Final review C minor: only the photo uploads may send more."""
+    padding = "x" * (64 * 1024)
+    response = await client.post(
+        "/auth/signup", json={"username": "asha", "pin": "1234", "padding": padding}
+    )
+    assert response.status_code == 413
+    response = await client.post(
+        "/auth/signup", json={"username": "asha", "pin": "1234", "padding": "x" * 1024}
+    )
+    assert response.status_code == 201
+
+
+async def test_a_body_without_a_length_is_counted_too(client):
+    async def chunks():
+        for _ in range(70):
+            yield b" " * 1024
+
+    response = await client.post(
+        "/auth/signup", content=chunks(), headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 413
+
+
 async def test_signup_token_opens_me(client):
     response = await signup(client)
     assert response.status_code == 201

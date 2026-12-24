@@ -18,7 +18,7 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -31,7 +31,7 @@ from pebblin_core.dates.prompts import RULES, _merge_users, _quote, render_card
 from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.guards.similarity import jaccard
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
-from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
 from pebblin_core.locks import lock_pair
 from pebblin_core.matching.intents import OPEN_ITEMS
 from pebblin_core.persona.card import DateCard
@@ -50,6 +50,10 @@ MAX_LINE_BREAKS = 20
 """More line breaks only slow the address detector, which scans back from each PIN code."""
 HISTORY = 20
 """The latest messages a persona reads before it replies, so its prompt fits the context."""
+RETRY_DEAD_REPLY = timedelta(minutes=2)
+"""A reply job that died is tried once more after this long: the model may be back."""
+UNANSWERED_AFTER = timedelta(minutes=3)
+"""A person's message with no reply job alive this long after it was sent gets one."""
 REPLY_SECONDS = (2, 8)
 READING_CHARS_PER_SECOND = 40
 
@@ -212,7 +216,7 @@ async def _queue_reply(conn: AsyncConnection, chat_id: int, delay: timedelta) ->
         "persona.reply",
         {"chat_id": chat_id},
         Priority.PERSONA_REPLY,
-        run_after=datetime.now(UTC) + delay,
+        delay=delay,
         dedupe_key=f"reply:{chat_id}",
     )
 
@@ -286,9 +290,9 @@ async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
         )
         await close_sessions(conn, chat_id)
         await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn' "
+            "UPDATE drop_items SET status = 'withdrawn' WHERE id IN (SELECT id FROM drop_items "
             "WHERE (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
-            "AND status = ANY(%(open)s)",
+            "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             pair,
         )
 
@@ -523,6 +527,129 @@ async def answer_as_persona(
     body = await persona_reply(llm, checker, toxicity, to.card, to.hint, to.history, to.never_share)
     message_id = await _store_reply(conn, chat_id, to, body)
     if message_id is not None:
-        async with conn.transaction():  # after the commit, so their phone finds the message
-            await tell(conn, to.human, chat_id, message_id)
+        await _tell_if_open(conn, to.human, chat_id, message_id)
     return message_id
+
+
+async def _tell_if_open(conn: AsyncConnection, human: int, chat_id: int, message_id: int) -> None:
+    """Tell the person of a committed reply, in a transaction of its own, so their phone
+    finds the message; unless the chat closed since it was stored (a block, an unmatch).
+    Their row, then the chat, shared: the order rows are locked in everywhere."""
+    async with conn.transaction():
+        await conn.execute("SELECT 1 FROM users WHERE id = %s FOR KEY SHARE", (human,))
+        cur = await conn.execute("SELECT status FROM chats WHERE id = %s FOR SHARE", (chat_id,))
+        row = await cur.fetchone()
+        if row is not None and row[0] == "open":
+            await tell(conn, human, chat_id, message_id)
+
+
+# A reply that keeps failing, and a message whose reply was lost (final review B-I3).
+
+
+class _NoToxicity:
+    def score(self, text: str) -> float:
+        return 0.0
+
+
+async def _store_fallback(conn: AsyncConnection, chat_id: int) -> int | None:
+    """Answer the chat's person with one of the neutral fallback lines, when its reply job
+    has died twice: the first line that passes a reply's checks against both people's
+    never-share lists and the persona's own recent lines. The toxicity model is not
+    loaded here; the fixed neutral lines carry none. Nothing is stored when the chat has
+    closed, the persona had the last word, or no line passes. Worker only."""
+    from pebblin_core.dates.engine import REPETITION_WINDOW, fallback_lines
+    from pebblin_core.guards.output import OutputChecker
+    from pebblin_core.guards.pii import RegexPiiDetector
+
+    async with conn.transaction():
+        row = await _lock_chat(conn, chat_id)
+        if row is None or row[0] != "open":
+            return None
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(
+            "SELECT id, is_synthetic FROM users WHERE id IN (%s, %s)", (row[1], row[2])
+        )
+        synthetic = dict(await cur.fetchall())
+        personas = [uid for uid, is_synthetic in synthetic.items() if is_synthetic]
+        if len(personas) != 1:
+            return None
+        [persona] = personas
+        [human] = [uid for uid in synthetic if uid != persona]
+        await cur.execute(
+            "SELECT sender_id, body FROM messages WHERE chat_id = %s ORDER BY id DESC LIMIT %s",
+            (chat_id, HISTORY),
+        )
+        latest = await cur.fetchall()
+        if not latest or latest[0][0] == persona:
+            return None
+        own_recent = [body for sender, body in latest if sender == persona][:REPETITION_WINDOW]
+        never_share = [*await never_share_for(conn, persona), *await never_share_for(conn, human)]
+        checker = OutputChecker(RegexPiiDetector())
+        line = next(
+            (
+                line
+                for line in fallback_lines()
+                if _failure(line, checker, _NoToxicity(), never_share, own_recent) is None
+            ),
+            None,
+        )
+        if line is None:
+            log.warning("chat %s: no fallback reply passed the checks", chat_id)
+            return None
+        await cur.execute(
+            "INSERT INTO messages (chat_id, sender_id, body, is_ai) "
+            "VALUES (%s, %s, %s, true) RETURNING id",
+            (chat_id, persona, line),
+        )
+        (message_id,) = await cur.fetchone()
+        # Its NOTIFY is delivered when this commits, with the message.
+        await tell(conn, human, chat_id, message_id)
+    log.info("chat %s: a fallback reply was stored after its reply job died twice", chat_id)
+    return message_id
+
+
+async def _reply_dead(conn: AsyncConnection, payload: dict) -> None:
+    """A persona's reply job died. The first time it is queued once more a little later;
+    the second time a neutral fallback line answers, so the person is not left waiting."""
+    chat_id = payload["chat_id"]
+    if not payload.get("retry"):
+        await enqueue(
+            conn,
+            "persona.reply",
+            {"chat_id": chat_id, "retry": 1},
+            Priority.PERSONA_REPLY,
+            delay=RETRY_DEAD_REPLY,
+            dedupe_key=f"reply:{chat_id}",
+        )
+        return
+    await _store_fallback(conn, chat_id)
+
+
+DEAD_HOOKS["persona.reply"] = _reply_dead
+
+
+_UNANSWERED = """
+SELECT c.id FROM chats c JOIN matches m ON m.id = c.match_id
+JOIN users a ON a.id = m.user_a JOIN users b ON b.id = m.user_b
+JOIN LATERAL (SELECT x.sender_id, x.created_at FROM messages x WHERE x.chat_id = c.id
+              ORDER BY x.id DESC LIMIT 1) newest ON true
+WHERE c.status = 'open' AND a.is_synthetic <> b.is_synthetic
+  AND newest.sender_id = CASE WHEN a.is_synthetic THEN m.user_b ELSE m.user_a END
+  AND newest.created_at < now() - %(after)s::interval
+  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'persona.reply'
+                  AND j.status IN ('queued', 'running') AND j.payload->>'chat_id' = c.id::text)
+ORDER BY c.id
+"""
+"""Open chats with an AI persona whose newest message is the person's, sent more than
+`UNANSWERED_AFTER` ago, with no reply job alive."""
+
+
+async def tick_unanswered(conn: AsyncConnection, settings, now: datetime) -> None:
+    """Queue a reply for every persona chat whose person's message has none coming: the
+    safety net for a reply job that was lost. Times are compared on the database's clock."""
+    async with conn.transaction():
+        cur = conn.cursor(row_factory=tuple_row)
+        await cur.execute(_UNANSWERED, {"after": UNANSWERED_AFTER})
+        for (chat_id,) in await cur.fetchall():
+            log.warning("chat %s had no reply coming: queueing one", chat_id)
+            await _queue_reply(conn, chat_id, timedelta(0))

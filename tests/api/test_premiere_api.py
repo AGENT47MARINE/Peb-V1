@@ -6,8 +6,9 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from date_fixtures import SseReader, auth, parse_sse, session_for
+from date_fixtures import PING_LINES, SseReader, auth, parse_sse, session_for
 from helpers import all_
+from pebblin_api import sse
 from pebblin_core import premiere
 from pebblin_core.premiere import current_line
 from premiere_fixtures import ASK, insert_premiere, insert_session, review
@@ -41,12 +42,13 @@ async def test_premiere_lines_wait_for_the_review(client, db, premiere_pair):
 
     response = await client.get(f"/premieres/{date_id}", headers=me)
     assert response.status_code == 200
-    # 8 more turns may come at 6 s each, then the review.
+    # 8 more turns may come at 5.6 s each, then the editor's swap (115 s) and its review
+    # (90 s, a trailer's time): 250 s, so 5 minutes, and 1 for the rounding.
     assert response.json() == {
         "status": "generating",
         "title": "Planning a weekend trip",
         "them": RAVI,
-        "eta_min": 2,
+        "eta_min": 6,
         "can_watch_together": True,
         "note": None,
         "session": None,
@@ -187,6 +189,25 @@ async def test_rejoin_shows_reactions_made_meanwhile(
             live = (await react(http, d, p.token, 6, "cringe")).json()["id"]
             event = await reader.next_event()
             assert (int(event["id"]), event["data"]["by"]) == (live, "them")
+
+
+async def test_the_watch_stream_pings_and_ends_with_its_session(
+    live_url, db, premiere_pair, playing_session, monkeypatch
+):
+    """Final review D-I3 and C minor: a `ping` event while idle, and the stream ends once
+    the session that opened it is signed out."""
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    p, d = premiere_pair, playing_session.params["date_id"]
+    async with (
+        httpx.AsyncClient(base_url=live_url) as http,
+        http.stream("GET", f"/premieres/{d}/stream", headers=auth(p.token)) as response,
+    ):
+        reader = SseReader(response)
+        await reader.connected()
+        assert (await reader.next_event())["data"]["type"] == "session"
+        assert await reader.next_raw() == PING_LINES
+        await db.execute("DELETE FROM sessions WHERE token = %s", (p.token,))
+        assert await reader.ended()
 
 
 async def react_and_commit(pool, date_id: int, user_id: int, turn_idx: int, kind: str) -> int:
@@ -371,9 +392,52 @@ async def test_recap_after_the_first_finish_and_on_each_reaction(
     # Ravi's reactions, later, move his moment up for both of them.
     await react(client, date_id, p.other_token, 9, "love")
     await react(client, date_id, p.other_token, 9, "laugh")
-    recap = (await client.get(recap_url, headers=auth(p.other_token))).json()
+    recap = (await client.get(recap_url, headers=auth(p.token))).json()
     assert [m["turn_idx"] for m in recap["moments"]] == [9, 7, 2]
     assert recap["moments"][0]["reactions"] == {"love": 1, "laugh": 1}
+
+
+async def test_the_recap_shows_reactions_only_to_who_has_finished(
+    client, db, premiere_pair, ready_premiere
+):
+    """Contract 2 (final review D-I1): until the caller has watched to the end, every
+    moment comes with `reactions: {}`, so the other side's reactions cannot spoil it. The
+    text, the order and the question are the same for both."""
+    p, date_id = premiere_pair, ready_premiere.params["date_id"]
+    recap_url = f"/premieres/{date_id}/recap"
+    await react(client, date_id, p.token, 7, "laugh")
+    tess = (await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))).json()
+    assert tess["moments"][0]["reactions"] == {"laugh": 1}
+
+    ravi = (await client.get(recap_url, headers=auth(p.other_token))).json()
+    assert ravi == {
+        "moments": [{**m, "reactions": {}} for m in tess["moments"]],
+        "ask_in_person": ASK,
+    }
+    assert (await client.get(recap_url, headers=auth(p.token))).json() == tess
+
+    finished = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.other_token))
+    assert finished.json() == tess
+    assert (await client.get(recap_url, headers=auth(p.other_token))).json() == tess
+    assert await all_(
+        db, "SELECT user_id FROM premiere_finishes WHERE date_id = %s ORDER BY finished_at",
+        (date_id,),
+    ) == [(p.tester,), (p.other,)]
+    # Finishing again changes nothing.
+    again = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))
+    assert again.json() == tess
+    assert len(await all_(db, "SELECT 1 FROM premiere_finishes")) == 2
+
+
+async def test_premiere_turns_say_which_are_withheld(client, db, premiere_pair, ready_premiere):
+    """Contract 3: the phone hides the reaction bar on a withheld line."""
+    p, date_id = premiere_pair, ready_premiere.params["date_id"]
+    await db.execute(
+        "UPDATE date_turns SET withheld_input = true WHERE date_id = %s AND idx = 4", (date_id,)
+    )
+    solo = (await client.post(f"/premieres/{date_id}/solo", headers=auth(p.token))).json()
+    assert [t["withheld"] for t in solo["turns"]] == [t["idx"] == 3 for t in solo["turns"]]
+    assert (await react(client, date_id, p.token, 3, "love")).status_code == 422
 
 
 # --- a closed chat or a stopped premiere ---

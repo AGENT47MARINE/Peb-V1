@@ -102,22 +102,45 @@ def _event(lines: list[str]) -> dict:
     return event
 
 
+PING_LINES = ["event: ping", "data: {}"]
+"""A keep-alive, `event: ping\ndata: {}\n\n`, as lines (final review D-I3)."""
+
+
 class SseReader:
     """Reads an open stream one event, or one comment, at a time."""
 
     def __init__(self, response):
         self._lines = response.aiter_lines()
 
+    async def _next_lines(self) -> list[str]:
+        lines = []
+        while True:
+            line = await anext(self._lines)
+            if line and not line.startswith(":"):
+                lines.append(line)
+            elif not line and lines:
+                return lines
+
     async def next_event(self) -> dict:
-        """The next event. Comments are skipped."""
+        """The next event. Comments and keep-alive pings are skipped."""
         async with asyncio.timeout(10):
-            lines = []
-            while True:
-                line = await anext(self._lines)
-                if line and not line.startswith(":"):
-                    lines.append(line)
-                elif not line and lines:
-                    return _event(lines)
+            while (lines := await self._next_lines()) == PING_LINES:
+                pass
+            return _event(lines)
+
+    async def next_raw(self) -> list[str]:
+        """The lines of the next event, pings included, exactly as sent."""
+        async with asyncio.timeout(10):
+            return await self._next_lines()
+
+    async def ended(self) -> bool:
+        """Read on until the server ends the stream; True once it has."""
+        async with asyncio.timeout(10):
+            try:
+                while True:
+                    await anext(self._lines)
+            except StopAsyncIteration:
+                return True
 
     async def next_comment(self) -> str:
         """The next comment line, such as ": keep-alive". Events are skipped."""

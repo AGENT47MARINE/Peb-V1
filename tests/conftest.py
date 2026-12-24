@@ -108,7 +108,10 @@ async def _running_app(**overrides):
     """The API on the test database. httpx does not run lifespan, so it is run here."""
     from pebblin_api.app import create_app
 
-    app = create_app(Settings(_env_file=None, database_url=TEST_DSN, **overrides))
+    # No test loads the CPU models: API tests stand in for them.
+    app = create_app(
+        Settings(_env_file=None, database_url=TEST_DSN, **overrides), warm_models=False
+    )
     async with app.router.lifespan_context(app):
         yield app
 

@@ -564,6 +564,37 @@ async def test_persona_reply_dropped_when_blocked_meanwhile(pool, db, persona_ch
     assert await reply_jobs(db) == []
 
 
+class BlockAfterStoring:
+    """A block that commits after the reply is stored, before its person is told."""
+
+    def __init__(self, pool, human: int, persona: int):
+        self.pool, self.human, self.persona = pool, human, persona
+
+    async def __call__(self, conn, chat_id, to, body):
+        message_id = await self.store(conn, chat_id, to, body)
+        async with self.pool.connection() as other:
+            await block(other, self.human, self.persona)
+        return message_id
+
+
+async def test_no_tell_once_the_chat_closed_after_the_reply(
+    pool, db, persona_chat, monkeypatch
+):
+    """Final review B minor: the tell checks the chat again in its own transaction."""
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    from pebblin_core import chat as chat_module
+
+    late_block = BlockAfterStoring(pool, human, persona)
+    late_block.store = chat_module._store_reply
+    monkeypatch.setattr(chat_module, "_store_reply", late_block)
+
+    await run_reply(pool, db, worker(FakeLLM(clean_replies(1))))
+
+    assert len(await messages(db, chat)) == 2  # stored before the block
+    assert await activity(db, human) == []
+
+
 async def test_nothing_to_answer_runs_no_model(pool, db, persona_chat):
     chat, human, persona = persona_chat
     await send_message(db, chat, human, "Hi!")
@@ -635,6 +666,114 @@ async def test_answer_as_persona_ignores_chats_between_people(db, people):
     chat = await open_chat(db, a, b)
     await send_message(db, chat, a, "Hi!")
     assert await answer_as_persona(db, chat, FakeLLM([]), CHECKER, TOXICITY) is None
+
+
+# --- a reply that keeps failing (final review B-I3) ---
+
+
+async def kill_reply_job(db, payload_filter: str = "") -> None:
+    """End the queued persona.reply job dead, as three failed runs would."""
+    from pebblin_core.jobs import fail
+
+    [(job_id,)] = await all_(
+        db,
+        "UPDATE jobs SET status = 'running', attempts = 3 WHERE id = (SELECT id FROM jobs "
+        "WHERE kind = 'persona.reply' AND status = 'queued' ORDER BY id DESC LIMIT 1) "
+        "RETURNING id",
+    )
+    await fail(db, job_id, "HTTPStatusError")
+
+
+async def test_a_dead_reply_is_tried_once_more_later(db, persona_chat):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    before = datetime.now(UTC)
+
+    await kill_reply_job(db)
+
+    [(payload, priority, key, run_after)] = await reply_jobs(db)
+    assert payload == {"chat_id": chat, "retry": 1}
+    assert (priority, key) == (Priority.PERSONA_REPLY, f"reply:{chat}")
+    assert timedelta(seconds=110) < run_after - before < timedelta(seconds=130)
+    assert await messages(db, chat) == [(human, "Hello?", False)]
+
+
+async def test_a_reply_dead_twice_leaves_a_guarded_fallback(db, persona_chat):
+    chat, human, persona = persona_chat
+    # The first fallback line leaks the human's never-share value: it is passed over.
+    first = fallback_lines()[0]
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, %s, 'manual')",
+        (human, first.rstrip("?.!").split(".")[0]),
+    )
+    await send_message(db, chat, human, "Hello?")
+    await kill_reply_job(db)
+    await kill_reply_job(db)  # the one more try dies too
+
+    [_, (sender, body, is_ai)] = await messages(db, chat)
+    assert (sender, is_ai) == (persona, True)
+    assert body in fallback_lines() and body != first
+    assert await reply_jobs(db) == []
+    [(kind, payload)] = await activity(db, human)
+    assert kind == "message" and payload["chat_id"] == chat
+    assert await activity(db, persona) == []  # an AI persona has no phone
+
+
+async def test_no_fallback_once_the_chat_closed_or_was_answered(db, persona_chat):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await kill_reply_job(db)
+    await block(db, human, persona)
+    await kill_reply_job(db)
+    assert await messages(db, chat) == [(human, "Hello?", False)]
+    assert await activity(db, human) == []
+
+
+async def test_the_tick_queues_a_reply_for_a_forgotten_message(db, persona_chat, people):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")  # its job was lost
+    from pebblin_core.chat import tick_unanswered
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []  # a message just sent still has its reply coming
+
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    [(payload, _, key, _)] = await reply_jobs(db)
+    assert (payload, key) == ({"chat_id": chat}, f"reply:{chat}")
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert len(await reply_jobs(db)) == 1  # a live job: nothing more
+
+
+async def test_the_tick_leaves_answered_closed_and_human_chats_alone(db, persona_chat, people):
+    chat, human, persona = persona_chat
+    a, b = await people(2)
+    between_people = await open_chat(db, a, b)
+    await send_message(db, between_people, a, "Hi!")
+    [other_human] = await people(1)
+    [other_persona] = await people(1, is_synthetic=True)
+    closed = await open_chat(db, other_human, other_persona)
+    await send_message(db, closed, other_human, "Hi!")
+    await db.execute("UPDATE chats SET status = 'closed' WHERE id = %s", (closed,))
+    await send_message(db, chat, human, "Hi!")
+    await db.execute(
+        "INSERT INTO messages (chat_id, sender_id, body, is_ai) VALUES (%s, %s, 'Hey!', true)",
+        (chat, persona),
+    )
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    from pebblin_core.chat import tick_unanswered
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []
+
+
+def test_the_reply_sweep_is_a_tick():
+    from pebblin_worker import scheduler
+
+    assert "tick_unanswered" in [t.__name__ for t in scheduler.TICKS]
 
 
 def test_persona_reply_is_registered():
