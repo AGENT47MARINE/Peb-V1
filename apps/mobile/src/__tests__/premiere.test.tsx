@@ -345,3 +345,37 @@ test('a recap that could not be saved is asked for again', async () => {
   await wait(6_000);
   expect(screen.getByTestId('recap')).toBeTruthy();
 });
+
+test('a recap read racing `finished` does not overwrite the full one', async () => {
+  let saved = false;
+  const later = <T,>(ms: number, reply: T) => new Promise<T>((done) => setTimeout(done, ms, reply));
+  // As the server does: until the caller's `finished` is saved, moments carry no reactions.
+  const unread = { ...recap, moments: [{ ...recap.moments[0], reactions: {} }] };
+  ready(undefined, {
+    'POST /premieres/90/finished': () =>
+      later(1_000, null).then(() => {
+        saved = true;
+        return [200, recap];
+      }),
+    'GET /premieres/90/recap': () => {
+      const body = saved ? recap : unread; // read when asked, delivered late
+      return later(3_000, [200, body] as [number, unknown]);
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(20_000);
+  expect(within(screen.getByTestId('recap')).getByText('🥰')).toBeTruthy();
+});
+
+test.each([404, 410])('`finished` refused with %s is not sent again', async (status) => {
+  ready(undefined, {
+    'POST /premieres/90/finished': [status, {}],
+    'GET /premieres/90/recap': [status, {}],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(30_000);
+  expect(screen.getByText('This premiere is no longer available')).toBeTruthy();
+  expect(count('POST /premieres/90/finished')).toBe(1);
+});

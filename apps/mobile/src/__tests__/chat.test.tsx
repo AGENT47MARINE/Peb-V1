@@ -310,3 +310,19 @@ test('a closed chat can still block and report, but not unmatch', async () => {
   expect(screen.getByText('Report profile')).toBeTruthy();
   expect(screen.queryByText('Unmatch')).toBeNull();
 });
+
+test('a recap with empty reactions shows its moments and no emoji', async () => {
+  open({
+    'GET /chats': [200, [summary({ premiere: { date_id: 90, status: 'ready', title: 'x' } })]],
+    'GET /premieres/90': [200, premiere()],
+    'GET /premieres/90/recap': [
+      200,
+      { ...recap, moments: [{ ...recap.moments[0], reactions: {} }] },
+    ],
+    'POST /premieres/90/solo': [200, { turns, line_seconds: 3.5 }],
+  });
+  await start();
+  const card = within(await screen.findByTestId('recap'));
+  expect(card.getByText('Beaches or nothing')).toBeTruthy();
+  expect(card.queryByText(/So me|Not me|😂|🥰|😬/u)).toBeNull();
+});

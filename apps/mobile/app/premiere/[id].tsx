@@ -154,17 +154,20 @@ export default function Premiere() {
     markFinished(id).then(setRecap, fail);
   }, [id, fail]);
 
-  // The recap card must reach the chat, so a `finished` that did not arrive is sent again.
+  // The recap card must reach the chat, so a `finished` that did not arrive is sent again,
+  // unless the premiere is gone.
   useEffect(() => {
-    if (!finished || recap) return;
+    if (!finished || recap || gone) return;
     const timer = setInterval(() => markFinished(id).then(setRecap, fail), REACTIONS_MS);
     return () => clearInterval(timer);
-  }, [id, finished, recap, fail]);
+  }, [id, finished, recap, gone, fail]);
 
-  // The recap is recomputed as reactions arrive.
+  // The recap is recomputed as reactions arrive. It is read only once `finished` has been
+  // answered: until the server has saved that, moments come without their reactions.
+  const saved = recap !== undefined;
   useEffect(() => {
-    if (finished) getRecap(id).then(setRecap, () => {}); // 409 until `finished` is saved
-  }, [id, finished, reactions.length]);
+    if (finished && saved) getRecap(id).then(setRecap, () => {});
+  }, [id, finished, saved, reactions.length]);
 
   /** An action on the session. A refusal is shown, and the server asked how things stand. */
   const act = (work: () => Promise<Session>) =>
