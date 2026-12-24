@@ -39,7 +39,8 @@ _MIN_QUOTE_WORDS = 2
 _BANNED = re.compile(r"compatible|perfect|soulmate|%|\d", re.IGNORECASE)
 """Never in why_click: verdicts and numbers."""
 _VERDICT = re.compile(
-    r"compatib|soulmate|%|\bpercent|perfect match|\bsparks?\b|chemistry|instant connection"
+    r"compatib|soulmate|%|\bpercent|perfect match|\bspark(?:s|ed|ing|y)?\b|\bchemistr(?:y|ies)\b"
+    r"|instant connection"
     r"|meant to be|made for each other",
     re.IGNORECASE,
 )
@@ -959,12 +960,13 @@ def _edit_trailer(
         elif quote not in quotes:
             quotes.append(quote)
 
-    why_click, note = date.why_click(draft.why_click, allowed)
-    if note:
-        problems["why_click"] = note
-    worth_knowing, note = date.worth_knowing(draft.worth_knowing, allowed)
-    if note:
-        problems["worth_knowing"] = note
+    # Each note in its own name: the rank below is why_click's alone (C6, FW-A 8).
+    why_click, why_note = date.why_click(draft.why_click, allowed)
+    if why_note:
+        problems["why_click"] = why_note
+    worth_knowing, worth_note = date.worth_knowing(draft.worth_knowing, allowed)
+    if worth_note:
+        problems["worth_knowing"] = worth_note
     icebreaker = date.written(draft.icebreaker, ICEBREAKER_MAX)
     if icebreaker is None:
         problems["icebreaker"] = _NOTES["icebreaker"]
@@ -975,7 +977,7 @@ def _edit_trailer(
         worth_knowing=worth_knowing,
         icebreaker=icebreaker or FALLBACK_ICEBREAKER,
     )
-    rank = _why_rank(why_click, note)
+    rank = _why_rank(why_click, why_note)
     result = TrailerResult(trailer=trailer, flags=flags, signals=draft.signals)
     return result, list(problems.values()), rank
 

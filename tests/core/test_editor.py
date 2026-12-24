@@ -1055,6 +1055,11 @@ async def test_worth_knowing_talk_of_the_card_or_profile_is_refused(worth):
         "A perfect match on chai.",
         "Very compatible on chai.",
         "A hundred percent on the same page.",
+        # C6: every form of the two words.
+        "Something sparked over chai.",
+        "It was sparking from the first line.",
+        "Such sparky banter over chai.",
+        "Two chemistries, one chai.",
     ],
 )
 async def test_no_verdict_in_any_editor_text(verdict):
@@ -1134,6 +1139,21 @@ async def test_the_first_drafts_supported_text_is_kept_when_the_retry_is_worse()
     r = await make_trailer(llm)
     assert len(llm.calls) == 2
     assert r.trailer.why_click == "You both like chai."
+
+
+async def test_a_passing_worth_knowing_does_not_hide_a_cut_why_click():
+    """C6 (FW-A 8): the retry's why_click was cut, so its rank is 1, whatever its
+    worth_knowing says; the fully supported first draft stays."""
+    first = trailer(why="Chai came up straight away, for both of you.", worth="A is a vegan.")
+    retry = trailer(
+        why="You both like chai. You both love scuba diving.",
+        worth="B prefers cricket, A plans ahead.",
+    )
+    llm = fake([first, retry])
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    assert r.trailer.why_click == "Chai came up straight away, for both of you."
+    assert r.trailer.worth_knowing == "Ravi prefers cricket, Asha plans ahead."
 
 
 async def test_a_better_retry_replaces_the_first_draft():
