@@ -32,8 +32,8 @@ Expo SDK 58, run in Expo Go.
 3. Start the API so phones can reach it: `uv run python -m pebblin_api.main --host 0.0.0.0`
 4. `npm start --prefix apps/mobile`, then scan the QR code with Expo Go.
 
-Windows Firewall must allow port 8000 on Private networks. This is a system security setting, so the owner runs it in an admin PowerShell:
-`New-NetFirewallRule -DisplayName "PEBBLIN API" -Direction Inbound -Protocol TCP -LocalPort 8000 -Profile Private -Action Allow`
+Windows Firewall must allow ports 8000 (the API) and 8081 (Metro, which serves the app to Expo Go) on Private networks. This is a system security setting, so the owner runs it in an admin PowerShell:
+`New-NetFirewallRule -DisplayName "PEBBLIN" -Direction Inbound -Protocol TCP -LocalPort 8000,8081 -Profile Private -Action Allow`
 
 - Tests: `npm test --prefix apps/mobile`. Type check: `npm run typecheck --prefix apps/mobile`.
 - API types: with the API running, `npm run gen:api --prefix apps/mobile`.
