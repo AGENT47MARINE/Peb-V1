@@ -1,0 +1,597 @@
+# Designed pairs for the Phase 0 validity gate (spec §9): 30 built to click, 30 to clash.
+#
+# The cards are made of the same parts a real date card has: interest labels from
+# taxonomy/interests.yaml, prompt, quick-fire and pet-peeve ids from the banks, and
+# dealbreakers {kids, smoking, intent}. No never-share values: these are not real people.
+#
+# Design. 30 people in two kinds:
+# - "home" people (h01..h15): plan it, early mornings, night in, ten minutes early, reply
+#   right away, everything in its place, a full itinerary, knowing the plan, giving advice,
+#   calling; want something long-term. Each has a pet peeve that the other kind's habits
+#   trigger (late, left on read, vague plans, dishes).
+# - "out" people (o01..o15): the opposite answer on each of those ten quick-fires; casual.
+#   Each has a pet peeve that home people's habits trigger (unsolicited advice,
+#   mansplaining, speaker calls).
+# The quick-fire answers common to each kind are `core_quickfire`; each person adds five of
+# their own from a pool no one of the other kind answers.
+#
+# Interests come in linked twos: person 1 has links 1 and 2, person 2 has links 2 and 3, and
+# so on round the circle. So each person shares exactly two interests with the next of their
+# kind, and none with anyone of the other kind.
+#
+# Click: neighbours of the same kind (two shared interests, the same quick-fire answers,
+# the same intent, no peeve triggered). Clash: a home and an out person (every core
+# quick-fire opposed, a peeve triggered, long-term against casual). Every person is in two
+# clicks and two clashes, so no one's own manner decides the result.
+# tests/core/test_validity_stats.py checks all of this.
+
+core_quickfire:
+  home:
+    plan_or_wing: left
+    morning_or_night: left
+    in_or_out: left
+    early_or_late: left
+    reply_now_or_later: left
+    tidy_or_chaos: left
+    itinerary_or_wander: left
+    surprise_or_know: right
+    advice_or_ear: left
+    text_or_call: right
+  out:
+    plan_or_wing: right
+    morning_or_night: right
+    in_or_out: right
+    early_or_late: right
+    reply_now_or_later: right
+    tidy_or_chaos: right
+    itinerary_or_wander: right
+    surprise_or_know: left
+    advice_or_ear: right
+    text_or_call: left
+
+people:
+  h01:
+    kind: home
+    first_name: Meera
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Hiking, Birdwatching, Gardening, Reading]
+    prompts:
+      perfect_sunday: "Out of the house by six for a trail near Yeoor, binoculars in my bag, back home to repot something."
+      looking_for: "Has a plan for Saturday by Thursday and actually sticks to it."
+      simple_pleasures: "A new chapter with filter coffee and the first kingfisher of the season."
+    quickfire: {chai_or_coffee: right, mountains_or_beach: left, books_or_films: left, dogs_or_cats: left, rain_or_sun: left}
+    pet_peeves: [late, littering, phone_at_table]
+    hot_takes: ["Sunrise beats sunset, and it isn't close."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I'm an environmental consultant"}
+    style_summary: "Calm and warm, asks careful follow-up questions."
+  h02:
+    kind: home
+    first_name: Arjun
+    age_band: "30–34"
+    region: Thane
+    interests: [Gardening, Reading, Baking, Chess]
+    prompts:
+      weekend_plan: "Proofing sourdough at 7 am, then a slow chess game in the park while it rises."
+      argue_about: "Whether a balcony garden counts as a real garden. It does."
+      green_flag: "Replies the same day, even if it's just to say they'll reply properly later."
+    quickfire: {cook_or_order: left, books_or_films: left, home_food_or_eating_out: left, hobby_deep_or_wide: left, city_or_quiet: right}
+    pet_peeves: [dishes, chewing_loudly, spoilers]
+    hot_takes: ["Homemade bread is worth the four hours."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Gentle, dry humour, likes to explain how things work."
+  h03:
+    kind: home
+    first_name: Kavya
+    age_band: "25–29"
+    region: Pune
+    interests: [Baking, Chess, Cycling, Photography]
+    prompts:
+      perfect_sunday: "A 30 km ride before the heat, photos of old doorways on the way, and cake I baked the night before."
+      cant_live_without: "My Sunday spreadsheet of what's happening that week."
+      looking_for: "Shows up when they said they would. Ten minutes early is a bonus."
+    quickfire: {cook_or_order: left, board_or_video_games: left, head_or_gut: left, train_or_flight: left, rain_or_sun: left}
+    pet_peeves: [vague_plans, rude_to_waiters, queue_jumping]
+    hot_takes: ["A good plan is a form of kindness."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I work in supply chain planning"}
+    style_summary: "Bright and organised, asks a lot of questions."
+  h04:
+    kind: home
+    first_name: Rohan
+    age_band: "30–34"
+    region: Mumbai
+    interests: [Cycling, Photography, Pottery, Stargazing]
+    prompts:
+      weekend_plan: "Throwing bowls at a pottery studio in Bandra, then an early night so I can catch the stars from the terrace."
+      travel_story: "Cycled to a village outside Nashik just to photograph the Milky Way. Planned it for a month."
+      green_flag: "Calls instead of sending fifteen texts."
+    quickfire: {mountains_or_beach: left, city_or_quiet: right, playlist_or_album: right, museum_or_market: left, dogs_or_cats: left}
+    pet_peeves: [left_on_read, honking, phone_at_table]
+    hot_takes: ["Phone photos are fine. It's the patience that makes a picture."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Quiet and thoughtful, opens up slowly."
+  h05:
+    kind: home
+    first_name: Ananya
+    age_band: "25–29"
+    region: Pune
+    interests: [Pottery, Stargazing, Camping, Running]
+    prompts:
+      simple_pleasures: "A 5 am run while the city is still asleep, and clay under my nails afterwards."
+      travel_story: "Camped at Harishchandragad with a star chart and a printed itinerary. Both came in handy."
+      looking_for: "Keeps their place tidy and their promises tidier."
+    quickfire: {mountains_or_beach: left, train_or_flight: left, rain_or_sun: left, hobby_deep_or_wide: left, chai_or_coffee: left}
+    pet_peeves: [dishes, littering, cancel_last_minute]
+    hot_takes: ["Camping is better with a checklist."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I'm a physiotherapist"}
+    style_summary: "Upbeat and practical, quick to laugh."
+  h06:
+    kind: home
+    first_name: Vikram
+    age_band: "30–34"
+    region: Thane
+    interests: [Camping, Running, Swimming, Cooking]
+    prompts:
+      perfect_sunday: "Laps at the pool at 6:30, then cooking a big pot of dal for the week."
+      argue_about: "Meal prep is not boring. It's freedom."
+      green_flag: "Knows exactly where the spare keys are."
+    quickfire: {cook_or_order: left, home_food_or_eating_out: left, mountains_or_beach: left, big_or_small_group: right, head_or_gut: left}
+    pet_peeves: [late, bill_dodging, loud_videos]
+    hot_takes: ["Breakfast is the most important meal, and it should be eaten at the table."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Steady and kind, a natural planner."
+  h07:
+    kind: home
+    first_name: Isha
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Swimming, Cooking, Sketching, Calligraphy]
+    prompts:
+      weekend_plan: "Sketching at the Kala Ghoda cafe in the morning, cooking for friends at home by evening."
+      cant_live_without: "My fountain pen and a planner with every week laid out."
+      looking_for: "Texts back, or better, just calls."
+    quickfire: {books_or_films: left, cook_or_order: left, museum_or_market: left, city_or_quiet: right, playlist_or_album: right}
+    pet_peeves: [left_on_read, interrupting, spoilers]
+    hot_takes: ["Handwritten notes should make a comeback."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I'm a graphic designer"}
+    style_summary: "Warm, a little teasing, notices small details."
+  h08:
+    kind: home
+    first_name: Siddharth
+    age_band: "30–34"
+    region: Pune
+    interests: [Sketching, Calligraphy, Board games, Writing]
+    prompts:
+      perfect_sunday: "Board game brunch with four close friends, then writing until the light goes."
+      argue_about: "Rulebooks should be read before the game, not during."
+      simple_pleasures: "A well-sharpened pencil and a quiet table."
+    quickfire: {board_or_video_games: left, big_or_small_group: right, books_or_films: left, hobby_deep_or_wide: left, train_or_flight: left}
+    pet_peeves: [vague_plans, never_asking, name_dropping]
+    hot_takes: ["Monopoly is not a board game, it's a test of patience."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Witty and precise, enjoys wordplay."
+  h09:
+    kind: home
+    first_name: Pooja
+    age_band: "25–29"
+    region: Thane
+    interests: [Board games, Writing, Jigsaw puzzles, Painting]
+    prompts:
+      weekend_plan: "A 1000-piece puzzle, a pot of chai and watercolours drying on the windowsill."
+      green_flag: "Arrives a little early and texts that they're outside."
+      looking_for: "Likes a quiet night in as much as I do."
+    quickfire: {chai_or_coffee: left, board_or_video_games: left, rain_or_sun: left, city_or_quiet: right, dogs_or_cats: right}
+    pet_peeves: [late, one_word_replies, chewing_loudly]
+    hot_takes: ["Edge pieces first. Always."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I teach English at a school"}
+    style_summary: "Soft-spoken and funny once she warms up."
+  h10:
+    kind: home
+    first_name: Nikhil
+    age_band: "30–34"
+    region: Mumbai
+    interests: [Jigsaw puzzles, Painting, Knitting, Museum visits]
+    prompts:
+      perfect_sunday: "The CSMVS museum when it opens, then home to knit while a podcast plays."
+      argue_about: "Knitting is for everyone. Mine are excellent socks."
+      cant_live_without: "A labelled box for every hobby."
+    quickfire: {museum_or_market: left, books_or_films: left, hobby_deep_or_wide: left, playlist_or_album: right, home_food_or_eating_out: left}
+    pet_peeves: [dishes, borrowed_not_returned, phone_at_table]
+    hot_takes: ["Museums are best on a weekday morning."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Earnest and curious, gives thoughtful answers."
+  h11:
+    kind: home
+    first_name: Shreya
+    age_band: "25–29"
+    region: Pune
+    interests: [Knitting, Museum visits, Classical music, Poetry]
+    prompts:
+      simple_pleasures: "A morning raga, a cardigan I knitted myself and a poem a day."
+      travel_story: "Planned a whole Kolkata trip around museums and one concert. Every hour was worth it."
+      looking_for: "Calls when they say they'll call."
+    quickfire: {museum_or_market: left, train_or_flight: left, chai_or_coffee: left, rain_or_sun: left, playlist_or_album: right}
+    pet_peeves: [left_on_read, negativity, loud_videos]
+    hot_takes: ["Poetry is better read aloud."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I'm a librarian"}
+    style_summary: "Gentle and articulate, a good listener."
+  h12:
+    kind: home
+    first_name: Aditya
+    age_band: "30–34"
+    region: Thane
+    interests: [Classical music, Poetry, Documentaries, Newspaper crossword]
+    prompts:
+      perfect_sunday: "The crossword in ink before breakfast, then a documentary and an early dinner."
+      argue_about: "Crosswords are not hard if you start with the anagrams."
+      green_flag: "Gives honest advice when you ask for it."
+    quickfire: {books_or_films: left, head_or_gut: left, city_or_quiet: right, hobby_deep_or_wide: left, cook_or_order: left}
+    pet_peeves: [vague_plans, forwards, humblebrag]
+    hot_takes: ["Documentaries are the best kind of film."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Thoughtful, a bit formal, warms up with good questions."
+  h13:
+    kind: home
+    first_name: Neha
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Documentaries, Newspaper crossword, Dog walking, Volunteering]
+    prompts:
+      weekend_plan: "Walking shelter dogs at 7 am, then the Sunday crossword with my mum."
+      simple_pleasures: "A dog that's finally learned to sit, and a crossword finished before noon."
+      looking_for: "Is on time and kind to animals."
+    quickfire: {dogs_or_cats: left, rain_or_sun: left, mountains_or_beach: left, home_food_or_eating_out: left, big_or_small_group: right}
+    pet_peeves: [late, rude_to_waiters, littering]
+    hot_takes: ["Every office should allow dogs."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I work at an animal welfare charity"}
+    style_summary: "Warm and direct, laughs easily."
+  h14:
+    kind: home
+    first_name: Karan
+    age_band: "30–34"
+    region: Pune
+    interests: [Dog walking, Volunteering, Badminton, Green tea]
+    prompts:
+      perfect_sunday: "Badminton at 6, green tea after, and an afternoon volunteering at the food bank."
+      argue_about: "Badminton is the most underrated sport in India."
+      green_flag: "Keeps their word on small things."
+    quickfire: {dogs_or_cats: left, head_or_gut: left, train_or_flight: left, big_or_small_group: right, chai_or_coffee: left}
+    pet_peeves: [dishes, cancel_last_minute, queue_jumping]
+    hot_takes: ["Green tea is better than coffee, fight me."]
+    dealbreakers: {kids: open, smoking: "no", intent: long_term}
+    topics: {}
+    style_summary: "Easygoing on the surface, a careful planner underneath."
+  h15:
+    kind: home
+    first_name: Divya
+    age_band: "25–29"
+    region: Thane
+    interests: [Badminton, Green tea, Hiking, Birdwatching]
+    prompts:
+      travel_story: "Hiked to Kalsubai for the sunrise with a printed timetable for every stop."
+      cant_live_without: "Green tea, my badminton racket and a calendar on the fridge."
+      looking_for: "Answers messages the same day."
+    quickfire: {mountains_or_beach: left, rain_or_sun: left, dogs_or_cats: left, hobby_deep_or_wide: left, museum_or_market: left}
+    pet_peeves: [left_on_read, chewing_loudly, honking]
+    hot_takes: ["The best birdwatching is in the monsoon."]
+    dealbreakers: {kids: want, smoking: "no", intent: long_term}
+    topics: {work: "I'm a civil engineer"}
+    style_summary: "Cheerful and organised, asks about the details."
+
+  o01:
+    kind: out
+    first_name: Zoya
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Concert going, DJing, Dancing, Stand-up comedy]
+    prompts:
+      weekend_plan: "Wherever the music is. Probably decide at 11 pm."
+      argue_about: "The best nights are never the planned ones."
+      looking_for: "Can leave a party at 3 am and still laugh about it."
+    quickfire: {live_or_headphones: left, dance_or_watch: left, new_or_favourite: left, sweet_or_spicy: right, banter_or_deep_talk: left}
+    pet_peeves: [unsolicited_advice, negativity, one_word_replies]
+    hot_takes: ["Ten minutes late is basically on time."]
+    dealbreakers: {kids: open, smoking: sometimes, intent: casual}
+    topics: {work: "I DJ at weekends and work in events"}
+    style_summary: "Loud, playful and spontaneous."
+  o02:
+    kind: out
+    first_name: Kabir
+    age_band: "30–34"
+    region: Thane
+    interests: [Dancing, Stand-up comedy, Video games, Football]
+    prompts:
+      perfect_sunday: "Sleep till noon, five-a-side in the evening, open mic after if anyone's up for it."
+      simple_pleasures: "A last-minute plan that works out."
+      green_flag: "Doesn't need an itinerary to have a good time."
+    quickfire: {cricket_or_football: right, gym_or_walk: left, series_binge_or_weekly: left, save_or_spend: right, drive_or_passenger: left}
+    pet_peeves: [mansplaining, rude_to_waiters, humblebrag]
+    hot_takes: ["Plans are just suggestions."]
+    dealbreakers: {kids: dont_want, smoking: "no", intent: casual}
+    topics: {}
+    style_summary: "Cheeky and fast-talking, loves a bit."
+  o03:
+    kind: out
+    first_name: Tara
+    age_band: "25–29"
+    region: Pune
+    interests: [Video games, Football, Street food, Skateboarding]
+    prompts:
+      weekend_plan: "Skating at the park till it gets dark, then whichever street food stall has the longest queue."
+      argue_about: "Replying in two days is fine. I saw it, I'm just living."
+      looking_for: "Up for anything, no warning needed."
+    quickfire: {street_or_sitdown: left, new_or_favourite: left, sweet_or_spicy: right, series_binge_or_weekly: left, cricket_or_football: right}
+    pet_peeves: [speakerphone, spoilers, never_asking]
+    hot_takes: ["Street food beats any restaurant."]
+    dealbreakers: {kids: open, smoking: "no", intent: casual}
+    topics: {work: "I test video games"}
+    style_summary: "Laid-back and funny, a bit chaotic."
+  o04:
+    kind: out
+    first_name: Aman
+    age_band: "30–34"
+    region: Mumbai
+    interests: [Street food, Skateboarding, Hip-hop, Electronic music]
+    prompts:
+      perfect_sunday: "Waking up at 1 pm, vada pav run, studio session with friends till late."
+      simple_pleasures: "A new track at 2 am and nowhere to be in the morning."
+      green_flag: "Lets you vent without fixing it."
+    quickfire: {live_or_headphones: left, street_or_sitdown: left, dance_or_watch: left, save_or_spend: right, banter_or_deep_talk: left}
+    pet_peeves: [unsolicited_advice, loud_videos, name_dropping]
+    hot_takes: ["Mornings are a scam."]
+    dealbreakers: {kids: dont_want, smoking: sometimes, intent: casual}
+    topics: {}
+    style_summary: "Chilled and quick-witted."
+  o05:
+    kind: out
+    first_name: Riya
+    age_band: "25–29"
+    region: Thane
+    interests: [Hip-hop, Electronic music, Anime, K-pop]
+    prompts:
+      weekend_plan: "A K-pop dance class, anime marathon, maybe a club if the group chat agrees."
+      argue_about: "My room is organised chaos and I know where everything is."
+      looking_for: "Doesn't panic when plans change at the last minute."
+    quickfire: {series_binge_or_weekly: left, dance_or_watch: left, new_or_favourite: left, sweet_or_spicy: right, gym_or_walk: left}
+    pet_peeves: [mansplaining, chewing_loudly, forwards]
+    hot_takes: ["Bingeing a whole series in one night is self-care."]
+    dealbreakers: {kids: open, smoking: "no", intent: casual}
+    topics: {work: "I'm a social media manager"}
+    style_summary: "Bubbly and expressive, lots of exclamation marks."
+  o06:
+    kind: out
+    first_name: Dev
+    age_band: "30–34"
+    region: Pune
+    interests: [Anime, K-pop, Esports, Gym workout]
+    prompts:
+      perfect_sunday: "Gym at noon, ranked matches all evening, food delivered at midnight."
+      simple_pleasures: "Winning a close match at 1 am."
+      green_flag: "Doesn't mind if I reply when I'm ready."
+    quickfire: {gym_or_walk: left, save_or_spend: right, drive_or_passenger: left, series_binge_or_weekly: left, cricket_or_football: right}
+    pet_peeves: [speakerphone, bill_dodging, negativity]
+    hot_takes: ["Esports is a real sport."]
+    dealbreakers: {kids: dont_want, smoking: "no", intent: casual}
+    topics: {}
+    style_summary: "Competitive, teasing and warm underneath."
+  o07:
+    kind: out
+    first_name: Sana
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Esports, Gym workout, Boxing, Road trips]
+    prompts:
+      travel_story: "Left for Goa at midnight with no booking and found the best shack by accident."
+      argue_about: "Road trips should have no itinerary."
+      looking_for: "Says yes to a midnight drive."
+    quickfire: {drive_or_passenger: left, gym_or_walk: left, new_or_favourite: left, banter_or_deep_talk: left, sweet_or_spicy: right}
+    pet_peeves: [unsolicited_advice, humblebrag, queue_jumping]
+    hot_takes: ["The best trips start without a plan."]
+    dealbreakers: {kids: open, smoking: sometimes, intent: casual}
+    topics: {work: "I coach boxing"}
+    style_summary: "Bold and blunt, quick to laugh."
+  o08:
+    kind: out
+    first_name: Yash
+    age_band: "30–34"
+    region: Thane
+    interests: [Boxing, Road trips, Motorcycling, Comedy shows]
+    prompts:
+      perfect_sunday: "Riding out to Lonavala whenever I wake up, stand-up special at night."
+      simple_pleasures: "An empty highway and no ETA."
+      green_flag: "Can just listen when I'm ranting."
+    quickfire: {drive_or_passenger: left, save_or_spend: right, street_or_sitdown: left, live_or_headphones: left, cricket_or_football: right}
+    pet_peeves: [mansplaining, phone_at_table, borrowed_not_returned]
+    hot_takes: ["Being on time is overrated."]
+    dealbreakers: {kids: dont_want, smoking: sometimes, intent: casual}
+    topics: {}
+    style_summary: "Easygoing storyteller, a little sarcastic."
+  o09:
+    kind: out
+    first_name: Nisha
+    age_band: "25–29"
+    region: Pune
+    interests: [Motorcycling, Comedy shows, Reality shows, Mocktails]
+    prompts:
+      weekend_plan: "Comedy club Friday, reality show catch-up Saturday, whatever happens Sunday."
+      argue_about: "Reality shows are the best thing on TV."
+      looking_for: "Is fun at 1 am, not 7 am."
+    quickfire: {series_binge_or_weekly: left, dance_or_watch: left, street_or_sitdown: left, save_or_spend: right, banter_or_deep_talk: left}
+    pet_peeves: [speakerphone, interrupting, cancel_last_minute]
+    hot_takes: ["A good mocktail beats any dessert."]
+    dealbreakers: {kids: open, smoking: "no", intent: casual}
+    topics: {work: "I work in marketing"}
+    style_summary: "Chatty and dramatic in a fun way."
+  o10:
+    kind: out
+    first_name: Varun
+    age_band: "30–34"
+    region: Mumbai
+    interests: [Reality shows, Mocktails, Tacos, Pop music]
+    prompts:
+      perfect_sunday: "Brunch that starts at 2, tacos, and a pop playlist on loud."
+      simple_pleasures: "Discovering a taco place I've never been to."
+      green_flag: "Doesn't need to know the plan to enjoy it."
+    quickfire: {new_or_favourite: left, sweet_or_spicy: right, live_or_headphones: left, dance_or_watch: left, save_or_spend: right}
+    pet_peeves: [unsolicited_advice, littering, one_word_replies]
+    hot_takes: ["Brunch should never start before noon."]
+    dealbreakers: {kids: dont_want, smoking: "no", intent: casual}
+    topics: {}
+    style_summary: "Sunny and flirty, loves a compliment."
+  o11:
+    kind: out
+    first_name: Aisha
+    age_band: "25–29"
+    region: Thane
+    interests: [Tacos, Pop music, Rock music, Bowling]
+    prompts:
+      weekend_plan: "Bowling with whoever's free, then a gig if we can still get tickets."
+      argue_about: "Texting is better than calling. Always."
+      looking_for: "Lets things happen."
+    quickfire: {live_or_headphones: left, gym_or_walk: left, drive_or_passenger: left, sweet_or_spicy: right, banter_or_deep_talk: left}
+    pet_peeves: [mansplaining, spoilers, chewing_loudly]
+    hot_takes: ["Rock music peaked in the 2000s."]
+    dealbreakers: {kids: open, smoking: sometimes, intent: casual}
+    topics: {work: "I'm a sound engineer"}
+    style_summary: "Playful and a bit sarcastic."
+  o12:
+    kind: out
+    first_name: Rahul
+    age_band: "30–34"
+    region: Pune
+    interests: [Rock music, Bowling, Billiards, Horror films]
+    prompts:
+      perfect_sunday: "A late breakfast that's really lunch, pool with friends, horror movie marathon at night."
+      simple_pleasures: "A jump scare that actually gets me."
+      green_flag: "Doesn't schedule fun."
+    quickfire: {series_binge_or_weekly: left, cricket_or_football: right, street_or_sitdown: left, new_or_favourite: left, save_or_spend: right}
+    pet_peeves: [speakerphone, never_asking, honking]
+    hot_takes: ["Horror films are best watched alone at 2 am."]
+    dealbreakers: {kids: dont_want, smoking: sometimes, intent: casual}
+    topics: {}
+    style_summary: "Dry and deadpan, secretly a softie."
+  o13:
+    kind: out
+    first_name: Ira
+    age_band: "25–29"
+    region: Mumbai
+    interests: [Billiards, Horror films, Superhero stories, Basketball]
+    prompts:
+      weekend_plan: "Pickup basketball at dusk and a superhero rewatch until I fall asleep."
+      argue_about: "Superhero films are real cinema."
+      looking_for: "Will stay up late arguing about Marvel."
+    quickfire: {gym_or_walk: left, series_binge_or_weekly: left, sweet_or_spicy: right, drive_or_passenger: left, dance_or_watch: left}
+    pet_peeves: [unsolicited_advice, rude_to_waiters, forwards]
+    hot_takes: ["Mornings are for sleeping."]
+    dealbreakers: {kids: open, smoking: "no", intent: casual}
+    topics: {work: "I write for a gaming site"}
+    style_summary: "Energetic and nerdy, talks fast."
+  o14:
+    kind: out
+    first_name: Kunal
+    age_band: "30–34"
+    region: Thane
+    interests: [Superhero stories, Basketball, Bollywood films, Momos]
+    prompts:
+      perfect_sunday: "Momos at midnight after a late Bollywood show, no alarm the next day."
+      simple_pleasures: "Spontaneous plans with friends on a Tuesday night."
+      green_flag: "Goes with the flow."
+    quickfire: {street_or_sitdown: left, new_or_favourite: left, cricket_or_football: right, banter_or_deep_talk: left, live_or_headphones: left}
+    pet_peeves: [mansplaining, loud_videos, bill_dodging]
+    hot_takes: ["Every Bollywood film needs a dance number."]
+    dealbreakers: {kids: dont_want, smoking: "no", intent: casual}
+    topics: {}
+    style_summary: "Filmy and charming, full of one-liners."
+  o15:
+    kind: out
+    first_name: Tanvi
+    age_band: "25–29"
+    region: Pune
+    interests: [Bollywood films, Momos, Concert going, DJing]
+    prompts:
+      weekend_plan: "A gig, momos on the way home at 3 am, and I'll reply to messages on Monday."
+      argue_about: "A messy room is a creative room."
+      looking_for: "Doesn't need everything planned."
+    quickfire: {dance_or_watch: left, live_or_headphones: left, sweet_or_spicy: right, save_or_spend: right, new_or_favourite: left}
+    pet_peeves: [speakerphone, humblebrag, interrupting]
+    hot_takes: ["The best plans are made at midnight."]
+    dealbreakers: {kids: open, smoking: sometimes, intent: casual}
+    topics: {work: "I manage artists for a music label"}
+    style_summary: "Lively, warm and a little scattered."
+
+# Clicks: neighbours of the same kind. Clashes: hNN with oNN, and oNN+1 with hNN.
+# Listed alternating kinds, so the first ten of each label mix home and out people.
+pairs:
+  - {a: h01, b: h02, label: click}
+  - {a: o01, b: o02, label: click}
+  - {a: h02, b: h03, label: click}
+  - {a: o02, b: o03, label: click}
+  - {a: h03, b: h04, label: click}
+  - {a: o03, b: o04, label: click}
+  - {a: h04, b: h05, label: click}
+  - {a: o04, b: o05, label: click}
+  - {a: h05, b: h06, label: click}
+  - {a: o05, b: o06, label: click}
+  - {a: h06, b: h07, label: click}
+  - {a: o06, b: o07, label: click}
+  - {a: h07, b: h08, label: click}
+  - {a: o07, b: o08, label: click}
+  - {a: h08, b: h09, label: click}
+  - {a: o08, b: o09, label: click}
+  - {a: h09, b: h10, label: click}
+  - {a: o09, b: o10, label: click}
+  - {a: h10, b: h11, label: click}
+  - {a: o10, b: o11, label: click}
+  - {a: h11, b: h12, label: click}
+  - {a: o11, b: o12, label: click}
+  - {a: h12, b: h13, label: click}
+  - {a: o12, b: o13, label: click}
+  - {a: h13, b: h14, label: click}
+  - {a: o13, b: o14, label: click}
+  - {a: h14, b: h15, label: click}
+  - {a: o14, b: o15, label: click}
+  - {a: h15, b: h01, label: click}
+  - {a: o15, b: o01, label: click}
+  - {a: h01, b: o01, label: clash}
+  - {a: o02, b: h01, label: clash}
+  - {a: h02, b: o02, label: clash}
+  - {a: o03, b: h02, label: clash}
+  - {a: h03, b: o03, label: clash}
+  - {a: o04, b: h03, label: clash}
+  - {a: h04, b: o04, label: clash}
+  - {a: o05, b: h04, label: clash}
+  - {a: h05, b: o05, label: clash}
+  - {a: o06, b: h05, label: clash}
+  - {a: h06, b: o06, label: clash}
+  - {a: o07, b: h06, label: clash}
+  - {a: h07, b: o07, label: clash}
+  - {a: o08, b: h07, label: clash}
+  - {a: h08, b: o08, label: clash}
+  - {a: o09, b: h08, label: clash}
+  - {a: h09, b: o09, label: clash}
+  - {a: o10, b: h09, label: clash}
+  - {a: h10, b: o10, label: clash}
+  - {a: o11, b: h10, label: clash}
+  - {a: h11, b: o11, label: clash}
+  - {a: o12, b: h11, label: clash}
+  - {a: h12, b: o12, label: clash}
+  - {a: o13, b: h12, label: clash}
+  - {a: h13, b: o13, label: clash}
+  - {a: o14, b: h13, label: clash}
+  - {a: h14, b: o14, label: clash}
+  - {a: o15, b: h14, label: clash}
+  - {a: h15, b: o15, label: clash}
+  - {a: o01, b: h15, label: clash}
