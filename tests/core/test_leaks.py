@@ -123,3 +123,61 @@ def test_without_own_names_the_first_name_is_a_leak():
 def test_mask_never_share_uses_the_same_rules():
     assert mask_never_share("I love walking in the park", [ADDRESS], None) is not None
     assert mask_never_share("Hiranandani Park's gate", [ADDRESS], None) is None
+
+
+# --- speed (D5) ---
+
+VALUES = [ADDRESS, "Tata Consultancy Services", "Asha Zorvathi", "Rose Garden Apartments",
+          "karan.mehta@gmail.com", "9876543210", "Blue Tokai Coffee", "@tanvi_bakes"]
+
+
+def test_mask_never_share_is_memoised_and_a_hit_gives_the_same_answer():
+    from pebblin_core.guards import output
+
+    output._leaks_memo.cache_clear()
+    line = "We met at the Hiranandani Park gate, then had coffee."
+    first = mask_never_share(line, VALUES, None, ["Asha", "Ravi"])
+    misses = output._leaks_memo.cache_info().misses
+    # The same values and names in another order, and another placeholder: a hit.
+    again = mask_never_share(line, list(reversed(VALUES)), "[withheld]", ["Ravi", "Asha"])
+    info = output._leaks_memo.cache_info()
+    assert (first, again) == (None, "[withheld]")
+    assert (info.hits, info.misses) == (1, misses)
+    said = "I love walking in the park."
+    assert mask_never_share(said, VALUES, None, ["Asha"]) == said
+    assert mask_never_share(said, VALUES, None, ["Asha"]) == said
+    assert output._leaks_memo.cache_info().hits == 2
+    assert output._leaks_memo.cache_info().maxsize == 4096
+
+
+def test_the_memo_key_holds_the_values_and_names():
+    from pebblin_core.guards import output
+
+    output._leaks_memo.cache_clear()
+    line = "Hi, I'm Asha!"
+    assert mask_never_share(line, ["Asha Zorvathi"], None, ["Asha"]) == line
+    assert mask_never_share(line, ["Asha Zorvathi"], None) is None
+    assert mask_never_share(line, ["Asha Zorvathi", "Asha"], None, ["Asha"]) == line
+    assert mask_never_share("Zorvathi's here", ["Asha Zorvathi"], None, ["Asha"]) is None
+    assert output._leaks_memo.cache_info().hits == 0
+
+
+def test_a_values_words_are_worked_out_once_per_call_not_once_per_word(monkeypatch):
+    from pebblin_core.guards import output
+
+    calls = []
+    real = output._value_words
+
+    def spy(raw):
+        calls.append(raw)
+        return real(raw)
+
+    monkeypatch.setattr(output, "_value_words", spy)
+    for words in (10, 400):
+        output._value_plan.cache_clear()
+        calls.clear()
+        line = " ".join(["walking in the park with chai and coffee"] * (words // 8)) + "."
+        assert not leaks(line, VALUES)
+        assert sorted(calls) == sorted(VALUES)
+        assert not leaks(line + " Chai again?", VALUES)  # the next call reuses them
+        assert sorted(calls) == sorted(VALUES)

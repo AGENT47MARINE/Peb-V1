@@ -2,10 +2,12 @@
 
 import re
 import unicodedata
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from pebblin_core.guards.common_words import is_common
 from pebblin_core.guards.pii import CONTACT_KINDS
@@ -138,21 +140,50 @@ def _same(word: str, token: str) -> bool:
     return word == token or word == token + "s"
 
 
-def _run_at(line: list[_Word], start: int, tokens: list[str], one_sentence: bool) -> bool:
-    if start + len(tokens) > len(line):
+class _Line:
+    """A line's words, worked out once per call (D5): where each word stands, and the words
+    the fuzzy match compares, in windows of each size asked for."""
+
+    def __init__(self, text: str, own: frozenset[str]):
+        self.words = _words(text)
+        self._at: defaultdict[str, list[int]] = defaultdict(list)
+        for i, word in enumerate(self.words):
+            self._at[word.norm].append(i)
+        owned = own | {o + "s" for o in own}  # `_same` as a set
+        self._said = [w.norm for w in self.words if len(w.norm) > 2 and w.norm not in owned]
+        self._windows: dict[int, list[str]] = {}
+
+    def at(self, token: str) -> list[int]:
+        """Where `token` stands, possessive or plural "s" or not."""
+        return self._at.get(token, []) + self._at.get(token + "s", [])
+
+    def has_run(self, tokens: Sequence[str], one_sentence: bool = False) -> bool:
+        """`tokens` in a row; the last may carry an "s". Only the places where the first
+        token stands are tried."""
+        first, n = tokens[0], len(tokens)
+        for start in self._at.get(first, []) if n > 1 else self.at(first):
+            words = self.words[start : start + n]
+            if len(words) < n or (one_sentence and words[0].sentence != words[-1].sentence):
+                continue
+            if all(w.norm == t for w, t in zip(words[1:-1], tokens[1:-1])) and _same(
+                words[-1].norm, tokens[-1]
+            ):
+                return True
         return False
-    words = line[start : start + len(tokens)]
-    if one_sentence and words[0].sentence != words[-1].sentence:
-        return False
-    *head, last = tokens
-    return all(w.norm == t for w, t in zip(words, head)) and _same(words[-1].norm, last)
+
+    def windows(self, n: int) -> list[str]:
+        """The said words in windows of n - 1 (at least 1), n and n + 1 words."""
+        if n not in self._windows:
+            said = self._said
+            self._windows[n] = [
+                " ".join(said[i : i + size])
+                for size in sorted({max(1, n - 1), n, n + 1})
+                for i in range(len(said) - size + 1)
+            ]
+        return self._windows[n]
 
 
-def _has_run(line: list[_Word], tokens: list[str], one_sentence: bool = False) -> bool:
-    return any(_run_at(line, i, tokens, one_sentence) for i in range(len(line)))
-
-
-def _runs(tokens: list[str], own: set[str]):
+def _runs(tokens: list[str], own: frozenset[str]):
     """Each run of two or more of the value's words in a row that says something: it
     neither starts nor ends with a function word, and holds a word of 3 characters or more
     that is not generic and not an own name ("Tata Consultancy", "Rose Garden", not "Pvt
@@ -166,7 +197,7 @@ def _runs(tokens: list[str], own: set[str]):
                 yield run
 
 
-def _distinctive(token: str, own: set[str]) -> bool:
+def _distinctive(token: str, own: frozenset[str]) -> bool:
     return (
         sum(c.isalpha() for c in token) >= _MIN_TOKEN_LETTERS
         and token not in _GENERIC
@@ -174,29 +205,53 @@ def _distinctive(token: str, own: set[str]) -> bool:
     )
 
 
-def _word_leaks(word: _Word, token: str) -> bool:
-    """A distinctive word of the value, said: always when it is not an everyday word;
-    otherwise only when capitalised mid-sentence ("works at Tata", not "Coffee first?")."""
-    return not is_common(token) or (word.capital and not word.initial)
+@dataclass(frozen=True)
+class _Plan:
+    """What `leaks` looks for of one value, worked out once per value and own names (D5)."""
+
+    tokens: tuple[str, ...]
+    runs: tuple[tuple[str, ...], ...]
+    """Rule 2's runs; none for a value written as one word ("@tanvi_bakes")."""
+    distinctive: tuple[tuple[str, bool], ...]
+    """Rule 3's words, each with whether it is an everyday word."""
+    fuzzy: str | None
+    """Rule 4's words, joined; None when there is nothing to compare."""
+    fuzzy_words: int
 
 
-def _fuzzy(line: list[_Word], tokens: list[str], own: set[str], threshold: int) -> bool:
-    """Nearly the value, word for word: the value against each window of the line's words
-    of about as many words. Own names and words of 1 or 2 characters are left out of both,
-    so "Asha K" is never compared with "Asha, kab milenge?". What is left must not be one
-    everyday word: "Flat 4B" is not near every "flat"."""
+@lru_cache(maxsize=4096)
+def _value_plan(raw: str, own: frozenset[str]) -> _Plan | None:
+    """None for a value made only of own names, or of no words."""
+    tokens = _value_words(raw)
+    if not tokens or all(t in own for t in tokens):
+        return None
+    runs, distinctive = (), ()
+    # The value's words as written: "@tanvi_bakes" is one word, "asha.k99" too.
+    if len(raw.split()) > 1:
+        runs = tuple(tuple(run) for run in _runs(tokens, own))
+        distinctive = tuple(
+            (t, is_common(t)) for t in dict.fromkeys(tokens) if _distinctive(t, own)
+        )
+    # Own names and words of 1 or 2 characters are left out, so "Asha K" is never compared
+    # with "Asha, kab milenge?". What is left must not be one everyday word: "Flat 4B" is
+    # not near every "flat".
     kept = [t for t in tokens if t not in own and len(t) > 2]
     value = " ".join(kept)
     if len(value) < _MIN_FUZZY_CHARS or (len(kept) == 1 and is_common(kept[0])):
+        value = None
+    return _Plan(tuple(tokens), runs, distinctive, value, len(kept))
+
+
+def _fuzzy(line: _Line, plan: _Plan, threshold: int) -> bool:
+    """Nearly the value, word for word: the value against each window of the line's words
+    of about as many words, own names and words of 1 or 2 characters left out of both."""
+    if plan.fuzzy is None:
         return False
-    said = [
-        w.norm for w in line if len(w.norm) > 2 and not any(_same(w.norm, o) for o in own)
-    ]
-    for size in {max(1, len(kept) - 1), len(kept), len(kept) + 1}:
-        for i in range(len(said) - size + 1):
-            if fuzz.ratio(value, " ".join(said[i : i + size])) >= threshold:
-                return True
-    return False
+    windows = line.windows(plan.fuzzy_words)
+    found = process.extractOne(
+        plan.fuzzy, windows, scorer=fuzz.ratio, processor=None, score_cutoff=threshold
+    )
+    return found is not None
 
 
 def leaks(
@@ -218,34 +273,41 @@ def leaks(
     `own_names` are the first names the speaker may say, their own and their date's (A31c):
     a value made only of them is skipped. Without them, a first name is a leak.
     """
-    line = _words(text)
-    own = {token for name in own_names for token in _value_words(name)}
+    own = frozenset(token for name in own_names for token in _value_words(name))
+    line: _Line | None = None
     for raw in never_share:
-        tokens = _value_words(raw)
-        if not tokens or all(t in own for t in tokens):
+        plan = _value_plan(raw, own)
+        if plan is None:
             continue
-        if _has_run(line, tokens):
+        line = line or _Line(text, own)
+        if line.has_run(plan.tokens):
             return True
-        # The value's words as written: "@tanvi_bakes" is one word, "asha.k99" too.
-        if len(raw.split()) > 1:
-            if any(_has_run(line, run, one_sentence=True) for run in _runs(tokens, own)):
-                return True
-            if any(
-                _same(word.norm, token) and _word_leaks(word, token)
-                for token in tokens
-                if _distinctive(token, own)
-                for word in line
-            ):
-                return True
-        if _fuzzy(line, tokens, own, threshold):
+        if any(line.has_run(run, one_sentence=True) for run in plan.runs):
+            return True
+        for token, common in plan.distinctive:
+            for i in line.at(token):
+                word = line.words[i]
+                if not common or (word.capital and not word.initial):
+                    return True
+        if _fuzzy(line, plan, threshold):
             return True
     return False
 
 
+@lru_cache(maxsize=4096)
+def _leaks_memo(text: str, never_share: tuple[str, ...], own_names: tuple[str, ...]) -> bool:
+    return leaks(text, never_share, own_names)
+
+
 def mask_never_share[T](
-    text: str, never_share: list[str], placeholder: T, own_names: Iterable[str] = ()
+    text: str, never_share: Iterable[str], placeholder: T, own_names: Iterable[str] = ()
 ) -> str | T:
     """`text`, or `placeholder` if it leaks a value of `never_share`: stored text checked
     again, at read time, against the never-share lists as they are now (item 9). Pass both
-    people's lists, and the two first names as `own_names`."""
-    return placeholder if leaks(text, never_share, own_names) else text
+    people's lists, and the two first names as `own_names`.
+
+    Memoised on the text, the values and the names (D5): a date's stream checks the same
+    turns against the same lists on every wake."""
+    values = tuple(sorted(set(never_share)))
+    names = tuple(sorted({name for name in own_names if name}))
+    return placeholder if _leaks_memo(text, values, names) else text
