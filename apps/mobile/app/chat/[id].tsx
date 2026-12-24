@@ -33,6 +33,7 @@ import {
   type PremiereView,
   type Recap,
 } from '../../src/api/premiere';
+import { AiPersonaBadge } from '../../src/components/AiPersonaBadge';
 import { PersonHeader } from '../../src/components/PersonHeader';
 import { ProfileSafety } from '../../src/components/ProfileSafety';
 import { ReportButton } from '../../src/components/ReportButton';
@@ -188,7 +189,15 @@ export default function Chat() {
     <KeyboardAvoidingView
       style={local.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      {/* Outside the scroll view, so a long thread never takes the badge out of sight. */}
+      {other?.is_synthetic && (
+        <View testID="chat-header" style={local.header}>
+          <Text style={styles.heading}>{name}</Text>
+          <AiPersonaBadge />
+        </View>
+      )}
       <ScrollView
+        testID="thread"
         ref={scroll}
         contentContainerStyle={local.thread}
         keyboardShouldPersistTaps="handled"
@@ -267,6 +276,15 @@ export default function Chat() {
 // No percentage widths: the app renders no "%" anywhere near a person.
 const local = StyleSheet.create({
   screen: { flex: 1 },
+  header: {
+    alignItems: 'center',
+    borderBottomColor: '#ccc',
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
   thread: { gap: 12, padding: 16 },
   note: { color: '#4527a0', fontSize: 12 },
   bubble: { borderRadius: 12, gap: 4, padding: 12 },

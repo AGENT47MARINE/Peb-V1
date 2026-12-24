@@ -130,7 +130,7 @@ test('a persona chat is badged, says it is practice, and its replies can be repo
   });
   await start();
   expect(await screen.findByText('Monsoon fan?')).toBeTruthy();
-  expect(screen.getByText('AI persona')).toBeTruthy();
+  expect(screen.getAllByText('AI persona')).toHaveLength(2); // the fixed header and the profile
   expect(screen.getByText('Practice chat with an AI persona')).toBeTruthy();
   expect(screen.getAllByText('Report this AI message')).toHaveLength(1);
   await press('Report this AI message');
@@ -325,4 +325,28 @@ test('a recap with empty reactions shows its moments and no emoji', async () => 
   const card = within(await screen.findByTestId('recap'));
   expect(card.getByText('Beaches or nothing')).toBeTruthy();
   expect(card.queryByText(/So me|Not me|😂|🥰|😬/u)).toBeNull();
+});
+
+test('a persona stays badged above a long thread, outside what scrolls', async () => {
+  const thread = Array.from({ length: 30 }, (_, i) =>
+    message(i + 1, i % 2 ? 'them' : 'me', `line ${i + 1}`, i % 2 === 1),
+  );
+  open({
+    'GET /chats/4': [200, chat({ other: kabir, is_practice: true })],
+    'GET /chats/4/messages': [200, thread],
+  });
+  await start();
+  await screen.findByText('line 30');
+  const header = within(screen.getByTestId('chat-header'));
+  expect(header.getByText('Kabir')).toBeTruthy();
+  expect(header.getByText('AI persona')).toBeTruthy();
+  expect(within(screen.getByTestId('thread')).queryByTestId('chat-header')).toBeNull();
+  expect(within(screen.getByTestId('thread')).getByText('line 1')).toBeTruthy();
+});
+
+test('a person who is not a persona gets no fixed badge header', async () => {
+  open();
+  await start();
+  await screen.findByText('Ravi');
+  expect(screen.queryByTestId('chat-header')).toBeNull();
 });
