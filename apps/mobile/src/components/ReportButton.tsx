@@ -34,7 +34,7 @@ export function ReportButton({ targetKind, targetId, label = 'Report this AI mes
     <View style={styles.field}>
       <Pressable
         accessibilityRole="button"
-        hitSlop={8}
+        style={styles.touch}
         onPress={() => setStage(stage === 'closed' ? 'choosing' : 'closed')}>
         <Text style={local.link}>{label}</Text>
       </Pressable>

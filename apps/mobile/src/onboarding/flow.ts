@@ -2,7 +2,6 @@
 import { router, type Href } from 'expo-router';
 
 import { api } from '../api/client';
-import { consentStore } from './store';
 
 export const ONBOARDING_STEPS = [
   'consents',
@@ -34,15 +33,19 @@ export function nextStep(current: Step, state: FlowState): Step {
 
 export const go = (step: Step) => router.replace(`/${step}` as Href);
 
-export type Me = { id: number; ai_mode: string; onboarding_step: string | null; onboarding_complete: boolean };
+export type Me = {
+  id: number;
+  ai_mode: string;
+  photo_analysis: boolean;
+  onboarding_step: string | null;
+  onboarding_complete: boolean;
+};
 
 /** `GET /me`, with what the flow needs to know about the user's choices. */
 export async function loadMe(): Promise<{ me: Me; state: FlowState }> {
   const { data: me } = await api.GET('/me');
   if (!me) throw new Error('GET /me failed');
-  const stored = consentStore.getState();
-  const photo_analysis = stored.userId === me.id ? stored.photo_analysis : true;
-  return { me, state: { photo_analysis, ai_mode: me.ai_mode } };
+  return { me, state: { photo_analysis: me.photo_analysis, ai_mode: me.ai_mode } };
 }
 
 /** The screen to open for a user whose furthest finished step is `done`. */

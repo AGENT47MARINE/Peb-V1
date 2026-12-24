@@ -27,7 +27,8 @@ type Props = {
 
 /** Plays a date back line by line, each after a typing indicator. */
 export function TurnPlayer(props: Props) {
-  const { turns, stream, pace = 3500, otherName, otherIsSynthetic, count } = props;
+  const { turns, stream, pace = 3500, otherIsSynthetic, count } = props;
+  const otherName = props.otherName || 'Someone';
   const [shown, setShown] = useState(0);
   const [typing, setTyping] = useState(false);
   const lastAt = useRef(0);
@@ -72,9 +73,15 @@ export function TurnPlayer(props: Props) {
             <Pressable
               style={[styles.line, own ? styles.own : styles.other]}
               accessibilityHint={
-                own && props.onLongPressOwnLine ? "Long press to say that's not you" : undefined
+                own && props.onLongPressOwnLine
+                  ? "Long press to say that's not you"
+                  : props.onPressLine && !turn.withheld
+                    ? 'Tap to react'
+                    : undefined
               }
-              onPress={props.onPressLine && (() => props.onPressLine?.(turn))}
+              onPress={
+                props.onPressLine && !turn.withheld ? () => props.onPressLine?.(turn) : undefined
+              }
               onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
               <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
               {!own && otherIsSynthetic && <AiPersonaBadge />}

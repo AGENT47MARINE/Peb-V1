@@ -35,7 +35,7 @@ export function ReactionBar({ own, reactions, open, busy, onReact }: Props) {
           <Text key={reaction.id}>{`You: ${REACTIONS[reaction.kind]}`}</Text>
         ) : (
           <View key={reaction.id} style={styles.row}>
-            <Text>{`${reaction.them.first_name}: ${REACTIONS[reaction.kind]}`}</Text>
+            <Text>{`${reaction.them.first_name || 'Someone'}: ${REACTIONS[reaction.kind]}`}</Text>
             {reaction.them.is_synthetic && <AiPersonaBadge />}
           </View>
         ),

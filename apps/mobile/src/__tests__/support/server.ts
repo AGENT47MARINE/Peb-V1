@@ -25,6 +25,7 @@ export const me = (over: object = {}): Reply => [
     first_name: 'Asha',
     ai_mode: 'scout',
     watch_together: true,
+    photo_analysis: true,
     onboarding_step: null,
     onboarding_complete: false,
     ...over,

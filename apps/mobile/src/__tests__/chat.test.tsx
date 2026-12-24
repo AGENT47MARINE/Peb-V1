@@ -130,7 +130,7 @@ test('a persona chat is badged, says it is practice, and its replies can be repo
   });
   await start();
   expect(await screen.findByText('Monsoon fan?')).toBeTruthy();
-  expect(screen.getByText('AI persona')).toBeTruthy();
+  expect(screen.getAllByText('AI persona')).toHaveLength(2); // the fixed header and the profile
   expect(screen.getByText('Practice chat with an AI persona')).toBeTruthy();
   expect(screen.getAllByText('Report this AI message')).toHaveLength(1);
   await press('Report this AI message');
@@ -170,7 +170,7 @@ test('the ready premiere card opens the premiere, and the recap follows a viewin
   await wait(11_000);
   const card = within(await screen.findByTestId('recap'));
   expect(card.getByText('Window or aisle?')).toBeTruthy();
-  expect(card.getByText('Report this AI message')).toBeTruthy();
+  expect(card.getAllByText('Report this AI message')).toHaveLength(2); // a moment, the question
   noPercentages('weekend trip');
 
   await press('Your agents went on a date: Planning a weekend trip');
@@ -309,4 +309,102 @@ test('a closed chat can still block and report, but not unmatch', async () => {
   expect(screen.getByText('Block')).toBeTruthy();
   expect(screen.getByText('Report profile')).toBeTruthy();
   expect(screen.queryByText('Unmatch')).toBeNull();
+});
+
+test('a recap with empty reactions shows its moments and no emoji', async () => {
+  open({
+    'GET /chats': [200, [summary({ premiere: { date_id: 90, status: 'ready', title: 'x' } })]],
+    'GET /premieres/90': [200, premiere()],
+    'GET /premieres/90/recap': [
+      200,
+      { ...recap, moments: [{ ...recap.moments[0], reactions: {} }] },
+    ],
+    'POST /premieres/90/solo': [200, { turns, line_seconds: 3.5 }],
+  });
+  await start();
+  const card = within(await screen.findByTestId('recap'));
+  expect(card.getByText('Beaches or nothing')).toBeTruthy();
+  expect(card.queryByText(/So me|Not me|😂|🥰|😬/u)).toBeNull();
+});
+
+test('a persona stays badged above a long thread, outside what scrolls', async () => {
+  const thread = Array.from({ length: 30 }, (_, i) =>
+    message(i + 1, i % 2 ? 'them' : 'me', `line ${i + 1}`, i % 2 === 1),
+  );
+  open({
+    'GET /chats/4': [200, chat({ other: kabir, is_practice: true })],
+    'GET /chats/4/messages': [200, thread],
+  });
+  await start();
+  await screen.findByText('line 30');
+  const header = within(screen.getByTestId('chat-header'));
+  expect(header.getByText('Kabir')).toBeTruthy();
+  expect(header.getByText('AI persona')).toBeTruthy();
+  expect(within(screen.getByTestId('thread')).queryByTestId('chat-header')).toBeNull();
+  expect(within(screen.getByTestId('thread')).getByText('line 1')).toBeTruthy();
+});
+
+test('a person who is not a persona gets no fixed badge header', async () => {
+  open();
+  await start();
+  await screen.findByText('Ravi');
+  expect(screen.queryByTestId('chat-header')).toBeNull();
+});
+
+test('the icebreaker can be reported as part of its trailer', async () => {
+  open({
+    'GET /chats/4': [200, chat({ trailer_id: 41 })],
+    'POST /reports': [201, { id: 1 }],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Report this AI message'));
+  await press('Made something up');
+  await expect(bodyOf('POST /reports')).resolves.toEqual({
+    target_kind: 'trailer',
+    target_id: 41,
+    reason: 'Made something up',
+  });
+});
+
+test('an icebreaker with no trailer has nothing to report', async () => {
+  open({ 'GET /chats/4': [200, chat({ trailer_id: null })] });
+  await start();
+  await screen.findByText('Did the kite come down?');
+  expect(screen.queryByText('Report this AI message')).toBeNull();
+});
+
+test('a persona preview line in the chat list can be reported without opening the chat', async () => {
+  serve({
+    'GET /chats': [
+      200,
+      [
+        summary({ chat_id: 5, other: kabir, last_message: message(2, 'them', 'Monsoon fan?', true) }),
+        summary({ last_message: message(1, 'them', 'See you') }),
+      ],
+    ],
+    'POST /reports': [201, { id: 1 }],
+  });
+  await start('/chats');
+  await screen.findByText('Monsoon fan?');
+  expect(screen.getAllByText('Report this AI message')).toHaveLength(1);
+  await press('Report this AI message');
+  await press('Made something up');
+  await expect(bodyOf('POST /reports')).resolves.toEqual({
+    target_kind: 'persona_reply',
+    target_id: 2,
+    reason: 'Made something up',
+  });
+  expect(screen).toHavePathname('/chats');
+});
+
+test('a premiere that is not found is not asked for again', async () => {
+  open({
+    'GET /chats': [200, [summary({ premiere: { date_id: 90, status: 'ready', title: 'x' } })]],
+    'GET /premieres/90': [404, {}],
+  });
+  await start();
+  await screen.findByText('Did the kite come down?');
+  await wait(60_000);
+  expect(requests().filter((r) => r === 'GET /premieres/90')).toHaveLength(1);
+  expect(screen.queryByText(/Your agents/)).toBeNull();
 });

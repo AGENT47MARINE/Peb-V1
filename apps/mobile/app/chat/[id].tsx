@@ -33,6 +33,7 @@ import {
   type PremiereView,
   type Recap,
 } from '../../src/api/premiere';
+import { AiPersonaBadge } from '../../src/components/AiPersonaBadge';
 import { PersonHeader } from '../../src/components/PersonHeader';
 import { ProfileSafety } from '../../src/components/ProfileSafety';
 import { ReportButton } from '../../src/components/ReportButton';
@@ -71,6 +72,7 @@ export default function Chat() {
   const last = useRef(0);
   // A closed or missing chat changes no more, so there is nothing left to ask for.
   const over = useRef(false);
+  const premiereOver = useRef(false); // the server does not know the premiere
   const lines = useRef<{ dateId: number; turns: Turn[] } | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const { busy, failure, submit } = useSubmit();
@@ -96,7 +98,7 @@ export default function Chat() {
   }, [id]);
 
   const loadPremiere = useCallback(async () => {
-    if (over.current) return;
+    if (over.current || premiereOver.current) return;
     try {
       const listed = (await getChats()).find((c) => c.chat_id === id)?.premiere;
       if (!listed || listed.status === 'unavailable') return setPremiere(null);
@@ -118,7 +120,10 @@ export default function Chat() {
       }
       setPremiere({ dateId, view, recap, turns });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 410) setPremiere(null);
+      if (error instanceof ApiError && error.status === 404) premiereOver.current = true;
+      if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
+        setPremiere(null);
+      }
       // Otherwise offline: the card stays as it was.
     }
   }, [id]);
@@ -180,7 +185,7 @@ export default function Chat() {
   }
 
   const other = chat?.other;
-  const name = other?.first_name ?? 'this person';
+  const name = other?.first_name || 'Someone';
   const open = chat?.status === 'open';
   const suggest = open && chat.icebreaker && messages.every((m) => m.sender !== 'me');
 
@@ -188,7 +193,15 @@ export default function Chat() {
     <KeyboardAvoidingView
       style={local.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      {/* Outside the scroll view, so a long thread never takes the badge out of sight. */}
+      {other?.is_synthetic && (
+        <View testID="chat-header" style={local.header}>
+          <Text style={styles.heading}>{name}</Text>
+          <AiPersonaBadge />
+        </View>
+      )}
       <ScrollView
+        testID="thread"
         ref={scroll}
         contentContainerStyle={local.thread}
         keyboardShouldPersistTaps="handled"
@@ -219,7 +232,12 @@ export default function Chat() {
               </Text>
             </Pressable>
             {premiere.recap && (
-              <RecapCard recap={premiere.recap} turns={premiere.turns} them={premiere.view.them} />
+              <RecapCard
+                recap={premiere.recap}
+                dateId={premiere.dateId}
+                turns={premiere.turns}
+                them={premiere.view.them}
+              />
             )}
           </>
         )}
@@ -236,14 +254,21 @@ export default function Chat() {
       {open && (
         <View style={local.composer}>
           {suggest && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityHint="Puts it in the message box"
-              style={local.suggestion}
-              onPress={() => setDraft(chat.icebreaker!)}>
-              <Text style={local.note}>Suggested first message</Text>
-              <Text>{chat.icebreaker}</Text>
-            </Pressable>
+            // The report link sits beside the suggestion: inside it, a screen reader could
+            // not reach it.
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityHint="Puts it in the message box"
+                style={local.suggestion}
+                onPress={() => setDraft(chat.icebreaker!)}>
+                <Text style={local.note}>Suggested first message</Text>
+                <Text>{chat.icebreaker}</Text>
+              </Pressable>
+              {chat.trailer_id != null && (
+                <ReportButton targetKind="trailer" targetId={chat.trailer_id} />
+              )}
+            </View>
           )}
           <ErrorText>{failure?.message}</ErrorText>
           <View style={local.entry}>
@@ -267,6 +292,15 @@ export default function Chat() {
 // No percentage widths: the app renders no "%" anywhere near a person.
 const local = StyleSheet.create({
   screen: { flex: 1 },
+  header: {
+    alignItems: 'center',
+    borderBottomColor: '#ccc',
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
   thread: { gap: 12, padding: 16 },
   note: { color: '#4527a0', fontSize: 12 },
   bubble: { borderRadius: 12, gap: 4, padding: 12 },

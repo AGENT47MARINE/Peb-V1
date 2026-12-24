@@ -149,8 +149,8 @@ test('solo: paced on the phone, reactions wait for their line, then the recap', 
   const card = within(screen.getByTestId('recap'));
   expect(card.getByText('AI persona')).toBeTruthy();
   expect(card.getByText('🥰')).toBeTruthy(); // which reactions, never how many
-  expect(card.getByText('Report this AI message')).toBeTruthy();
-  expect(screen.getAllByText('Report this AI message')).toHaveLength(4);
+  expect(card.getAllByText('Report this AI message')).toHaveLength(2); // a moment, the question
+  expect(screen.getAllByText('Report this AI message')).toHaveLength(5); // 3 lines, moment, question
   expect(shownText(screen.toJSON())).not.toMatch(/🥰 ?\d/);
   noPercentages();
 });
@@ -344,4 +344,67 @@ test('a recap that could not be saved is asked for again', async () => {
   down = false;
   await wait(6_000);
   expect(screen.getByTestId('recap')).toBeTruthy();
+});
+
+test('a recap read racing `finished` does not overwrite the full one', async () => {
+  let saved = false;
+  const later = <T,>(ms: number, reply: T) => new Promise<T>((done) => setTimeout(done, ms, reply));
+  // As the server does: until the caller's `finished` is saved, moments carry no reactions.
+  const unread = { ...recap, moments: [{ ...recap.moments[0], reactions: {} }] };
+  ready(undefined, {
+    'POST /premieres/90/finished': () =>
+      later(1_000, null).then(() => {
+        saved = true;
+        return [200, recap];
+      }),
+    'GET /premieres/90/recap': () => {
+      const body = saved ? recap : unread; // read when asked, delivered late
+      return later(3_000, [200, body] as [number, unknown]);
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(20_000);
+  expect(within(screen.getByTestId('recap')).getByText('🥰')).toBeTruthy();
+});
+
+test.each([404, 410])('`finished` refused with %s is not sent again', async (status) => {
+  ready(undefined, {
+    'POST /premieres/90/finished': [status, {}],
+    'GET /premieres/90/recap': [status, {}],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(30_000);
+  expect(screen.getByText('This premiere is no longer available')).toBeTruthy();
+  expect(count('POST /premieres/90/finished')).toBe(1);
+});
+
+test('the question to ask in person can be reported, as the recap of this date', async () => {
+  ready(undefined, { 'POST /reports': [201, { id: 1 }] });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(12_000);
+  const ask = within(screen.getByTestId('ask-in-person'));
+  await fireEvent.press(ask.getByText('Report this AI message'));
+  await fireEvent.press(ask.getByText('Made something up'));
+  await expect(bodyOf('POST /reports')).resolves.toEqual({
+    target_kind: 'recap',
+    target_id: 90,
+    reason: 'Made something up',
+  });
+});
+
+test('a withheld line has no reactions to give or show', async () => {
+  const lines = [turns[0], { ...turns[1], text: 'This line was withheld', withheld: true }];
+  ready(undefined, {
+    'POST /premieres/90/solo': [200, { turns: lines, line_seconds: 3.5 }],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(8_000);
+  await fireEvent.press(line(1).getByText('This line was withheld'));
+  expect(line(1).queryByText('😂')).toBeNull();
+  await fireEvent.press(line(0).getByText('Mountains, obviously'));
+  expect(line(0).getByText('😂')).toBeTruthy();
 });

@@ -5,6 +5,29 @@ import { authStore } from '../auth/store';
 import type { paths } from './schema';
 
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+if (__DEV__ && !process.env.EXPO_PUBLIC_API_URL) {
+  // On a phone, localhost is the phone itself.
+  console.warn(
+    `EXPO_PUBLIC_API_URL is not set, so the app asks ${API_URL}. ` +
+      'Set it in apps/mobile/.env, then run `npx expo start -c`.',
+  );
+}
+
+const TIMEOUT_MS = 15_000;
+/** A photo is large, and is screened before the reply. */
+const UPLOAD_TIMEOUT_MS = 60_000;
+
+/** `fetch` that gives up, so no screen waits for ever on a laptop that has gone quiet. */
+async function timedFetch(request: Request) {
+  const upload = request.method === 'POST' && request.url.endsWith('-photos');
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), upload ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
+  try {
+    return await fetch(request, { signal: abort.signal }); // looked up per call, not at import
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const bearer = () => `Bearer ${authStore.getState().token}`;
 
@@ -27,7 +50,7 @@ const session: Middleware = {
 
 export const api = createClient<paths>({
   baseUrl: API_URL,
-  fetch: (request) => fetch(request), // looked up per call, not captured at import
+  fetch: timedFetch,
 });
 api.use(session);
 

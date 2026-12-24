@@ -30,6 +30,8 @@ export type ChatSummary = {
 
 export type ChatView = {
   icebreaker: string | null;
+  /** The trailer the icebreaker came from, which a report names. */
+  trailer_id: number | null;
   status: 'open' | 'closed';
   other: Other;
   is_practice: boolean;

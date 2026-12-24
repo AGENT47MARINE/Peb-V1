@@ -11,12 +11,14 @@ import { REACTIONS } from './ReactionBar';
 
 type Props = {
   recap: Recap;
+  /** The premiere's date id: what a report of the question names. */
+  dateId: number;
   /** The premiere's lines: they say whose agent spoke, and what a report names. */
   turns: Turn[];
   them: Them;
 };
 
-export function RecapCard({ recap, turns, them }: Props) {
+export function RecapCard({ recap, dateId, turns, them }: Props) {
   return (
     <View testID="recap" style={card.box}>
       <Heading>Your moments</Heading>
@@ -26,7 +28,7 @@ export function RecapCard({ recap, turns, them }: Props) {
         const kinds = Object.keys(moment.reactions) as ReactionKind[];
         return (
           <View key={moment.turn_idx} style={local.moment}>
-            <Text style={local.speaker}>{moment.speaker_name}</Text>
+            <Text style={local.speaker}>{moment.speaker_name || 'Someone'}</Text>
             {theirs && them.is_synthetic && <AiPersonaBadge />}
             <Text style={card.line}>{moment.text}</Text>
             {kinds.length > 0 && (
@@ -41,10 +43,11 @@ export function RecapCard({ recap, turns, them }: Props) {
         );
       })}
       {recap.ask_in_person !== null && (
-        <>
+        <View testID="ask-in-person" style={local.moment}>
           <Heading>Ask them in person</Heading>
           <Text>{recap.ask_in_person}</Text>
-        </>
+          <ReportButton targetKind="recap" targetId={dateId} />
+        </View>
       )}
     </View>
   );
