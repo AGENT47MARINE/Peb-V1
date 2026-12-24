@@ -187,15 +187,17 @@ _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
 
 # Emails with " at " for "@" (C3). The local part must not be an everyday word, and the
 # host must be a mail provider or hold a spelled-out "dot".
-_SPELLED_EMAILS = [
-    # "karan dot mehta at gmail dot com", "neha [at] gmail [dot] com"
-    re.compile(
-        rf"(?i:(?P<local>[\w+-]+(?:{_DOT}[\w+-]+|\.[\w+-]+)*){_AT}[\w-]+(?:{_DOT}[\w-]+)*"
-        rf"{_DOT}{_MAIL_TLDS})\b"
-    ),
-    # "ravi at gmail.com"; not "Meet me at live.music"
-    re.compile(rf"(?i:(?P<local>[\w.+-]+){_AT}{_MAIL_HOSTS}(?:\.{_MAIL_TLDS})+)\b"),
-]
+# "karan dot mehta at gmail dot com", "neha [at] gmail [dot] com"
+_SPELLED_OUT = re.compile(
+    rf"(?i:(?P<local>[\w+-]+(?:{_DOT}[\w+-]+|\.[\w+-]+)*){_AT}[\w-]+(?:{_DOT}[\w-]+)*"
+    rf"{_DOT}{_MAIL_TLDS})\b"
+)
+# "ravi at gmail.com"; not "Meet me at live.music"
+_AT_HOST = re.compile(rf"(?i:(?P<local>[\w.+-]+){_AT}{_MAIL_HOSTS}(?:\.{_MAIL_TLDS})+)\b")
+_SPELLED_EMAILS = [_SPELLED_OUT, _AT_HOST]
+_MIN_AT_HOST_LETTERS = 4
+"""Letters the mail name of "ravi at gmail.com" needs when it has no digit, "_" or ".":
+not "My brother is at Yahoo.com" or "Dad was at Hotmail.com" (D6)."""
 _NOT_LOCAL = frozenset("i me us him her them you it".split())
 """Short words that are no mail name: "write to me at gmail dot com"."""
 # A mail provider's own site names nobody: "I work at Outlook.com".
@@ -209,7 +211,11 @@ def _spelled_emails(text: str):
         pos = 0
         while m := pattern.search(text, pos):
             local = m["local"]
-            if is_common(local) or local.casefold() in _NOT_LOCAL:
+            letters = sum(c.isalpha() for c in local)
+            short = pattern is _AT_HOST and not (
+                re.search(r"[\d_.]", local) or letters >= _MIN_AT_HOST_LETTERS
+            )
+            if is_common(local) or local.casefold() in _NOT_LOCAL or short:
                 pos = m.end("local")  # an email may still start after it
                 continue
             yield m.start(), m.end()

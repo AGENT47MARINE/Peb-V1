@@ -69,8 +69,17 @@ _ABBREVIATIONS = frozenset("st dr mr mrs ms prof mt sr jr smt shri".split())
 """A full stop after one of these, or after an initial, does not end a sentence."""
 _SENTENCE_END = frozenset("!?\n\u2026")
 """Marks that end a sentence; a full stop does too, bar the cases in `_ABBREVIATIONS`."""
-_OPEN_QUOTES = frozenset("\"'\u201c\u2018\u00ab")
+_OPEN_QUOTES = frozenset("\u201c\u2018\u00ab")
+"""Quote marks that only ever open a quote."""
+_STRAIGHT_QUOTES = frozenset("\"'")
+"""Quote marks that open a quote only right before a word, after a space, a bracket or the
+start; right after a word they close one: 'He said "hi" Coffee then' (D6)."""
+_BEFORE_A_QUOTE = frozenset("([{")
 _APOSTROPHES = "'\u2019"
+_INSIDE_A_PHRASE = _FUNCTION_WORDS | frozenset(
+    "my our your his her their its this that these those some every no near into".split()
+)
+"""Words after which an emoji sits inside a phrase and ends no sentence: "at the 🌳 Park"."""
 
 
 @dataclass(frozen=True)
@@ -80,14 +89,46 @@ class _Word:
     capital: bool
     """Written with a capital first letter."""
     initial: bool
-    """First in its sentence: at the start, or after ".", "!", "?", a line break or an
-    opening quote."""
+    """First in its sentence: at the start, or after ".", "!", "?", a line break, an emoji
+    that ends a sentence (see `_emoji_ends`) or an opening quote."""
     sentence: int
 
 
 def _is_word_char(c: str) -> bool:
-    # Marks too, so that Devanagari vowel signs stay inside their word.
+    # Marks too, so that Devanagari vowel signs stay inside their word; but not the marks
+    # that dress an emoji ("\u2764\ufe0f", the keycap of "1\ufe0f\u20e3").
+    if "\ufe00" <= c <= "\ufe0f" or c == "\u20e3":
+        return False
     return c.isalnum() or c == "_" or c in _APOSTROPHES or unicodedata.category(c)[0] == "M"
+
+
+def _emoji_ends(gap: str, before: str | None, word: str) -> bool:
+    """Whether an emoji between two words ends a sentence (D6): a capital follows it, and
+    it does not sit inside a phrase. "haha \U0001F602 Coffee first?" starts a sentence at
+    "Coffee"; "at the \U0001F333 Park" and "my \u2615 Coffee" do not. An emoji after ".",
+    "!", "?" or at a line start needs no rule: those start a sentence already."""
+    return (
+        before is not None
+        and word[0].isupper()
+        and before not in _INSIDE_A_PHRASE
+        and any(unicodedata.category(c) == "So" for c in gap)
+    )
+
+
+def _opens_quote(run: str, gap: str, first: bool) -> bool:
+    """Whether an opening quote mark stands right before the word: "\u201c", "\u2018" or
+    "\u00ab" anywhere since the word before, or a straight one right before the word after
+    a space, a bracket or the start. A closing quote opens nothing (D6). `first`: no word
+    comes before."""
+    if any(c in _OPEN_QUOTES for c in gap):
+        return True
+    if run[0] == "'":  # an apostrophe is a word character, so it leads the run
+        before = gap[-1:]
+    elif gap[-1:] in _STRAIGHT_QUOTES:
+        before = gap[-2:-1]
+    else:
+        return False
+    return first if not before else before.isspace() or before in _BEFORE_A_QUOTE
 
 
 def _spans(text: str):
@@ -114,12 +155,15 @@ def _words(text: str) -> list[_Word]:
         if not word:
             continue
         gap, after = text[after:start], end
-        ends = any(c in _SENTENCE_END for c in gap) or (
-            "." in gap and not (words and _abbreviation(words[-1].norm))
+        before = words[-1].norm if words else None
+        ends = (
+            any(c in _SENTENCE_END for c in gap)
+            or ("." in gap and not (before is not None and _abbreviation(before)))
+            or _emoji_ends(gap, before, word)
         )
         if words and ends:
             sentence += 1
-        quoted = run[0] in _APOSTROPHES or any(c in _OPEN_QUOTES for c in gap)
+        quoted = _opens_quote(run, gap, not words)
         norm = word.lower().replace("'", "").replace("\u2019", "")
         words.append(_Word(norm, word[0].isupper(), not words or ends or quoted, sentence))
     return words

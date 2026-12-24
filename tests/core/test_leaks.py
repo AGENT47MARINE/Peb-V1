@@ -181,3 +181,52 @@ def test_a_values_words_are_worked_out_once_per_call_not_once_per_word(monkeypat
         assert sorted(calls) == sorted(VALUES)
         assert not leaks(line + " Chai again?", VALUES)  # the next call reuses them
         assert sorted(calls) == sorted(VALUES)
+
+
+# --- sentence starts after an emoji and a quote (D6) ---
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "haha \U0001F602 Coffee first?",
+        "lol. \U0001F602 Coffee first?",
+        "\U0001F602 Coffee first?",
+        "ok \U0001F602\nCoffee first?",
+        "Best day ever \u2764\ufe0f Coffee tomorrow?",
+        "so tired \U0001F634\U0001F634 Coffee first?",
+        # An opening quote, straight or curly.
+        'He said "Coffee first"',
+        "He said \u201cCoffee first\u201d",
+        "He said 'Coffee first'",
+        'He said, "Coffee first."',
+    ],
+)
+def test_a_sentence_starts_after_an_emoji_that_ends_one_or_an_opening_quote(line):
+    assert not leaks(line, ["Blue Tokai Coffee"])
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        # An emoji inside a phrase does not start a sentence.
+        ("We met at the \U0001F333 Park gate", ADDRESS),
+        ("I had my \u2615 Coffee at noon", "Blue Tokai Coffee"),
+        ("Lunch at \U0001F60B Garden today", "Rose Garden Apartments"),
+        # A closing quote does not either.
+        ('He said "hi" Coffee then', "Blue Tokai Coffee"),
+        ("He said 'hi' Coffee then", "Blue Tokai Coffee"),
+        ("He said \u201chi\u201d Coffee then", "Blue Tokai Coffee"),
+        ('We said "yes" Garden it is', "Rose Garden Apartments"),
+    ],
+)
+def test_an_emoji_mid_sentence_or_a_closing_quote_starts_no_sentence(line, value):
+    assert leaks(line, [value])
+
+
+def test_an_emoji_with_a_variation_selector_is_no_word():
+    from pebblin_core.guards.output import _words
+
+    assert [w.norm for w in _words("Rose \u2764\ufe0f Garden 1\ufe0f\u20e3")] == [
+        "rose", "garden", "1",
+    ]

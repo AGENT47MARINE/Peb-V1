@@ -607,6 +607,10 @@ def test_ordinary_sentences_stay_clean(text):
         "write to me at gmail dot com",
         "contact at gmail dot com",
         "I work at gmail.com, the commute is fine",
+        # D6: "at host" needs a mail name of 4 letters, or one with a digit, "_" or ".".
+        "My brother is at Yahoo.com",
+        "Dad was at Hotmail.com",
+        "Mom is at gmail.com all day",
     ],
 )
 def test_contact_false_positives_are_not_detected(text):
@@ -625,6 +629,10 @@ def test_contact_false_positives_are_not_detected(text):
         ("insta pe bahut_active", ("handle", "bahut_active")),
         ("ravi dot k at outlook dot com", ("email", "ravi dot k at outlook dot com")),
         ("neha at outlook.com", ("email", "neha at outlook.com")),
+        ("r.k at yahoo.com", ("email", "r.k at yahoo.com")),
+        ("raj_1 at gmail.com", ("email", "raj_1 at gmail.com")),
+        ("ab12 at hotmail.com", ("email", "ab12 at hotmail.com")),
+        ("ravi at gmail.com", ("email", "ravi at gmail.com")),
     ],
 )
 def test_contacts_near_the_false_positives_are_still_found(text, expected):
