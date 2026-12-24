@@ -54,6 +54,7 @@ class Me(BaseModel):
     first_name: str | None
     ai_mode: str
     watch_together: bool
+    photo_analysis: bool
     onboarding_step: str | None
     onboarding_complete: bool
 
@@ -62,8 +63,9 @@ class Me(BaseModel):
 async def me(user: CurrentUser, conn: Conn) -> Me:
     async with conn.cursor(row_factory=class_row(Me)) as cur:
         await cur.execute(
-            "SELECT id, username, first_name, ai_mode, watch_together, onboarding_step, "
-            "onboarding_complete FROM users WHERE id = %s",
+            "SELECT id, username, first_name, ai_mode, watch_together, "
+            "coalesce((consents->>'photo_analysis')::boolean, false) AS photo_analysis, "
+            "onboarding_step, onboarding_complete FROM users WHERE id = %s",
             (user.id,),
         )
         return await cur.fetchone()

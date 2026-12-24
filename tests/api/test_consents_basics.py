@@ -70,6 +70,17 @@ async def test_consents_are_stored(client, db, token):
     assert await step(client, token) == "consents"
 
 
+async def test_me_says_whether_photo_analysis_is_on(client, db, token):
+    async def seen() -> bool:
+        return (await client.get("/me", headers=auth(token))).json()["photo_analysis"]
+
+    assert await seen() is False  # not asked yet
+    for on in (True, False):
+        body = {"photo_analysis": on, "ai_mode": "scout", "watch_together": True}
+        (await client.put("/me/consents", json=body, headers=auth(token))).raise_for_status()
+        assert await seen() is on
+
+
 async def test_watch_together_forced_off_when_ai_off(client, db, token):
     response = await put(client, token, "consents", {**CONSENTS, "ai_mode": "off"})
     assert response.json() == {**CONSENTS, "ai_mode": "off", "watch_together": False}

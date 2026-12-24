@@ -1,0 +1,185 @@
+import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import { router } from 'expo-router';
+import { Alert, type AlertButton } from 'react-native';
+
+import { authStore } from '../auth/store';
+import { consentStore } from '../onboarding/store';
+import { bodyOf, me, requests, serve, useFakeServer } from './support/server';
+
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async () => null),
+  setItemAsync: jest.fn(async () => {}),
+  deleteItemAsync: jest.fn(async () => {}),
+}));
+jest.mock('../realtime/events', () => ({
+  startRealtime: jest.fn(() => jest.fn()),
+  onActivity: jest.fn(() => jest.fn()),
+}));
+
+useFakeServer();
+let buttons: AlertButton[];
+let alert: jest.SpyInstance;
+beforeEach(() => {
+  authStore.getState().signIn('t1');
+  consentStore.setState({ userId: null, photo_analysis: true });
+  buttons = [];
+  alert = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, b) => void (buttons = b ?? []));
+});
+afterEach(() => alert.mockRestore());
+
+/** `/me` and `/me/consents` over one set of choices, as the server keeps them. */
+function account(over: object = {}) {
+  let choices = { ai_mode: 'scout', watch_together: true, photo_analysis: true, ...over };
+  serve({
+    'GET /me': () => me(choices),
+    'PUT /me/consents': async (request) => {
+      choices = await request.json();
+      if (choices.ai_mode === 'off') choices = { ...choices, watch_together: false };
+      return [200, choices];
+    },
+  });
+}
+
+async function open() {
+  await renderRouter('./app', { initialUrl: '/profile' });
+  await screen.findByText('AI dates');
+}
+const press = (testID: string) => fireEvent.press(screen.getByTestId(testID));
+const sent = () => requests().filter((r) => r === 'PUT /me/consents');
+const selected = (testID: string) => screen.getByTestId(testID).props.accessibilityState.selected;
+
+test('photo analysis off asks before deleting', async () => {
+  account();
+  await open();
+  await press('photo-off');
+  expect(alert).toHaveBeenCalledWith(
+    expect.any(String),
+    'This deletes your interest photos and the tags that came from them.',
+    expect.any(Array),
+  );
+  expect(buttons.map((b) => b.text)).toEqual(['Cancel', 'Delete']);
+  expect(sent()).toEqual([]);
+  await act(async () => buttons[0].onPress?.());
+  expect(sent()).toEqual([]);
+  expect(selected('photo-on')).toBe(true);
+
+  await press('photo-off');
+  await act(async () => buttons[1].onPress!());
+  await waitFor(() => expect(selected('photo-off')).toBe(true));
+  await expect(bodyOf('PUT /me/consents')).resolves.toEqual({
+    photo_analysis: false,
+    ai_mode: 'scout',
+    watch_together: true,
+  });
+  expect(consentStore.getState()).toMatchObject({ userId: 1, photo_analysis: false });
+});
+
+test('photo analysis on needs no confirmation', async () => {
+  account({ photo_analysis: false });
+  await open();
+  await press('photo-on');
+  await waitFor(() => expect(selected('photo-on')).toBe(true));
+  expect(alert).not.toHaveBeenCalled();
+});
+
+test('Off hides Watch together and the practice date', async () => {
+  account();
+  await open();
+  expect(screen.getByText('Redo the practice date')).toBeTruthy();
+  await press('mode-off');
+  await waitFor(() => expect(screen.queryByText('Watch together')).toBeNull());
+  expect(screen.queryByText('Redo the practice date')).toBeNull();
+  await expect(bodyOf('PUT /me/consents')).resolves.toEqual({
+    photo_analysis: true,
+    ai_mode: 'off',
+    watch_together: true,
+  });
+});
+
+test('Watch together can be switched off', async () => {
+  account({ ai_mode: 'ask' });
+  await open();
+  await press('watch-off');
+  await waitFor(() => expect(selected('watch-off')).toBe(true));
+  await expect(bodyOf('PUT /me/consents')).resolves.toEqual({
+    photo_analysis: true,
+    ai_mode: 'ask',
+    watch_together: false,
+  });
+});
+
+test('a refused change shows why and keeps the old choice', async () => {
+  account();
+  serve({ 'PUT /me/consents': [409, { detail: 'Not now' }] });
+  await open();
+  await press('mode-ask');
+  expect(await screen.findByText('Not now')).toBeTruthy();
+  expect(selected('mode-scout')).toBe(true);
+});
+
+test('the practice date can be redone, or left', async () => {
+  account();
+  serve({ 'GET /practice/personas': [200, []] });
+  await open();
+  await fireEvent.press(screen.getByText('Redo the practice date'));
+  await waitFor(() => expect(screen).toHavePathname('/practice'));
+  await fireEvent.press(await screen.findByText('Back to profile'));
+  await waitFor(() => expect(screen).toHavePathname('/profile'));
+});
+
+test('the date card is shown on request, and its style notes can be deleted', async () => {
+  account();
+  let notes = ['Keep it short'];
+  serve({
+    'GET /me/date-card': () => [
+      200,
+      {
+        first_name: 'Asha', age_band: '25–29', region: 'Mumbai', interests: [], prompts: [],
+        quickfire: [], pet_peeves: [], hot_takes: [], dealbreakers: {}, topics: {},
+        style_summary: '', style_notes: notes, version: 1, hash: 'h',
+      },
+    ],
+    'DELETE /me/style-notes/0': () => {
+      notes = [];
+      return [204];
+    },
+  });
+  await open();
+  expect(requests()).not.toContain('GET /me/date-card');
+  await fireEvent.press(screen.getByText('View your date card'));
+  await screen.findByText('Keep it short');
+  await press('delete-note-0');
+  await waitFor(() => expect(screen.queryByText('Keep it short')).toBeNull());
+  expect(screen.getByText('None yet.')).toBeTruthy();
+  expect(requests()).not.toContain('POST /me/date-card/build');
+  expect(screen.queryByText('Confirm')).toBeNull();
+});
+
+test('a redone practice date ends back on the drop', async () => {
+  account();
+  serve({
+    'GET /me': me({ onboarding_step: 'date-card', onboarding_complete: true }),
+    'GET /practice/personas': [200, []],
+    'POST /me/date-card/build': [202, null],
+    'GET /me/date-card': [
+      200,
+      {
+        first_name: 'Asha', age_band: '25–29', region: 'Mumbai', interests: [], prompts: [],
+        quickfire: [], pet_peeves: [], hot_takes: [], dealbreakers: {}, topics: {},
+        style_summary: '', style_notes: [], version: 1, hash: 'h',
+      },
+    ],
+    'POST /me/date-card/confirm': [204],
+    'GET /drop': [200, { items: [], empty_reason: 'Nothing today', preparing_eta_min: null }],
+  });
+  // As a finished user arrives: the home route sends them on to the drop.
+  await renderRouter('./app', { initialUrl: '/' });
+  await waitFor(() => expect(screen).toHavePathname('/drop'));
+  await act(async () => router.navigate('/profile'));
+  await fireEvent.press(await screen.findByText('Redo the practice date'));
+  await waitFor(() => expect(screen).toHavePathname('/practice'));
+  // The practice screen's Continue leads here.
+  await act(async () => router.replace('/date-card'));
+  await fireEvent.press(await screen.findByText('Confirm'));
+  await waitFor(() => expect(screen).toHavePathname('/drop'));
+});

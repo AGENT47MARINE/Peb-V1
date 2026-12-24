@@ -35,10 +35,15 @@ api.use(session);
  * For routes the backend does not have yet, so they are not in schema.d.ts. Move each
  * caller to `api.GET`/`api.POST` once `npm run gen:api` lists its route.
  */
-export async function callByPath(method: 'post' | 'delete', path: string): Promise<Response> {
+export function requestByPath<T>(method: 'get' | 'post' | 'delete', path: string, body?: object) {
   const request = api.request as unknown as (
     method: string,
     path: string,
-  ) => Promise<{ response: Response }>;
-  return (await request(method, path)).response;
+    init?: object,
+  ) => Promise<{ data?: T; error?: unknown; response: Response }>;
+  return request(method, path, body && { body });
+}
+
+export async function callByPath(method: 'post' | 'delete', path: string): Promise<Response> {
+  return (await requestByPath(method, path)).response;
 }

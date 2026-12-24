@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Turn } from '../realtime/dateStream';
 import { AiPersonaBadge } from './AiPersonaBadge';
+import { ReportButton } from './ReportButton';
 
 const TYPING_MS = 1_200;
 
@@ -65,6 +66,7 @@ export function TurnPlayer(props: Props) {
             {!own && otherIsSynthetic && <AiPersonaBadge />}
             <Text style={styles.text}>{turn.text}</Text>
             {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
+            <ReportButton targetKind="turn" targetId={turn.id} />
           </Pressable>
         );
       })}
