@@ -171,19 +171,51 @@ async def test_messages_me_them_and_after_id(
 # --- sending ---
 
 
-async def test_send_message_is_tidied_and_stored(client, db, token, tester_id, owned_chat):
+@pytest.fixture
+async def persona_chat(db, tester_id, persona) -> int:
+    """The tester's open chat with an AI persona."""
+    return await open_chat(db, tester_id, persona)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sure, my number is 98765 43210",
+        "I work at Infosys, near the station",
+        "Tell them to save us a table",
+        "  Hi Ravi!\n\n\n   How are you?",
+    ],
+)
+async def test_person_to_person_message_stored_as_typed(
+    client, db, token, tester_id, owned_chat, text
+):
+    """Between two people nothing is checked, cut or refused (spec §1)."""
     chat = owned_chat.params["chat_id"]
 
-    response = await post(client, token, chat, "  Hi Ravi!\n\n\n   How are you?  ")
+    response = await post(client, token, chat, text)
+
+    assert response.status_code == 201
+    body = response.json()
+    typed = text.strip()  # only the edges, as the length bound measures it
+    assert body == {
+        "id": body["id"], "sender": "me", "body": typed, "is_ai": False, "removed_notice": [],
+    }
+    assert await all_(db, "SELECT id, chat_id, sender_id, body, is_ai FROM messages") == [
+        (body["id"], chat, tester_id, typed, False)
+    ]
+
+
+async def test_message_to_persona_is_tidied_and_stored(client, db, token, tester_id, persona_chat):
+    response = await post(client, token, persona_chat, "  Hi Kabir!\n\n\n   How are you?  ")
 
     assert response.status_code == 201
     body = response.json()
     assert body == {
-        "id": body["id"], "sender": "me", "body": "Hi Ravi!\nHow are you?", "is_ai": False,
+        "id": body["id"], "sender": "me", "body": "Hi Kabir!\nHow are you?", "is_ai": False,
         "removed_notice": [],
     }
     assert await all_(db, "SELECT id, chat_id, sender_id, body, is_ai FROM messages") == [
-        (body["id"], chat, tester_id, "Hi Ravi!\nHow are you?", False)
+        (body["id"], persona_chat, tester_id, "Hi Kabir!\nHow are you?", False)
     ]
 
 
@@ -196,16 +228,18 @@ async def test_send_message_is_tidied_and_stored(client, db, token, tester_id, o
         ("98765 43210", "We removed your phone number from what your agent knows"),
     ],
 )
-async def test_send_message_entry_checks_refuse(client, db, token, owned_chat, text, message):
-    response = await post(client, token, owned_chat.params["chat_id"], text)
+async def test_message_to_persona_entry_checks_refuse(
+    client, db, token, persona_chat, text, message
+):
+    response = await post(client, token, persona_chat, text)
 
     assert response.status_code == 422
     assert response.json() == {"field": "body", "message": message}
     assert await all_(db, "SELECT id FROM messages") == []
 
 
-async def test_send_message_removes_contact_details(client, db, token, owned_chat):
-    response = await post(client, token, owned_chat.params["chat_id"], "Call 98765 43210 later")
+async def test_message_to_persona_removes_contact_details(client, db, token, persona_chat):
+    response = await post(client, token, persona_chat, "Call 98765 43210 later")
 
     assert response.status_code == 201
     assert response.json()["body"] == "Call later"
@@ -216,16 +250,17 @@ async def test_send_message_removes_contact_details(client, db, token, owned_cha
 
 
 @pytest.mark.parametrize("text", ["", "   \n ", "x" * 1001, "a\x00b"])
-async def test_send_message_body_bounds(client, db, token, owned_chat, text):
-    response = await post(client, token, owned_chat.params["chat_id"], text)
-    assert response.status_code == 422
+async def test_send_message_body_bounds(client, db, token, owned_chat, persona_chat, text):
+    for chat in (owned_chat.params["chat_id"], persona_chat):  # to a person or a persona
+        response = await post(client, token, chat, text)
+        assert response.status_code == 422
     assert await all_(db, "SELECT id FROM messages") == []
 
 
-async def test_send_message_emoji_and_longest(client, token, owned_chat):
-    chat = owned_chat.params["chat_id"]
-    assert (await post(client, token, chat, "👍")).json()["body"] == "👍"
-    assert (await post(client, token, chat, "y" * 1000)).status_code == 201
+async def test_send_message_emoji_and_longest(client, token, owned_chat, persona_chat):
+    for chat in (owned_chat.params["chat_id"], persona_chat):
+        assert (await post(client, token, chat, "👍")).json()["body"] == "👍"
+        assert (await post(client, token, chat, "y" * 1000)).status_code == 201
 
 
 async def test_tester_message_pushes_activity(
@@ -289,11 +324,12 @@ async def test_closed_chat_409(
     assert await all_(db, "SELECT id FROM activity") == []
 
 
-async def test_closed_chat_409_before_any_check(client, db, token, owned_chat):
-    chat = owned_chat.params["chat_id"]
-    await db.execute("UPDATE chats SET status = 'closed' WHERE id = %s", (chat,))
-    # Even a message the entry checks would refuse: the chat is closed first.
-    assert (await post(client, token, chat, "You idiot")).status_code == 409
+async def test_closed_chat_409_before_any_check(client, db, token, owned_chat, persona_chat):
+    for chat in (owned_chat.params["chat_id"], persona_chat):
+        await db.execute("UPDATE chats SET status = 'closed' WHERE id = %s", (chat,))
+        # Even a message the persona's entry checks would refuse: the chat is closed first.
+        assert (await post(client, token, chat, "You idiot")).status_code == 409
+    assert await all_(db, "SELECT id FROM messages") == []
 
 
 # --- unmatching and blocking ---

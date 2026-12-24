@@ -1,8 +1,9 @@
 """Chats: open once both people are interested, for the two of them only.
 
-Every message a person sends passes the entry checks before it is stored. In a chat with an
-AI persona, the worker writes the persona's replies; the app badges it "AI persona" and
-says the chat is practice.
+In a chat with an AI persona, the worker writes the persona's replies; the app badges it
+"AI persona" and says the chat is practice. What a person sends a persona becomes model
+input, so it passes the entry checks before it is stored. Between two people, a message is
+stored as typed: spec §1 leaves their chat to report, block and unmatch.
 """
 
 from typing import Annotated, Literal
@@ -77,7 +78,7 @@ class NewMessage(BaseModel):
 
 class SentMessage(MessageView):
     removed_notice: list[str]
-    """What the entry checks cut out of the message, one line per kind."""
+    """What the entry checks cut out of a message to an AI persona, one line per kind."""
 
 
 # The caller's chats, each with the other person and their first profile photo.
@@ -189,17 +190,22 @@ async def messages(
 async def post_message(
     chat_id: int, body: NewMessage, user: CurrentUser, conn: Conn, guards: Guards
 ) -> SentMessage:
-    """409 once the chat is closed. 422 `{field, message}` when the entry checks refuse it."""
-    if (await _chat(conn, chat_id, user.id))["status"] != "open":
+    """409 once the chat is closed. To an AI persona, 422 `{field, message}` when the entry
+    checks refuse it."""
+    chat = await _chat(conn, chat_id, user.id)
+    if chat["status"] != "open":
         raise HTTPException(409, "This chat has ended")
-    text = tidy(body.body)  # bounds the detectors' work, and is what is stored
-    [result] = await guards.check([text])
-    if result.rejected:
-        raise EntryRejected("body", _REJECTIONS[result.rejected])
-    if result.removed and not any(c.isalnum() for c in result.clean):
-        raise EntryRejected("body", ". ".join(removal_notice(result.removed)))
+    text, removed = body.body, []
+    if chat["is_synthetic"]:
+        text = tidy(text)  # bounds the detectors' work, and is what is stored
+        [result] = await guards.check([text])
+        if result.rejected:
+            raise EntryRejected("body", _REJECTIONS[result.rejected])
+        if result.removed and not any(c.isalnum() for c in result.clean):
+            raise EntryRejected("body", ". ".join(removal_notice(result.removed)))
+        text, removed = result.clean, result.removed
     try:
-        sent = await send_message(conn, chat_id, user.id, result.clean)
+        sent = await send_message(conn, chat_id, user.id, text)
     except ChatClosed:  # closed while the checks ran
         raise HTTPException(409, "This chat has ended") from None
     await conn.commit()  # the message is saved before anyone hears of it
@@ -208,9 +214,9 @@ async def post_message(
     return SentMessage(
         id=sent.message_id,
         sender="me",
-        body=result.clean,
+        body=text,
         is_ai=False,
-        removed_notice=removal_notice(result.removed),
+        removed_notice=removal_notice(removed),
     )
 
 

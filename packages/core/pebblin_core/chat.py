@@ -1,8 +1,9 @@
 """Chat between two matched people, and an AI persona's replies in its chats.
 
-People type every message themselves, and the route runs the entry checks before a message
-is stored. An AI persona's reply is written in the worker and passes the same checks as a
-date turn, against both people's never-share lists, before it is stored.
+People type every message themselves. What they send an AI persona becomes model input, so
+the route runs the entry checks on it first; between two people a message is stored as typed.
+An AI persona's reply is written in the worker and passes the same checks as a date turn,
+against both people's never-share lists, before it is stored.
 
 The API imports this module, so it never imports `pebblin_core.llm` at import time (A10):
 the code that calls the model imports what it needs when it runs.
@@ -136,9 +137,9 @@ async def _queue_reply(conn: AsyncConnection, chat_id: int, delay: timedelta) ->
 
 
 async def send_message(conn: AsyncConnection, chat_id: int, sender: int, body: str) -> Sent:
-    """Store what `sender` typed, after the entry checks. A message to an AI persona queues
-    its reply. Raises LookupError unless the sender is in the chat, and ChatClosed once the
-    chat is closed. Tell `Sent.tell` only after this commits."""
+    """Store what `sender` typed (to an AI persona, after the entry checks). A message to an
+    AI persona queues its reply. Raises LookupError unless the sender is in the chat, and
+    ChatClosed once the chat is closed. Tell `Sent.tell` only after this commits."""
     async with conn.transaction():
         row = await _lock_chat(conn, chat_id)
         if row is None or sender not in row[1:]:
