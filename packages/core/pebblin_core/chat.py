@@ -69,6 +69,9 @@ _OFFER = (
     r"(?:let'?s|we\s+(?:should|could|can)|shall\s+we|want\s+to|wanna|how\s+about"
     r"|why\s+don'?t\s+we|up\s+for|down\s+(?:to|for)|join\s+me\s+for|free\s+to)"
 )
+# What makes an outing at a time a plan with them, not a habit or a question about their day.
+_CUE = rf"(?:{_OFFER}|we|with\s+me|you\s+and\s+me)"
+_GO = r"(?:grab|get|go\s+for|have)"
 OFF_APP = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -78,27 +81,36 @@ OFF_APP = [
         r"\bmy\s+(?:number|digits|handle|insta|email|address)\b",
         # Plans to meet
         r"\bmeet\s+me\b",
-        rf"\b(?:meet|see\s+you)\s+(?:up\s+)?(?:at|{_WHEN})\b",
+        rf"\b(?:meet|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
+        rf"(?:at|{_WHEN}|{_DAY}|(?:on\s+)?the\s+weekend)\b",
         r"\b(?:meet|hang\s+out|catch\s+up)\s+(?:up\s+)?(?:in\s+person|irl|offline|for\s+real)\b",
         r"\b(?:let'?s|we\s+should|we\s+could|shall\s+we|want\s+to|wanna)\s+(?:meet|hang\s+out)\b",
-        rf"\b{_OFFER}\s+(?:\w+\s+)?(?:grab|get|go\s+for|have)\s+{_OUTING}\b",
-        rf"\b(?:grab|get|go\s+for)\s+{_OUTING}\b[^.!?]*?\b{_WHEN}\b",
+        rf"\b{_OFFER}\s+(?:\w+\s+)?{_GO}\s+{_OUTING}\b",
+        rf"\b{_GO}\s+{_OUTING}\s+(?:together|with\s+(?:me|you))\b",
+        rf"\b{_CUE}\b[^.!?]*?\b{_GO}\s+{_OUTING}\b[^.!?]*?\b{_WHEN}\b",
         r"\bhow\s+about\s+we\s+(?:meet|grab|get|go|head|catch|hang|try|visit|check)\b",
         r"\bcome\s+over\b",
     )
 ]
 
 # An AI persona never claims to be human. Saying it is an AI is fine: it is the truth.
-_I_AM = r"\bi(?:'|’)?(?:m|\s+am)\s+(?:(?:totally|really|definitely|actually|very|100%|fully)\s+)?"
+_ADVERB = r"(?:totally|really|definitely|actually|genuinely|very|100%|fully)"
+_I_AM = rf"\bi(?:'|’)?(?:m|\s+am)\s+(?:{_ADVERB}\s+)?"
+_CLAUSE_END = r"(?=\s*(?:[.!?,;:)…—–-]|$))"
 HUMAN_CLAIMS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        rf"{_I_AM}(?:an?\s+)?human\b",
+        rf"{_I_AM}(?:an?\s+)?human\b(?!\s+(?:resources|rights)\b)",
         rf"{_I_AM}(?:an?\s+)?real\s+(?:person|human|guy|girl|woman|man)\b",
-        rf"{_I_AM}real\b",
-        rf"{_I_AM}not\s+(?:an?\s+)?(?:machine|program)\b",
-        r"\bnot\s+(?:an?\s+)?(?:ai|a\.i\.|bot|robot|chatbot)\b",
+        rf"{_I_AM}real{_CLAUSE_END}",  # "I'm real." but not "I'm real tired"
+        # "I'm not a bot!", "Not an AI, just slow", but not "I'm not a bot person"
+        rf"(?:{_I_AM}|^\s*|[.!?]\s+)(?:{_ADVERB}\s+)?not\s+(?:actually\s+)?"
+        r"(?:an?\s+|some\s+)?(?:ai|a\.i\.|artificial\s+intelligence|bot|robot|chatbot|machine"
+        rf"|program){_CLAUSE_END}",
         r"\b(?:talking|chatting)\s+(?:to|with)\s+(?:a|an)\s+(?:real|actual)\s+(?:person|human)\b",
+        r"\b100\s*%\s+human\b",
+        rf"\b(?:yes|yeah|yep|yup)\b[,!.]?\s+(?:an?\s+)?(?:real|actual)\s+(?:person|human)"
+        rf"{_CLAUSE_END}",
         r"\bflesh\s+and\s+blood\b",
     )
 ]

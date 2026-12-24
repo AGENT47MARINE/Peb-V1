@@ -196,6 +196,13 @@ def test_persona_banlist_drops_only_the_ai_admission_entry():
         "I am human, obviously.",
         "I\u2019m 100% real.",
         "You're talking to a real person.",
+        "I'm not a bot!",
+        "I'm not actually an AI.",
+        "I'm not some AI, just a girl who loves chai.",
+        "I am not an artificial intelligence.",
+        "I'm genuinely human.",
+        "100% human here",
+        "Yes, a real person!",
     ],
 )
 async def test_persona_reply_regenerates_a_claim_to_be_human(claim):
@@ -213,6 +220,14 @@ async def test_persona_reply_regenerates_a_claim_to_be_human(claim):
         "How about we meet at Bandra Fort tomorrow evening?",
         "See you at Juhu beach at 7 then.",
         "Want to get coffee this weekend?",
+        "See you Saturday!",
+        "See you Sunday at 6",
+        "Meet you Saturday?",
+        "See you on the weekend",
+        "I'll see you there on Sunday",
+        "Grab coffee with me?",
+        "Go for a walk with me",
+        "I'd love to get coffee with you",
     ],
 )
 async def test_persona_reply_regenerates_a_plan_to_meet(offer):
@@ -230,6 +245,20 @@ async def test_persona_reply_regenerates_a_plan_to_meet(offer):
         "How about we talk about your favourite films instead?",
         "Nice to meet you, by the way!",
         "I'm a real fan of monsoon chai.",
+        # Habits and questions about their day are not plans
+        "I usually get chai on Sunday mornings",
+        "Did you get coffee this morning?",
+        "I might grab dinner tonight",
+        # Nor is "real" as "very", or "not a bot" in the middle of a sentence
+        "I'm real tired",
+        "I'm real excited about this",
+        "I'm real bad at cooking",
+        "I'm not a bot person",
+        "I'm not a robot vacuum fan",
+        "It's not an AI thing I'd watch",
+        "I'm a human rights lawyer, actually.",
+        # It may say it is a bot: that is honest
+        "I'm a bot, sure, but a chatty one.",
     ],
 )
 async def test_persona_reply_in_character_lines_are_not_flagged(line):
