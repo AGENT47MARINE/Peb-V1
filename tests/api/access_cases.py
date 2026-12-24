@@ -42,6 +42,23 @@ ACCESS_CASES: list[AccessCase] = [
         body=[{"turn_idx": 0, "reason": "too_formal"}],
     ),
     AccessCase("DELETE", "/me/style-notes/{i}", "owned_style_note", scope="self"),
+    AccessCase("GET", "/chats/{chat_id}", "owned_chat"),
+    AccessCase("GET", "/chats/{chat_id}/messages", "owned_chat"),
+    AccessCase("POST", "/chats/{chat_id}/messages", "owned_chat", body={"body": "Hello!"}),
+    AccessCase("POST", "/chats/{chat_id}/unmatch", "owned_chat"),
+    AccessCase("POST", "/users/{user_id}/block", "blockable_user", scope="any_user"),
+    AccessCase("GET", "/premieres/{date_id}", "ready_premiere"),
+    AccessCase("POST", "/premieres/{date_id}/together", "ready_premiere"),
+    AccessCase("POST", "/premieres/sessions/{session_id}/join", "invited_session"),
+    AccessCase("POST", "/premieres/{date_id}/solo", "ready_premiere"),
+    AccessCase("GET", "/premieres/{date_id}/reactions", "ready_premiere"),
+    AccessCase(
+        "POST", "/premieres/{date_id}/reactions", "ready_premiere",
+        body={"turn_idx": 1, "kind": "laugh"},
+    ),
+    AccessCase("GET", "/premieres/{date_id}/stream", "watched_premiere"),
+    AccessCase("POST", "/premieres/{date_id}/finished", "ready_premiere"),
+    AccessCase("GET", "/premieres/{date_id}/recap", "ready_premiere"),
 ]
 
 

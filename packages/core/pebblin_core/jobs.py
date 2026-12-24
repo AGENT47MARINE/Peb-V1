@@ -1,6 +1,7 @@
 """The Postgres job queue. None of these functions commit: the caller owns the transaction."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum
@@ -9,11 +10,14 @@ from psycopg import AsyncConnection
 from psycopg.rows import class_row, tuple_row
 from psycopg.types.json import Jsonb
 
-from pebblin_core.activity import notify
-
 log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
+
+DeadHook = Callable[[AsyncConnection, dict], Awaitable[None]]
+DEAD_HOOKS: dict[str, DeadHook] = {}
+"""What else happens when a job of each kind ends dead: called with the job's payload, in
+the transaction that marks it dead. The module that queues a kind registers its hook."""
 
 
 class Priority(IntEnum):
@@ -108,15 +112,8 @@ async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int
             log.warning("job %s (%s) failed, will retry: %s", job_id, kind, error)
             return
         log.error("job %s (%s) is dead: %s", job_id, kind, error)
-        if kind == "date.turn":
-            # A date cannot continue past a lost turn.
-            await cur.execute(
-                "UPDATE dates SET status = 'failed', ended_at = now() "
-                "WHERE id = %s AND status IN ('queued', 'running')",
-                (payload["date_id"],),
-            )
-            if cur.rowcount:  # so open streams of the date end
-                await notify(conn, f"date:{payload['date_id']}", status="failed")
+        if hook := DEAD_HOOKS.get(kind):
+            await hook(conn, payload)
 
 
 async def recover_stale(conn: AsyncConnection, now: datetime) -> None:

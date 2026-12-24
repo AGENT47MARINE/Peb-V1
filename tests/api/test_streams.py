@@ -132,7 +132,7 @@ async def test_only_a_done_date_releases_its_newest_line(client, db, token, test
     for status, shown in [
         ("running", [0, 1]), ("aborted", [0, 1]), ("failed", [0, 1]), ("done", [0, 1, 2])
     ]:
-        date_id = await insert_date(db, "premiere", tester_id, other, status=status, turns=3)
+        date_id = await insert_date(db, "practice", tester_id, other, status=status, turns=3)
         turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(token))).json()
         assert [t["idx"] for t in turns] == shown, status
         if status != "running":  # a running date's stream stays open
@@ -233,7 +233,7 @@ async def test_stream_ends_when_the_date_is_aborted(
     live_url, pool, db, token, tester_id, make_users
 ):
     [other] = await make_users(1)
-    date_id = await insert_date(db, "premiere", tester_id, other, status="running", turns=2)
+    date_id = await insert_date(db, "practice", tester_id, other, status="running", turns=2)
     async with (
         httpx.AsyncClient(base_url=live_url, timeout=30) as http,
         http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as response,

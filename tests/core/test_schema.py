@@ -22,7 +22,7 @@ def test_settings_defaults(monkeypatch):
     assert (s.h3_resolution, s.dev_mode, s.synthetic_mode) == (7, False, "demo")
     assert (s.drop_hour, s.drop_prep_hours) == (21, 2)
     assert s.city_center == (19.0760, 72.8777) and s.city_radius_km == 15  # Mumbai
-    assert (s.premiere_line_seconds, s.invite_seconds, s.p50_turn_seconds) == (3.5, 60, 6.0)
+    assert (s.premiere_line_seconds, s.invite_seconds, s.p50_turn_seconds) == (3.5, 60, 5.6)
 
 
 def test_settings_read_prefixed_env_and_env_file(monkeypatch, tmp_path):
@@ -35,7 +35,9 @@ def test_settings_read_prefixed_env_and_env_file(monkeypatch, tmp_path):
 
 async def test_migrate_idempotent(fresh_dsn):
     async with await psycopg.AsyncConnection.connect(fresh_dsn) as conn:
-        assert await migrate(conn) == ["0001_init.sql", "0002_birth_date.sql"]
+        assert await migrate(conn) == [
+            "0001_init.sql", "0002_birth_date.sql", "0003_premiere_retry.sql"
+        ]
     # A new connection sees the first run only if it was committed.
     async with await psycopg.AsyncConnection.connect(fresh_dsn, autocommit=True) as conn:
         assert await migrate(conn) == []
