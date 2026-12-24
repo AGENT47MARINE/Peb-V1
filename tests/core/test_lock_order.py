@@ -161,3 +161,25 @@ async def test_follow_up_of_a_chat_locks_items_in_id_order(pool, db, make_users)
     assert await all_(
         db, "SELECT status FROM drop_items WHERE id = ANY(%s)", ([first, second],)
     ) == [("acted",), ("acted",)]
+
+
+async def test_release_items_locks_items_in_id_order(pool, db, make_users):
+    """C10: a failed date's waiting items become plain cards, locked in id order like
+    every other multi-row update of drop items."""
+    from pebblin_core.dates.runner import release_items
+
+    u, t = await make_users(2, ai_mode="scout", onboarding_complete=True)
+    d = await insert_date(db, u, t, status="running")
+    first = await insert_item(db, t, u, "preparing", date_id=d)
+    second = await insert_item(db, u, t, "preparing", date_id=d)
+
+    async def release(conn) -> None:
+        # In whatever order the plan meets the rows: a plain scan meets `second` first.
+        await conn.execute("SET LOCAL enable_bitmapscan = off")
+        await conn.execute("SET LOCAL enable_indexscan = off")
+        await release_items(conn, d)
+
+    await assert_items_locked_in_id_order(pool, db, first, second, release)
+    assert await all_(
+        db, "SELECT status, date_id FROM drop_items WHERE id = ANY(%s)", ([first, second],)
+    ) == [("plain", d), ("plain", d)]

@@ -11,7 +11,7 @@ Three chains. Take locks along them, never back up one:
    retry, and a mode change (`on_mode_change`). Several rows of one table are locked in
    one statement, in id order (`... WHERE id IN (SELECT ... ORDER BY id FOR UPDATE)`):
    dates in `_WITHDRAWABLE` and `_close_batch`, drop items in `deliver`, `block`,
-   `unmatch`, `on_mode_change`, `follow_up` and `tick_expire`. A drop's row comes before
+   `unmatch`, `on_mode_change`, `follow_up`, `tick_expire` and `release_items`. A drop's row comes before
    its dates (`deliver`, `_close_batch`).
 3. **A user's row, then the chat, then a premiere's reactions.** Sending a message,
    reactions and the recap's refresh; a persona reply's tell locks the person's row

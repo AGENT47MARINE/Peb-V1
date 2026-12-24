@@ -1,5 +1,5 @@
 import { act, fireEvent, renderRouter, screen, waitFor, within } from 'expo-router/testing-library';
-import { Alert } from 'react-native';
+import { Alert, StyleSheet } from 'react-native';
 
 import { authStore } from '../auth/store';
 import { persona, premiere, recap, turns } from './support/premiere';
@@ -279,6 +279,19 @@ test('the chat list badges personas and opens a chat', async () => {
   noPercentages('PEBBLIN');
   await press('Ravi');
   await waitFor(() => expect(screen).toHavePathname('/chat/4'));
+});
+
+test('the whole chat card is tappable: its padding is on the button', async () => {
+  serve({ 'GET /chats': [200, [summary({ last_message: message(1, 'me', 'See you') })]] });
+  await start('/chats');
+  const row = await screen.findByRole('button', { name: /Ravi/ });
+  const tap = StyleSheet.flatten(row.props.style);
+  expect(tap.padding).toBeGreaterThanOrEqual(16);
+  // The bordered card around it adds no padding of its own, so no edge of it misses a tap.
+  let box = row.parent;
+  while (box && StyleSheet.flatten(box.props.style)?.borderWidth === undefined) box = box.parent;
+  expect(box).toBeTruthy();
+  expect(StyleSheet.flatten(box?.props.style).padding ?? 0).toBe(0);
 });
 
 test('an empty chat list says so', async () => {

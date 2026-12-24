@@ -162,6 +162,8 @@ async def test_a_guard_model_that_will_not_load_does_not_stop_the_worker(
         "http://127.0.1.1:11434",
         "http://[::1]:11434",
         "http://LOCALHOST:11434",
+        "http://localhost.:11434",
+        "http://127.255.255.254:11434",
     ],
 )
 async def test_a_loopback_ollama_is_fine(started, settings, url):
@@ -177,6 +179,9 @@ async def test_a_loopback_ollama_is_fine(started, settings, url):
         "http://0.0.0.0:11434",
         "https://ollama.example.com",
         "http://localhost.example.com:11434",
+        # C10: a *.localhost name may resolve anywhere a resolver says.
+        "http://ollama.localhost:11434",
+        "http://friends-pc.localhost.:11434",
     ],
 )
 async def test_a_remote_ollama_is_refused_without_the_flag(started, settings, url):

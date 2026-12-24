@@ -159,9 +159,12 @@ async def abort_date(conn: AsyncConnection, date_id: int) -> None:
 
 async def release_items(conn: AsyncConnection, date_id: int) -> None:
     """Drop items still waiting on the date become plain cards: it will bring no trailer
-    now. They stay linked to it. Does not commit."""
+    now. They stay linked to it. Locks them in id order, as every multi-row update of drop
+    items does (`locks`, C10). Does not commit."""
     await conn.execute(
-        "UPDATE drop_items SET status = 'plain' WHERE date_id = %s AND status = 'preparing'",
+        "UPDATE drop_items SET status = 'plain' WHERE id IN ("
+        "SELECT id FROM drop_items WHERE date_id = %s AND status = 'preparing' "
+        "ORDER BY id FOR UPDATE)",
         (date_id,),
     )
 

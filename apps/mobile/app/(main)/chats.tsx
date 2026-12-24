@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useEffect } from 'react';
-import { Button, Pressable, Text, View } from 'react-native';
+import { Button, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getChats, type Other } from '../../src/api/chat';
 import type { Person } from '../../src/api/drop';
@@ -35,9 +35,11 @@ export default function Chats() {
       {data?.length === 0 && <Text>No chats yet.</Text>}
       {data?.map(({ chat_id, other, last_message }) => (
         // The report link sits beside the row: inside it, a screen reader could not reach it.
-        <View key={chat_id} style={card.box}>
+        // The padding is the button's, so a tap anywhere on the card opens the chat.
+        <View key={chat_id} style={[card.box, styles.box]}>
           <Pressable
             accessibilityRole="button"
+            style={styles.row}
             onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chat_id } })}>
             <PersonHeader person={person(other)} />
             {last_message && (
@@ -47,14 +49,22 @@ export default function Chats() {
             )}
           </Pressable>
           {last_message?.is_ai && (
-            <ReportButton
-              key={last_message.id}
-              targetKind="persona_reply"
-              targetId={last_message.id}
-            />
+            <View style={styles.report}>
+              <ReportButton
+                key={last_message.id}
+                targetKind="persona_reply"
+                targetId={last_message.id}
+              />
+            </View>
           )}
         </View>
       ))}
     </Page>
   );
 }
+
+const styles = StyleSheet.create({
+  box: { gap: 0, padding: 0 },
+  row: { gap: card.box.gap, padding: card.box.padding },
+  report: { paddingBottom: card.box.padding, paddingHorizontal: card.box.padding },
+});

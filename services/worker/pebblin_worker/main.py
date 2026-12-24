@@ -115,10 +115,12 @@ async def _tick_loop(pool: AsyncConnectionPool, deps: Deps) -> None:
 
 
 def _is_loopback(host: str | None) -> bool:
+    """Only `localhost`, 127.0.0.0/8 and ::1 (C10). A `*.localhost` name is refused: what it
+    resolves to is up to the resolver."""
     if not host:
         return False
     host = host.lower().rstrip(".")
-    if host == "localhost" or host.endswith(".localhost"):
+    if host == "localhost":
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
