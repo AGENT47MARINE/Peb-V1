@@ -13,13 +13,21 @@ export type ActivityEvent = { id: string | null; data: unknown };
 /** Fields react-native-sse uses but does not declare. */
 type Internals = { lastEventId: string | null; interval: number };
 
-const listeners = new Set<(event: ActivityEvent) => void>();
+type Listener = (event: ActivityEvent) => void;
+type Connection = {
+  /** The stream is open: every later event will come through it. */
+  onReady?(): void;
+  /** The stream failed, or never answered. It is tried again by itself. */
+  onLost?(): void;
+};
+
+const listeners = new Map<Listener, Connection>();
 let lastEventId: string | null = null;
 let lastEventOwner: string | null = null;
 
 /** Be told about each activity event. Returns a function that unsubscribes. */
-export function onActivity(listener: (event: ActivityEvent) => void): () => void {
-  listeners.add(listener);
+export function onActivity(listener: Listener, connection: Connection = {}): () => void {
+  listeners.set(listener, connection);
   return () => void listeners.delete(listener);
 }
 
@@ -28,7 +36,7 @@ export function onActivity(listener: (event: ActivityEvent) => void): () => void
  * foreground. Returns a function that stops both.
  */
 export function startRealtime(): () => void {
-  type Source = EventSource<'ping'> & Internals;
+  type Source = EventSource<'ping' | 'ready'> & Internals;
   let source: Source | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -39,6 +47,7 @@ export function startRealtime(): () => void {
     clearTimeout(silent);
     silent = setTimeout(() => {
       disconnect();
+      listeners.forEach(({ onLost }) => onLost?.());
       connect();
     }, SILENCE_MS);
   }
@@ -50,19 +59,25 @@ export function startRealtime(): () => void {
       lastEventOwner = token;
       lastEventId = null;
     }
-    const es = new EventSource<'ping'>(`${API_URL}/events`, {
+    const es = new EventSource<'ping' | 'ready'>(`${API_URL}/events`, {
       headers: { Authorization: `Bearer ${token}` },
     }) as Source;
     // The library sends Last-Event-ID from this field. Passing it as a header as well
     // would send it twice when the library reconnects by itself.
     es.lastEventId = lastEventId;
     es.addEventListener('ping', heard);
+    // The first event of every connection. Its id is the stream's position, which the
+    // library keeps like any other, so a drop before the first activity loses nothing.
+    es.addEventListener('ready', () => {
+      heard();
+      listeners.forEach(({ onReady }) => onReady?.());
+    });
     es.addEventListener('message', (event) => {
       heard();
       const data = event.data && parse(event.data);
       if (!data) return;
       const activity = { id: event.lastEventId, data };
-      listeners.forEach((listener) => listener(activity));
+      listeners.forEach((_, listener) => listener(activity));
     });
     // A clean end of stream is retried by the library. Errors are retried here.
     es.addEventListener('error', (event) => {
@@ -70,6 +85,7 @@ export function startRealtime(): () => void {
       if (event.type === 'error' && event.xhrStatus === 401) {
         if (authStore.getState().token === token) authStore.getState().signOut();
       } else {
+        listeners.forEach(({ onLost }) => onLost?.());
         retry = setTimeout(connect, RETRY_MS);
       }
     });

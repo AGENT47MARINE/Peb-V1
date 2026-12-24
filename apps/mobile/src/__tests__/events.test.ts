@@ -140,6 +140,34 @@ test.each([
   expect(last().headers['Last-Event-ID']).toBe('3');
 });
 
+const READY = 'event: ready\ndata: {}\nid: 41\n\n';
+
+test.each([
+  ['a dropped stream', () => last().drop()],
+  ['the background', () => [appState('background'), appState('active')]],
+])('after %s with only `ready` heard, it resumes from there', (_name, interrupt) => {
+  const seen: unknown[] = [];
+  const ready = jest.fn();
+  const unsubscribe = onActivity((e) => seen.push(e), { onReady: ready });
+  start();
+  last().receive(READY);
+  expect(ready).toHaveBeenCalledTimes(1);
+  interrupt();
+  jest.advanceTimersByTime(8_000);
+  expect(FakeXHR.all).toHaveLength(2);
+  expect(last().headers['Last-Event-ID']).toBe('41');
+  expect(seen).toEqual([]);
+  unsubscribe();
+});
+
+test('`ready` is a sign of life', () => {
+  start();
+  jest.advanceTimersByTime(30_000);
+  last().receive(READY);
+  jest.advanceTimersByTime(30_000);
+  expect(FakeXHR.all).toHaveLength(1);
+});
+
 test('a 401 on the stream signs out and does not reconnect', () => {
   start();
   last().end(401);
