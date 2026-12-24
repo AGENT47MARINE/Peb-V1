@@ -28,7 +28,13 @@ router = APIRouter(prefix="/auth")
 
 
 class Credentials(BaseModel):
-    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
+    # Any Unicode, except the NUL that Postgres cannot store.
+    username: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=32, pattern=r"^[^\x00]*$"
+        ),
+    ]
     pin: Annotated[str, StringConstraints(pattern=PIN_PATTERN)]
 
 

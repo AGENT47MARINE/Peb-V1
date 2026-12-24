@@ -206,6 +206,21 @@ async def test_correction_on_other_agents_line_422(client, db, token, done_date)
     assert await flagged(db, date_id) == []
 
 
+async def test_corrections_are_capped_and_deduped(client, db, token, tester, done_date):
+    """Final review C minor: at most 64 a request, and a repeat inside one is one row."""
+    date_id = done_date.params["date_id"]
+    response = await send(client, token, date_id, *[(0, "too_formal")] * 65)
+    assert response.status_code == 422
+    assert await rows(db) == []
+
+    response = await send(client, token, date_id, *[(0, "too_formal")] * 64, (2, "so_me"))
+    assert response.status_code == 422  # 65 still, though most repeat
+
+    response = await send(client, token, date_id, *[(0, "too_formal")] * 63, (2, "so_me"))
+    assert response.status_code == 202
+    assert await rows(db) == [(tester, date_id, 0, "too_formal"), (tester, date_id, 2, "so_me")]
+
+
 async def test_wrong_fact_flags_turn(client, db, token, done_date):
     date_id = done_date.params["date_id"]
     assert (await send(client, token, date_id, (4, "wrong_fact"))).status_code == 202

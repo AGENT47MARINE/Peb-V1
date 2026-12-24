@@ -31,6 +31,7 @@ from pebblin_core.photos.store import (
 MAX_PROFILE_PHOTOS = 3
 MAX_INTEREST_PHOTOS = 6
 INTEREST_PHOTOS_NEEDED = 3  # this many complete the onboarding step
+NO_STORE = "private, no-store"
 
 router = APIRouter()
 
@@ -144,6 +145,21 @@ async def _delete(conn: AsyncConnection, table: str, photo_id: int, user_id: int
 
 @router.delete("/me/profile-photos/{photo_id}", status_code=204)
 async def delete_profile_photo(photo_id: int, user: CurrentUser, conn: Conn) -> None:
+    """409 for an onboarded user's last profile photo: their card needs one."""
+    await _photo_analysis(conn, user.id, lock=True)  # deletes of one user take turns
+    cur = await conn.execute(
+        "SELECT u.onboarding_step, count(p.id) FROM users u "
+        "LEFT JOIN profile_photos p ON p.user_id = u.id WHERE u.id = %s "
+        "GROUP BY u.onboarding_step",
+        (user.id,),
+    )
+    step, count = await cur.fetchone()
+    if step == deps.ONBOARDING_STEPS[-1] and count <= 1:
+        cur = await conn.execute(
+            "SELECT 1 FROM profile_photos WHERE id = %s AND user_id = %s", (photo_id, user.id)
+        )
+        if await cur.fetchone() is not None:
+            raise HTTPException(409, "Add another photo before you remove this one")
     await _delete(conn, "profile_photos", photo_id, user.id)
 
 
@@ -210,7 +226,8 @@ async def get_photo(key: str, user: CurrentUser, conn: Conn, request: Request) -
         data = await asyncio.to_thread(Path(path).read_bytes)
     except FileNotFoundError:
         raise HTTPException(404, "No such photo") from None
-    return Response(data, media_type="image/webp")
+    # A photo shown to someone may stop being theirs to see: never kept by any cache.
+    return Response(data, media_type="image/webp", headers={"Cache-Control": NO_STORE})
 
 
 async def _on_photo_analysis_change(

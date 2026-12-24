@@ -9,7 +9,7 @@ import httpx
 import psycopg
 import pytest
 
-from date_fixtures import SseReader, auth, insert_date, parse_sse, session_for
+from date_fixtures import PING_LINES, SseReader, auth, insert_date, parse_sse, session_for
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api import sse
 from pebblin_api.hub import EventHub
@@ -321,6 +321,9 @@ async def test_events_stream_live_then_resume(live_url, pool, db, token, tester_
 
 
 async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
+    """Exactly `event: ping\ndata: {}\n\n`, with no id, so `Last-Event-ID` never moves
+    (final review D-I3): the phone's watchdog hears it where it cannot hear a comment."""
+    assert sse.PING == b"event: ping\ndata: {}\n\n"
     monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
     async with (
         httpx.AsyncClient(base_url=live_url, timeout=30) as http,
@@ -328,7 +331,50 @@ async def test_an_idle_stream_sends_keep_alives(live_url, token, monkeypatch):
     ):
         stream = SseReader(response)
         await stream.connected()
-        assert await stream.next_comment() == ": keep-alive"
+        assert await stream.next_raw() == PING_LINES
+        assert await stream.next_raw() == PING_LINES
+
+
+async def test_an_idle_date_stream_pings(live_url, db, token, tester_id, make_users, monkeypatch):
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "practice", tester_id, other, status="running", turns=0)
+    async with (
+        httpx.AsyncClient(base_url=live_url, timeout=30) as http,
+        http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as response,
+    ):
+        stream = SseReader(response)
+        await stream.connected()
+        assert await stream.next_raw() == PING_LINES
+
+
+@pytest.mark.parametrize("ended", ["signed_out", "expired"])
+async def test_streams_end_with_their_session(
+    live_url, db, token, tester_id, make_users, monkeypatch, ended
+):
+    """Final review C minor: each keep-alive checks the session again, and a stream whose
+    session was signed out or ran out ends, so a stale phone stops hearing anything."""
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "practice", tester_id, other, status="running", turns=0)
+    async with httpx.AsyncClient(base_url=live_url, timeout=30) as http:
+        async with (
+            http.stream("GET", "/events", headers=auth(token)) as events,
+            http.stream("GET", f"/dates/{date_id}/stream", headers=auth(token)) as turns,
+        ):
+            streams = [SseReader(events), SseReader(turns)]
+            for stream in streams:
+                await stream.connected()
+                assert await stream.next_raw() == PING_LINES
+            if ended == "signed_out":
+                await db.execute("DELETE FROM sessions WHERE token = %s", (token,))
+            else:
+                await db.execute(
+                    "UPDATE sessions SET expires_at = now() - interval '1 second' "
+                    "WHERE token = %s", (token,),
+                )
+            for stream in streams:
+                assert await stream.ended()
 
 
 async def test_events_need_a_session(client):

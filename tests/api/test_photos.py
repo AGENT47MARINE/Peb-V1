@@ -375,6 +375,35 @@ async def test_delete_removes_the_row_and_the_file(client, db, consented, tmp_da
     assert (await client.get(photo["url"], headers=auth(consented))).status_code == 404
 
 
+async def test_the_last_profile_photo_stays_once_onboarded(
+    client, db, consented, tmp_data_dir
+):
+    """Final review C minor: an onboarded user keeps at least one profile photo (409); while
+    onboarding they may still swap their only one."""
+    first = (await upload(client, consented, "profile-photos")).raise_for_status().json()
+    second = (await upload(client, consented, "profile-photos")).raise_for_status().json()
+    me = await user_id(client, consented)
+    await db.execute("UPDATE users SET onboarding_step = 'date-card' WHERE id = %s", (me,))
+
+    response = await client.delete(f"/me/profile-photos/{first['id']}", headers=auth(consented))
+    assert response.status_code == 204
+    response = await client.delete(f"/me/profile-photos/{second['id']}", headers=auth(consented))
+    assert response.status_code == 409
+    assert await all_(db, "SELECT id FROM profile_photos") == [(second["id"],)]
+    assert (await client.get(second["url"], headers=auth(consented))).status_code == 200
+
+    await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (me,))
+    response = await client.delete(f"/me/profile-photos/{second['id']}", headers=auth(consented))
+    assert response.status_code == 204
+
+
+async def test_photos_are_never_cached(client, consented, tmp_data_dir):
+    photo = (await upload(client, consented, "profile-photos")).raise_for_status().json()
+    response = await client.get(photo["url"], headers=auth(consented))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+
+
 # Who may see a photo
 
 

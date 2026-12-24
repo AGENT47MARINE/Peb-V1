@@ -118,7 +118,7 @@ async def turns(date_id: int, user: CurrentUser, conn: Conn, after: int = -1) ->
 
 
 async def _turn_events(
-    request: Request, date_id: int, you: Side, after: int
+    request: Request, date_id: int, user_id: int, you: Side, after: int
 ) -> AsyncIterator[bytes]:
     hub, pool = request.app.state.hub, request.app.state.pool
     channel = f"date:{date_id}"
@@ -135,7 +135,9 @@ async def _turn_events(
                 yield sse.event({"you": you, "status": status}, name="done")
                 return
             if not await sse.woken(queue):
-                yield sse.comment("keep-alive")
+                if (ping := await sse.keep_alive(request, user_id)) is None:
+                    return  # signed out, or the session ran out
+                yield ping
     finally:
         hub.unsubscribe(channel, queue)
 
@@ -153,4 +155,4 @@ async def stream(
     is saved. Event ids are turn indices. Ends with a `done` event once the date ends."""
     you = await _side(conn, date_id, user.id)
     start = after if last_event_id is None else last_event_id
-    return sse.response(_turn_events(request, date_id, you, start))
+    return sse.response(_turn_events(request, date_id, user.id, you, start))

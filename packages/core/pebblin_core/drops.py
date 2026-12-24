@@ -644,7 +644,8 @@ async def act_on_liker(
     has sent their agent to the user or is interested in them, and the pair has not blocked
     either way or unmatched. The action goes through `act` as on a drop card, on the user's
     open card for them, or on a new one outside any drop, so a trailer of their date has a
-    place to show."""
+    place to show. None, too, when their open card is one the user has not been shown yet:
+    in a drop still to be delivered, say."""
     async with conn.transaction():
         await lock_user(conn, user_id)
         await lock_pair(conn, user_id, liker)
@@ -653,6 +654,8 @@ async def act_on_liker(
         if await pair_ended(conn, user_id, liker):
             return None
         item_id = await _open_item(conn, user_id, liker)
+        if item_id is not None and not await _visible(conn, item_id):
+            return None
         if item_id is None:
             expires_at = now + timedelta(days=ITEM_DAYS)
             item_id = await _insert_item(conn, user_id, liker, None, "plain", None, expires_at)
@@ -661,6 +664,13 @@ async def act_on_liker(
         if item_id is None:
             return None
         return await _act_on_card(conn, user_id, liker, item_id, action, settings)
+
+
+async def _visible(conn: AsyncConnection, item_id: int) -> bool:
+    cur = await conn.execute(
+        f"SELECT 1 FROM drop_items i WHERE i.id = %s AND {VISIBLE}", (item_id,)
+    )
+    return await cur.fetchone() is not None
 
 
 async def _open_item(conn: AsyncConnection, user_id: int, target: int) -> int | None:

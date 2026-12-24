@@ -6,8 +6,9 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from date_fixtures import SseReader, auth, parse_sse, session_for
+from date_fixtures import PING_LINES, SseReader, auth, parse_sse, session_for
 from helpers import all_
+from pebblin_api import sse
 from pebblin_core import premiere
 from pebblin_core.premiere import current_line
 from premiere_fixtures import ASK, insert_premiere, insert_session, review
@@ -187,6 +188,25 @@ async def test_rejoin_shows_reactions_made_meanwhile(
             live = (await react(http, d, p.token, 6, "cringe")).json()["id"]
             event = await reader.next_event()
             assert (int(event["id"]), event["data"]["by"]) == (live, "them")
+
+
+async def test_the_watch_stream_pings_and_ends_with_its_session(
+    live_url, db, premiere_pair, playing_session, monkeypatch
+):
+    """Final review D-I3 and C minor: a `ping` event while idle, and the stream ends once
+    the session that opened it is signed out."""
+    monkeypatch.setattr(sse, "KEEPALIVE_SECONDS", 0.05)
+    p, d = premiere_pair, playing_session.params["date_id"]
+    async with (
+        httpx.AsyncClient(base_url=live_url) as http,
+        http.stream("GET", f"/premieres/{d}/stream", headers=auth(p.token)) as response,
+    ):
+        reader = SseReader(response)
+        await reader.connected()
+        assert (await reader.next_event())["data"]["type"] == "session"
+        assert await reader.next_raw() == PING_LINES
+        await db.execute("DELETE FROM sessions WHERE token = %s", (p.token,))
+        assert await reader.ended()
 
 
 async def react_and_commit(pool, date_id: int, user_id: int, turn_idx: int, kind: str) -> int:
