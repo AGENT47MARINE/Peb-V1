@@ -206,7 +206,7 @@ test.each([
 test('the person can be reported', async () => {
   open({ 'POST /reports': [201, { id: 1 }] });
   await start();
-  await fireEvent.press(await screen.findByText('Report Ravi'));
+  await fireEvent.press(await screen.findByText('Report profile'));
   await press('Rude or unsafe');
   await expect(bodyOf('POST /reports')).resolves.toEqual({
     target_kind: 'user',
@@ -307,6 +307,6 @@ test('a closed chat can still block and report, but not unmatch', async () => {
   await start();
   await screen.findByText('This chat has ended');
   expect(screen.getByText('Block')).toBeTruthy();
-  expect(screen.getByText('Report Ravi')).toBeTruthy();
+  expect(screen.getByText('Report profile')).toBeTruthy();
   expect(screen.queryByText('Unmatch')).toBeNull();
 });

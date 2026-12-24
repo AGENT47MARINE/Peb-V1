@@ -53,7 +53,7 @@ export default function Premiere() {
   const seen = useRef(0); // the last reaction the stream sent
   const asked = useRef(0);
   const over = useRef(false);
-  const { busy, failure, submit } = useSubmit('consents');
+  const { busy, failure, submit } = useSubmit();
 
   /** A session just sent by the server, with its clock. */
   const apply = useCallback((next: Session | null) => {

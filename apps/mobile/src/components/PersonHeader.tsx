@@ -10,19 +10,13 @@ import { Avatar } from './Avatar';
 
 const FACE = 72;
 
-/** A chat knows no age or distance. */
-type Props = {
-  person: Omit<Person, 'age' | 'distance_band' | 'prompts' | 'interests'> &
-    Partial<Pick<Person, 'age' | 'distance_band'>>;
-};
-
-export function PersonHeader({ person }: Props) {
+export function PersonHeader({ person }: { person: Person }) {
   const token = authStore((state) => state.token);
   return (
     <View style={local.header}>
       {person.photo_url ? (
         <Image
-          accessibilityLabel={`Photo of ${person.first_name}`}
+          accessibilityLabel={`Photo of ${person.first_name ?? 'this person'}`}
           style={local.photo}
           // Photos are served only to those allowed to see them.
           source={{ uri: API_URL + person.photo_url, headers: { Authorization: `Bearer ${token}` } }}
@@ -32,7 +26,7 @@ export function PersonHeader({ person }: Props) {
       )}
       <View style={local.about}>
         <Text style={styles.heading}>{person.first_name}</Text>
-        {person.age !== undefined && <Text>{`${person.age} · ${person.distance_band}`}</Text>}
+        <Text>{[person.age, person.distance_band].filter((fact) => fact != null).join(' · ')}</Text>
         {person.is_synthetic && <AiPersonaBadge />}
       </View>
     </View>

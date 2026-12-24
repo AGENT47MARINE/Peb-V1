@@ -21,7 +21,7 @@ export default function Profile() {
   const [me, setMe] = useState<Me>();
   const [offline, setOffline] = useState(false);
   const [showCard, setShowCard] = useState(false);
-  const { busy, failure, submit } = useSubmit('consents');
+  const { busy, failure, submit } = useSubmit();
 
   const load = useCallback(() => {
     api.GET('/me').then(

@@ -3,16 +3,20 @@ import { useEffect } from 'react';
 import { Button, Pressable, Text } from 'react-native';
 
 import { getChats, type Other } from '../../src/api/chat';
+import type { Person } from '../../src/api/drop';
 import { useRemote } from '../../src/api/useRemote';
 import { PersonHeader } from '../../src/components/PersonHeader';
 import { card } from '../../src/components/TrailerCard';
 import { ErrorText, Page } from '../../src/onboarding/ui';
 import { onActivity } from '../../src/realtime/events';
 
-const person = ({ id, first_name, ...other }: Other) => ({
+const person = ({ id, ...other }: Other): Person => ({
   ...other,
   user_id: id,
-  first_name: first_name ?? 'Someone',
+  age: null,
+  distance_band: null,
+  prompts: [],
+  interests: [],
 });
 
 export default function Chats() {

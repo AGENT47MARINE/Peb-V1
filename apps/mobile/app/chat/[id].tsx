@@ -15,7 +15,6 @@ import {
 } from 'react-native';
 
 import {
-  block,
   getChat,
   getChats,
   getMessages,
@@ -24,7 +23,9 @@ import {
   unmatch,
   type ChatView,
   type Message,
+  type Other,
 } from '../../src/api/chat';
+import type { Person } from '../../src/api/drop';
 import {
   getLines,
   getPremiere,
@@ -33,6 +34,7 @@ import {
   type Recap,
 } from '../../src/api/premiere';
 import { PersonHeader } from '../../src/components/PersonHeader';
+import { ProfileSafety } from '../../src/components/ProfileSafety';
 import { ReportButton } from '../../src/components/ReportButton';
 import { card } from '../../src/components/TrailerCard';
 import { ApiError, useSubmit } from '../../src/onboarding/submit';
@@ -46,14 +48,17 @@ import { usePoll } from '../../src/realtime/foreground';
 const MESSAGES_MS = 3_000;
 const PREMIERE_MS = 10_000;
 
-const PERSON_REASONS = [
-  'Rude or unsafe',
-  'Pretending to be someone else',
-  'Shares private details',
-  'Something else',
-];
-
 type Card = { dateId: number; view: PremiereView; recap?: Recap; turns: Turn[] };
+
+/** A chat knows no age, distance or profile. */
+const profile = ({ id, ...other }: Other): Person => ({
+  ...other,
+  user_id: id,
+  age: null,
+  distance_band: null,
+  prompts: [],
+  interests: [],
+});
 
 export default function Chat() {
   const id = Number(useLocalSearchParams<{ id: string }>().id);
@@ -68,7 +73,7 @@ export default function Chat() {
   const over = useRef(false);
   const lines = useRef<{ dateId: number; turns: Turn[] } | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const { busy, failure, submit } = useSubmit('consents');
+  const { busy, failure, submit } = useSubmit();
 
   const load = useCallback(async () => {
     if (over.current) return;
@@ -144,18 +149,23 @@ export default function Chat() {
     });
   };
 
-  /** Block and unmatch are both final, so each is asked about first. */
-  const confirm = (action: 'Unmatch' | 'Block', warning: string, work: () => Promise<unknown>) =>
-    Alert.alert(`${action}?`, warning, [
+  /** Nothing is left to show: the chat closed by the user's own unmatch or block. */
+  const leave = () => {
+    over.current = true;
+    router.dismissTo('/chats');
+  };
+
+  /** Final, so asked about first. */
+  const confirmUnmatch = () =>
+    Alert.alert('Unmatch?', `This ends your chat with ${name} for good.`, [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: action,
+        text: 'Unmatch',
         style: 'destructive',
         onPress: () =>
           void submit(async () => {
-            await work();
-            over.current = true;
-            router.dismissTo('/chats');
+            await unmatch(id);
+            leave();
           }),
       },
     ]);
@@ -170,7 +180,7 @@ export default function Chat() {
   }
 
   const other = chat?.other;
-  const name = other?.first_name ?? 'Someone';
+  const name = other?.first_name ?? 'this person';
   const open = chat?.status === 'open';
   const suggest = open && chat.icebreaker && messages.every((m) => m.sender !== 'me');
 
@@ -186,40 +196,12 @@ export default function Chat() {
         {offline && <ErrorText>Can't reach the server</ErrorText>}
         {other && (
           <>
-            <PersonHeader person={{ ...other, user_id: other.id, first_name: name }} />
+            <PersonHeader person={profile(other)} />
             {chat.is_practice && <Text style={local.note}>Practice chat with an AI persona</Text>}
-            <View style={styles.row}>
-              {open && (
-                <Button
-                  title="Unmatch"
-                  color="#666"
-                  disabled={busy}
-                  onPress={() =>
-                    confirm('Unmatch', `This ends your chat with ${name} for good.`, () =>
-                      unmatch(id),
-                    )
-                  }
-                />
-              )}
-              <Button
-                title="Block"
-                color="#b00020"
-                disabled={busy}
-                onPress={() =>
-                  confirm(
-                    'Block',
-                    `You and ${name} won't see each other again. This can't be undone.`,
-                    () => block(other.id),
-                  )
-                }
-              />
-            </View>
-            <ReportButton
-              targetKind="user"
-              targetId={other.id}
-              label={`Report ${name}`}
-              reasons={PERSON_REASONS}
-            />
+            {open && (
+              <Button title="Unmatch" color="#666" disabled={busy} onPress={confirmUnmatch} />
+            )}
+            <ProfileSafety person={profile(other)} onBlocked={leave} />
           </>
         )}
         {open && premiere && (

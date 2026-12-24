@@ -6,19 +6,15 @@ import { sendReport, type ReportKind } from '../api/drop';
 import { useSubmit } from '../onboarding/submit';
 import { Chip, ErrorText, styles } from '../onboarding/ui';
 
-const REASONS = ['Made something up', 'Rude or unsafe', 'Shares private details', 'Something else'];
+const SHARED = ['Rude or unsafe', 'Shares private details', 'Something else'];
+const LINE_REASONS = ['Made something up', ...SHARED];
+const PERSON_REASONS = ['Fake profile', ...SHARED];
 
-type Props = {
-  targetKind: ReportKind;
-  targetId: number;
-  label?: string;
-  reasons?: string[];
-};
+type Props = { targetKind: ReportKind; targetId: number; label?: string };
 
-export function ReportButton(props: Props) {
-  const { targetKind, targetId, label = 'Report this AI message', reasons = REASONS } = props;
+export function ReportButton({ targetKind, targetId, label = 'Report this AI message' }: Props) {
   const [stage, setStage] = useState<'closed' | 'choosing' | 'sent'>('closed');
-  const { busy, failure, submit } = useSubmit('consents');
+  const { busy, failure, submit } = useSubmit();
 
   if (stage === 'sent') {
     return (
@@ -44,7 +40,7 @@ export function ReportButton(props: Props) {
       </Pressable>
       {stage === 'choosing' && (
         <View style={styles.row}>
-          {reasons.map((reason) => (
+          {(targetKind === 'user' ? PERSON_REASONS : LINE_REASONS).map((reason) => (
             <Chip key={reason} label={reason} disabled={busy} onPress={() => void report(reason)} />
           ))}
         </View>

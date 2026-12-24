@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../src/api/client';
+import type { FullDateParams } from '../../src/api/fullDate';
 import { AiPersonaBadge } from '../../src/components/AiPersonaBadge';
 import { ReportButton } from '../../src/components/ReportButton';
 import { ApiError, unwrap } from '../../src/onboarding/submit';
@@ -11,15 +12,14 @@ import { ErrorText, Page } from '../../src/onboarding/ui';
 import type { Turn } from '../../src/realtime/dateStream';
 
 export default function FullDate() {
-  const { id, name, synthetic } = useLocalSearchParams<{
-    id: string;
-    name?: string;
-    synthetic?: string;
-  }>();
+  const { id, name, synthetic } = useLocalSearchParams<FullDateParams>();
+  // Without it a persona's lines could show unbadged, so nothing is shown at all.
+  const known = synthetic === 'yes' || synthetic === 'no';
   const [turns, setTurns] = useState<Turn[]>();
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
+    if (!known) return;
     setError('');
     api
       .GET('/dates/{date_id}/turns', { params: { path: { date_id: Number(id) } } })
@@ -27,12 +27,14 @@ export default function FullDate() {
       .then(setTurns, (failed) =>
         setError(failed instanceof ApiError ? failed.failure.message : "Can't reach the server"),
       );
-  }, [id]);
+  }, [id, known]);
   useEffect(load, [load]);
 
   return (
     <Page>
       <Text style={styles.label}>AI-generated from your agents' date</Text>
+      {!known && <Text>Open this date from its trailer card.</Text>}
+      {known && !turns && !error && <Text>Loading the date…</Text>}
       {error !== '' && (
         <>
           <ErrorText>{error}</ErrorText>
@@ -46,7 +48,7 @@ export default function FullDate() {
             <Text style={styles.speaker}>
               {own ? 'Your agent' : name ? `${name}'s agent` : 'Their agent'}
             </Text>
-            {!own && !!synthetic && <AiPersonaBadge />}
+            {!own && synthetic === 'yes' && <AiPersonaBadge />}
             <Text style={styles.text}>{turn.text}</Text>
             {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
             <ReportButton targetKind="turn" targetId={turn.id} />

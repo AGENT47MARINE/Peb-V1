@@ -64,21 +64,25 @@ export function TurnPlayer(props: Props) {
       {turns.slice(0, visible).map((turn) => {
         const own = turn.speaker === turn.you;
         return (
-          <View key={turn.idx} testID={`line-${turn.idx}`} style={styles.entry}>
-          <Pressable
-            style={[styles.line, own ? styles.own : styles.other]}
-            accessibilityHint={
-              own && props.onLongPressOwnLine ? "Long press to say that's not you" : undefined
-            }
-            onPress={props.onPressLine && (() => props.onPressLine?.(turn))}
-            onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
-            <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
-            {!own && otherIsSynthetic && <AiPersonaBadge />}
-            <Text style={styles.text}>{turn.text}</Text>
-            {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
+          // The report link sits beside the line: inside it, a screen reader could not reach it.
+          <View
+            key={turn.idx}
+            testID={`line-${turn.idx}`}
+            style={[styles.turn, own ? styles.ownSide : styles.otherSide]}>
+            <Pressable
+              style={[styles.line, own ? styles.own : styles.other]}
+              accessibilityHint={
+                own && props.onLongPressOwnLine ? "Long press to say that's not you" : undefined
+              }
+              onPress={props.onPressLine && (() => props.onPressLine?.(turn))}
+              onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
+              <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
+              {!own && otherIsSynthetic && <AiPersonaBadge />}
+              <Text style={styles.text}>{turn.text}</Text>
+              {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
+            </Pressable>
             <ReportButton targetKind="turn" targetId={turn.id} />
-          </Pressable>
-          {props.below?.(turn)}
+            {props.below?.(turn)}
           </View>
         );
       })}
@@ -93,10 +97,12 @@ export function TurnPlayer(props: Props) {
 
 const styles = StyleSheet.create({
   lines: { gap: 12 },
-  entry: { gap: 4 },
-  line: { borderRadius: 12, gap: 4, maxWidth: '85%', padding: 12 },
-  own: { alignSelf: 'flex-end', backgroundColor: '#e3f2fd' },
-  other: { alignSelf: 'flex-start', backgroundColor: '#f1f1f1' },
+  turn: { gap: 4, maxWidth: '85%' },
+  ownSide: { alignSelf: 'flex-end' },
+  otherSide: { alignSelf: 'flex-start' },
+  line: { borderRadius: 12, gap: 4, padding: 12 },
+  own: { backgroundColor: '#e3f2fd' },
+  other: { backgroundColor: '#f1f1f1' },
   speaker: { fontSize: 12, fontWeight: '600' },
   text: { fontSize: 16, lineHeight: 22 },
   flag: { color: '#8a5a00', fontSize: 12 },
