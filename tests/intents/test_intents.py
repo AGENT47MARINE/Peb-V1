@@ -187,6 +187,24 @@ async def test_repeated_like_is_idempotent(pool, db, people, persona):
     assert len(await jobs_of(db, "synthetic.decide")) == 1
 
 
+async def test_no_liked_you_from_someone_passed_on(pool, db, people):
+    """A person who passed on the actor within the picks' window is not told the actor
+    likes them (final review B-MUST); after the window, they are."""
+    a, b, c = await people(3)
+    await act_in(pool, b, a, "pass")
+    await db.execute(
+        "INSERT INTO pair_intents (actor_id, target_id, intent, updated_at) "
+        "VALUES (%s, %s, 'passed', now() - interval '31 days')",
+        (c, a),
+    )
+
+    await act_in(pool, a, b, "interested")
+    await act_in(pool, a, c, "interested")
+
+    assert await activity(db, b) == []
+    assert await activity(db, c) == [("liked_you", {"user_id": a})]
+
+
 async def test_simultaneous_interest_one_chat(pool, db, people):
     pairs = [tuple(await people(2)) for _ in range(5)]
     taps = [(x, y) for a, b in pairs for x, y in ((a, b), (b, a))]

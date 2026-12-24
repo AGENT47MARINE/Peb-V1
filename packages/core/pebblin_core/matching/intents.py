@@ -183,7 +183,8 @@ async def act(
       short date's trailer if there is one, and both are told `chat_opened` (AI personas
       have no phone, so they are not). Their premiere starts, unless either has AI dates off.
     - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
-      who is not chatting with them yet is told `liked_you`.
+      who is not chatting with them yet, and has not passed on them within the picks'
+      window, is told `liked_you`.
     - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
       delay set by `settings.synthetic_mode`: one answer per like.
     - No short date is offered with someone who passed on the actor within the window.
@@ -233,7 +234,12 @@ async def act(
                 await start_premiere(conn, chat_id)  # unless either has AI dates off
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
-            if chat_id is None and not target_synthetic:
+            # Never to someone who passed on the actor within the picks' window.
+            if (
+                chat_id is None
+                and not target_synthetic
+                and not await _passed_recently(conn, target, actor)
+            ):
                 await push(conn, target, "liked_you", {"user_id": actor})
         if target_synthetic and mine not in LIKES and theirs is None:
             mode = (settings or Settings()).synthetic_mode
