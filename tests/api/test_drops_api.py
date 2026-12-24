@@ -185,6 +185,31 @@ async def test_like_label_by_mode(client, db, token, drop_tester, man, mode, pla
     assert [card["like_label"] for card in likes["items"]] == [plain_label]
 
 
+async def test_ask_user_and_off_user_meet_by_mutual_like(client, db, token, drop_tester, man):
+    """No date can ever run with an Off user, so the Ask-me-first tester's button says
+    "Like", and their Like is interest: with the Off user's own like, the chat opens."""
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    omar = await man("Omar", ai_mode="off")
+    card = await insert_item(db, drop_tester, omar)
+    keen = await man("Kunal", ai_mode="off")
+    await set_intent(db, keen, drop_tester, "interested")
+    await set_intent(db, omar, drop_tester, "interested")
+    headers = auth(token)
+
+    [shown] = (await get_drop(client, token))["items"]
+    assert shown["like_label"] == "Like"
+    likes = (await client.get("/likes-you", headers=headers)).json()["items"]
+    assert [card["like_label"] for card in likes] == ["Like"]  # Kunal; Omar is in the list
+
+    response = await client.post(f"/drop/{card}", json={"action": "like"}, headers=headers)
+
+    body = response.json()
+    assert body["status"] == "acted" and body["chat_id"] is not None
+    assert await all_(db, "SELECT intent FROM pair_intents WHERE actor_id = %s AND "
+                      "target_id = %s", (drop_tester, omar)) == [("interested",)]
+    assert await all_(db, "SELECT count(*) FROM dates") == [(0,)]
+
+
 async def test_like_on_a_plain_card_starts_a_date(client, db, token, drop_tester, man):
     arun = await man("Arun", is_synthetic=True)
     card = await insert_item(db, drop_tester, arun)

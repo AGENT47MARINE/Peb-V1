@@ -47,7 +47,7 @@ class DropItem(BaseModel):
     trailer: TrailerView | None
     like_label: str
     """"Interested" on a trailer; on a plain card "Send my agent" for an Ask-me-first
-    user, else "Like"."""
+    user, unless the other person is Off (no date can run), else "Like"."""
     trailer_ready: bool
     """A trailer card whose agent the user sent: "Trailer ready", listed first."""
     agent_on_date: bool
@@ -125,9 +125,11 @@ async def people(conn: AsyncConnection, viewer: int, ids: list[int]) -> dict[int
     return cards
 
 
-async def _mode(conn: AsyncConnection, user_id: int) -> str:
-    cur = await conn.execute("SELECT ai_mode FROM users WHERE id = %s", (user_id,))
-    return (await cur.fetchone())[0]
+async def _modes(conn: AsyncConnection, ids: list[int]) -> dict[int, str]:
+    """AI modes by user id: a plain card's button depends on both people's."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute("SELECT id, ai_mode FROM users WHERE id = ANY(%s)", (ids,))
+    return dict(await cur.fetchall())
 
 
 @router.get("/drop")
@@ -145,8 +147,9 @@ async def get_drop(user: CurrentUser, conn: Conn, request: Request) -> Drop:
         (user.id,),
     )
     rows = await cur.fetchall()
-    mode = await _mode(conn, user.id)
-    cards = await people(conn, user.id, [row["target_id"] for row in rows])
+    targets = [row["target_id"] for row in rows]
+    modes = await _modes(conn, [user.id, *targets])
+    cards = await people(conn, user.id, targets)
     items = []
     for row in rows:
         trailer = None
@@ -159,7 +162,7 @@ async def get_drop(user: CurrentUser, conn: Conn, request: Request) -> Drop:
                 kind=kind,
                 person=cards[row["target_id"]],
                 trailer=trailer,
-                like_label=drops.like_label(kind, mode),
+                like_label=drops.like_label(kind, modes[user.id], modes[row["target_id"]]),
                 trailer_ready=trailer is not None and row["sent"],
                 agent_on_date=row["status"] == "preparing",
             )
@@ -193,11 +196,14 @@ async def get_likes_you(user: CurrentUser, conn: Conn) -> LikesYou:
     """Plain cards of the people who sent their agent to the user or are interested in them,
     and are not in the user's list."""
     ids = await drops.likes_you(conn, user.id)
-    mode = await _mode(conn, user.id)
+    modes = await _modes(conn, [user.id, *ids])
     cards = await people(conn, user.id, ids)
     return LikesYou(
         items=[
-            LikeCard(person=cards[uid], like_label=drops.like_label("plain", mode)) for uid in ids
+            LikeCard(
+                person=cards[uid], like_label=drops.like_label("plain", modes[user.id], modes[uid])
+            )
+            for uid in ids
         ]
     )
 

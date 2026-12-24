@@ -1,10 +1,12 @@
 """The daily Date Drop: preparation, mirror items, batch trailers, delivery, first drop,
 expiry, acting on cards and "Likes you" (spec 5.5, A20, A21)."""
 
+import asyncio
 import math
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from drops_helpers import (
     activity,
@@ -26,7 +28,7 @@ from drops_helpers import (
 from helpers import all_, save_fresh_card
 from pebblin_core import drops
 from pebblin_core.dates.trailers import on_short_done
-from pebblin_core.jobs import MAX_ATTEMPTS, Priority, enqueue
+from pebblin_core.jobs import MAX_ATTEMPTS, Priority, enqueue, fail
 from pebblin_core.llm.fake import FakeLLM
 from pebblin_worker import scheduler
 from pebblin_worker.handlers import HANDLERS
@@ -70,6 +72,21 @@ async def tick(db, fn, now: datetime) -> None:
     await fn(db, drops.Settings(_env_file=None), now)
 
 
+async def blocked(db, conn, task: asyncio.Task) -> bool:
+    """Whether `task`, running on `conn`, comes to wait on a lock (True) or ends first."""
+    for _ in range(200):
+        if task.done():
+            return False
+        [(waiting,)] = await all_(
+            db, "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+            (conn.info.backend_pid,),
+        )
+        if waiting:
+            return True
+        await asyncio.sleep(0.02)
+    raise AssertionError("the task neither ended nor waited on a lock")
+
+
 # --- preparing ---
 
 
@@ -100,7 +117,11 @@ async def test_a_full_list_gets_an_empty_drop(db, person, tess):
 
     assert await prepare(db, tess) == 0
 
-    assert await drop_row(db, await todays_drop(db, tess)) == (False, False)
+    drop_id = await todays_drop(db, tess)
+    assert await drop_row(db, drop_id) == (False, False)
+    await tick(db, drops.tick_deliver, at(21, 0))
+    assert await drop_row(db, drop_id) == (True, True)
+    assert await activity(db, tess) == []  # nothing new to show: no drop_ready
 
 
 async def test_dates_start_only_where_the_pair_rule_allows(db, person, tess):
@@ -133,6 +154,19 @@ async def test_a_pair_with_a_trailer_shows_it_again(db, person, tess):
 
     assert (await items_of(db, tess))[arun][0::2] == ("trailer", d)
     assert await all_(db, "SELECT count(*) FROM dates") == [(1,)]
+
+
+async def test_a_pick_already_in_the_list_starts_no_date(db, person, tess):
+    """Someone added to the list meanwhile (by another tester's pick): no item, no date."""
+    arun = await persona(person)
+    await insert_item(db, tess, arun)
+    drop_id = await insert_drop(db, tess, delivered=False, prepared=False)
+
+    added = await drops._add_pick(db, drop_id, tess, "scout", arun, NOW + timedelta(days=7))
+
+    assert added is False
+    assert await all_(db, "SELECT count(*) FROM dates") == [(0,)]
+    assert await jobs_of(db, "date.turn") == []
 
 
 async def test_a_liked_person_is_not_picked_again(db, person, tess):
@@ -231,6 +265,69 @@ async def test_batch_trailers_wait_for_whole_batch(db, person, tess):
     ]
 
 
+async def test_trailer_not_lost_when_a_date_ends_at_the_drop_hour(pool, db, person, tess):
+    """Review I1: the date's final turn and the drop's delivery commit at the same moment.
+    The turn's done handler reads the drop as not prepared yet, so it leaves the trailer to
+    the batch; the delivery must then see the date done and queue the trailer."""
+    slow = await persona(person, "Slow")
+    await insert_drop(db, tess, day=date.today() - timedelta(days=1))
+    await prepare(db, tess)
+    drop_id = await todays_drop(db, tess)
+    d = (await items_of(db, tess))[slow][2]
+    await db.execute("UPDATE dates SET status = 'running' WHERE id = %s", (d,))
+
+    async with pool.connection() as runner, pool.connection() as deliverer:
+        async with runner.transaction():  # as the runner saves the final turn
+            await runner.execute("SELECT status FROM dates WHERE id = %s FOR NO KEY UPDATE", (d,))
+            await runner.execute("UPDATE dates SET status = 'done' WHERE id = %s", (d,))
+            await on_short_done(runner, d)  # the drop is not prepared: the batch's job
+            delivery = asyncio.create_task(
+                drops.tick_deliver(deliverer, drops.Settings(_env_file=None), at(21, 0))
+            )
+            waited = await blocked(db, deliverer, delivery)
+        await delivery
+
+    assert await drop_row(db, drop_id) == (True, True)
+    assert await jobs_of(db, "trailer.write") == [
+        ({"date_id": d}, Priority.TRAILER, f"trailer:{d}")
+    ]
+    assert waited  # the delivery waited on the date the final turn held
+
+
+async def test_lost_trailers_are_queued_by_the_tick(db, person, tess):
+    """The safety net: a done date a card waits on, with no trailer and no trailer job ever,
+    gets its trailer queued. Nothing else does."""
+    statuses = {"Lost": "done", "Waiting": "done", "Written": "done", "Dead": "done",
+                "Gone": "done", "Running": "running"}
+    who, dates = {}, {}
+    for name, status in statuses.items():
+        who[name] = await persona(person, name)
+        dates[name] = await insert_date(db, tess, who[name], status=status)
+    delivered = await insert_drop(db, tess, day=date.today() - timedelta(days=1))
+    unprepared = await insert_drop(db, tess, prepared=False, delivered=False)
+    await insert_item(db, tess, who["Lost"], drop_id=delivered, date_id=dates["Lost"])
+    await insert_item(db, tess, who["Waiting"], "preparing", drop_id=unprepared,
+                      date_id=dates["Waiting"])  # its batch will queue it
+    await insert_item(db, tess, who["Written"], "trailer", date_id=dates["Written"])
+    await insert_trailer(db, dates["Written"])
+    await insert_item(db, tess, who["Dead"], date_id=dates["Dead"])  # released when it died
+    await db.execute(
+        "INSERT INTO jobs (kind, payload, priority, status) "
+        "VALUES ('trailer.write', %s, %s, 'dead')",
+        (Jsonb({"date_id": dates["Dead"]}), Priority.TRAILER),
+    )
+    await insert_item(db, tess, who["Gone"], "acted", date_id=dates["Gone"])
+    await insert_item(db, tess, who["Running"], "preparing", date_id=dates["Running"])
+
+    await tick(db, drops.tick_lost_trailers, at(21, 5))
+    await tick(db, drops.tick_lost_trailers, at(21, 6))  # queued once
+
+    d = dates["Lost"]
+    assert await jobs_of(db, "trailer.write") == [
+        ({"date_id": d}, Priority.TRAILER, f"trailer:{d}")
+    ]
+
+
 async def test_drop_waits_for_the_drop_hour(db, person, tess):
     await persona(person)
     await insert_drop(db, tess, day=date.today() - timedelta(days=2))  # not her first
@@ -244,10 +341,8 @@ async def test_drop_waits_for_the_drop_hour(db, person, tess):
 
     await tick(db, drops.tick_deliver, at(21, 0))
     assert await drop_row(db, today) == (True, True)
-    assert await activity(db, tess) == [
-        ("drop_ready", {"drop_id": late}),
-        ("drop_ready", {"drop_id": today}),
-    ]
+    # Yesterday's drop had no card: delivered without a word.
+    assert await activity(db, tess) == [("drop_ready", {"drop_id": today})]
 
 
 async def test_delivery_keeps_dates_and_spares_ask_sends(db, person, tess):
@@ -343,8 +438,16 @@ async def test_first_drop_delivered_when_trailers_finish(db, person, tess):
     await tick(db, drops.tick_deliver, at(10, 12))
     assert await drop_row(db, drop_id) == (True, False)
 
-    # The second trailer's job died: its dead hook made the item plain.
-    await db.execute("UPDATE jobs SET status = 'dead' WHERE kind = 'trailer.write'")
+    # The editor keeps failing on the second trailer: its job dies, and its dead hook makes
+    # the item plain.
+    [(job_id,)] = await all_(
+        db, "SELECT id FROM jobs WHERE kind = 'trailer.write' AND status = 'queued'"
+    )
+    await db.execute(
+        "UPDATE jobs SET status = 'running', attempts = %s WHERE id = %s", (MAX_ATTEMPTS, job_id)
+    )
+    await fail(db, job_id, "ConnectionError")
+    assert (await items_of(db, tess))[two] == ("plain", drop_id, dates[two])
     await tick(db, drops.tick_deliver, at(10, 14))
     assert await drop_row(db, drop_id) == (True, True)  # long before the drop hour
     assert await activity(db, tess) == [("drop_ready", {"drop_id": drop_id})]
@@ -435,7 +538,9 @@ async def test_tick_prepare_from_the_prep_hour(db, person, tess):
 def test_worker_registers_drop_jobs_and_ticks():
     assert {"drop.prepare", "drop.first"} <= HANDLERS.keys()
     names = [run.__name__ for run in scheduler.TICKS]
-    assert names[-4:] == ["tick_expire", "tick_prepare", "tick_batch_trailers", "tick_deliver"]
+    assert names[-5:] == [
+        "tick_expire", "tick_prepare", "tick_batch_trailers", "tick_lost_trailers", "tick_deliver"
+    ]
 
 
 # --- the estimate ---
@@ -611,6 +716,41 @@ async def test_acting_on_a_liker(db, person, tess):
     await set_intent(db, blocked, tess, "interested")
     await db.execute("INSERT INTO blocks VALUES (%s, %s)", (tess, blocked))
     assert await drops.act_on_liker(db, tess, blocked, "pass", SETTINGS, NOW) is None
+
+
+async def test_acting_on_a_liker_added_meanwhile(db, person, tess, monkeypatch):
+    """Their card was added between the look and the insert: the action uses that card."""
+    keen = await person("Kunal")
+    await set_intent(db, keen, tess, "interested")
+    card = await insert_item(db, tess, keen)
+    real_open_item = drops._open_item
+    looks = []
+
+    async def first_look_misses(conn, user_id, target):
+        looks.append(target)
+        return None if len(looks) == 1 else await real_open_item(conn, user_id, target)
+
+    monkeypatch.setattr(drops, "_open_item", first_look_misses)
+
+    acted = await drops.act_on_liker(db, tess, keen, "pass", SETTINGS, NOW)
+
+    assert (acted.item_id, acted.status) == (card, "acted") and len(looks) == 2
+
+
+async def test_acting_on_a_liker_waits_for_the_users_row(pool, db, person, tess):
+    """The lock preparing a drop takes: the list changes one way at a time."""
+    keen = await person("Kunal")
+    await set_intent(db, keen, tess, "interested")
+    async with pool.connection() as other, pool.connection() as api:
+        async with other.transaction():
+            await other.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (tess,))
+            acting = asyncio.create_task(
+                drops.act_on_liker(api, tess, keen, "pass", SETTINGS, NOW)
+            )
+            assert await blocked(db, api, acting)
+        acted = await acting
+        await api.commit()
+    assert acted.status == "acted"
 
 
 async def test_sending_an_agent_to_a_liker_starts_their_date(db, person, tess):

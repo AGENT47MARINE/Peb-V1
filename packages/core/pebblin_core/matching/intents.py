@@ -94,12 +94,16 @@ async def _passed_recently(conn: AsyncConnection, actor: int, target: int) -> bo
     return (await cur.fetchone())[0]
 
 
-def _intent_for(action: Action, mode: AiMode, current: Intent | None) -> Intent:
+def _intent_for(
+    action: Action, mode: AiMode, their_mode: AiMode, current: Intent | None
+) -> Intent:
     """A Like is interest, except from an Ask-me-first user, for whom it sends their agent.
-    It never takes back interest already shown."""
+    With an Off user no date can ever run, so there is no agent to send: an Ask-me-first
+    Like is interest there too, and a mutual like opens the chat (spec 5.3). It never takes
+    back interest already shown."""
     if action == "pass":
         return "passed"
-    if action == "interested" or mode != "ask" or current == "interested":
+    if action == "interested" or mode != "ask" or their_mode == "off" or current == "interested":
         return "interested"
     return "sent_agent"
 
@@ -210,7 +214,7 @@ async def act(
         (my_mode, _), (their_mode, target_synthetic) = users[actor], users[target]
 
         mine, theirs = await _intents(conn, actor, target)
-        intent = _intent_for(action, my_mode, mine)
+        intent = _intent_for(action, my_mode, their_mode, mine)
         # A pass is always stamped: a pass made after the window must suppress again.
         if intent != mine or intent == "passed":
             await cur.execute(

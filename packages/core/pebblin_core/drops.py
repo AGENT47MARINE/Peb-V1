@@ -76,12 +76,13 @@ def eta_minutes(settings: Settings, dates: int, trailers: int) -> int:
     return math.ceil(seconds / 60) + 1
 
 
-def like_label(kind: str, viewer_mode: str) -> str:
+def like_label(kind: str, viewer_mode: str, target_mode: str) -> str:
     """The button on a card: a trailer asks for interest; a plain card's Like sends an
-    Ask-me-first user's agent (spec 5.3)."""
+    Ask-me-first user's agent (spec 5.3). With an Off user no date can run, so that Like is
+    plain interest, as `act` records it."""
     if kind == "trailer":
         return INTERESTED
-    return SEND_MY_AGENT if viewer_mode == "ask" else LIKE
+    return SEND_MY_AGENT if viewer_mode == "ask" and target_mode != "off" else LIKE
 
 
 # --- what the owner of an item sees ---
@@ -120,6 +121,13 @@ async def _liked_targets(conn: AsyncConnection, user_id: int) -> set[int]:
 async def _not_to_pick(conn: AsyncConnection, user_id: int) -> set[int]:
     """People a drop leaves out: already in the list, or already liked."""
     return await _open_targets(conn, user_id) | await _liked_targets(conn, user_id)
+
+
+async def lock_user(conn: AsyncConnection, user_id: int) -> None:
+    """Take the user's row lock, as preparing their drop and a consent change do, before
+    adding to their list: changes to it take turns, so the cap of five holds. Take it before
+    any pair's lock."""
+    await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
 
 
 async def empty_reason(conn: AsyncConnection, user_id: int, settings: Settings) -> str:
@@ -209,31 +217,41 @@ async def _add_pick(
     expires_at: datetime,
 ) -> bool:
     """Add one pick to the drop, with the short date the pair rule allows. False if it
-    could not be added after all."""
-    await lock_pair(conn, user_id, target)  # first, as `act` and `save_trailer` lock
-    if await pair_ended(conn, user_id, target):
-        return False
+    could not be added after all.
+
+    Locks in the order every path takes them: users' rows, then the pair, then the date and
+    the items."""
     cur = conn.cursor(row_factory=tuple_row)
     # A share lock: a mode change waits for this commit, and then withdraws the date.
     await cur.execute("SELECT ai_mode FROM users WHERE id = %s FOR SHARE", (target,))
     (their_mode,) = await cur.fetchone()
+    await lock_pair(conn, user_id, target)  # before the items, as `act` and `save_trailer`
+    if await pair_ended(conn, user_id, target):
+        return False
     await cur.execute(
         "SELECT actor_id FROM pair_intents WHERE intent = ANY(%s) "
         "AND (actor_id, target_id) IN ((%s, %s), (%s, %s))",
         (list(LIKES), user_id, target, target, user_id),
     )
     liked_by = {actor for (actor,) in await cur.fetchall()}
+    item_id = await _insert_item(conn, user_id, target, drop_id, "plain", None, expires_at)
+    if item_id is None:  # in the list already: no date to start for it
+        return False
     date_id, status = None, "plain"
     if date_allowed(my_mode, their_mode, user_id in liked_by, target in liked_by):
         date_id = await start_date(conn, "short", user_id, target)
         status = await _date_item_status(conn, date_id)
-    if await _insert_item(conn, user_id, target, drop_id, status, date_id, expires_at) is None:
-        return False
+        await conn.execute(
+            "UPDATE drop_items SET status = %s, date_id = %s WHERE id = %s",
+            (status, date_id, item_id),
+        )
     await _add_mirror(conn, target, user_id, status, date_id, expires_at)
     return True
 
 
-async def prepare_drop(conn: AsyncConnection, user_id: int, day: date, now: datetime) -> int:
+async def prepare_drop(
+    conn: AsyncConnection, user_id: int, day: date, now: datetime, *, synthetic_only: bool = False
+) -> int:
     """Create the user's drop for `day` and fill it; return how many items it added.
 
     Picks top the open items up to five; a person already in the list, or already liked,
@@ -242,6 +260,8 @@ async def prepare_drop(conn: AsyncConnection, user_id: int, day: date, now: date
     is a real tester also gets this user in their own list, if a slot is free.
 
     Only real, onboarded users get drops. A day that has its drop already gets nothing.
+    `synthetic_only` picks AI personas alone: the developer's refresh, which must start no
+    date with a real tester nor touch their list (spec 7).
     Commits, unless the caller has a transaction open.
     """
     async with conn.transaction():
@@ -273,7 +293,9 @@ async def prepare_drop(conn: AsyncConnection, user_id: int, day: date, now: date
         slots = DROP_SIZE - len(await _open_targets(conn, user_id))
         if slots <= 0:
             return 0
-        picks = await compute_picks(conn, user_id, slots, await _not_to_pick(conn, user_id))
+        picks = await compute_picks(
+            conn, user_id, slots, await _not_to_pick(conn, user_id), synthetic_only=synthetic_only
+        )
         expires_at = now + timedelta(days=ITEM_DAYS)
         added = 0
         for pick in picks:
@@ -307,6 +329,13 @@ async def _close_batch(conn: AsyncConnection, drop_id: int, now: datetime) -> No
     """Mark the drop prepared and queue the trailer of each of its dates that is done. A
     date that ends from now on has its trailer queued as it ends."""
     await conn.execute("UPDATE drops SET prepared_at = %s WHERE id = %s", (now, drop_id))
+    # A final turn saving now holds its date `FOR NO KEY UPDATE` while its done handler
+    # reads whether the drop is prepared. This share lock waits for that turn to commit, so
+    # the select below sees the date done; or the turn waits for this commit, and then sees
+    # the drop prepared and queues its trailer itself. Either way the trailer is queued.
+    await conn.execute(
+        f"SELECT 1 FROM dates WHERE id IN ({_BATCH}) ORDER BY id FOR SHARE", {"drop": drop_id}
+    )
     cur = await conn.execute(
         f"SELECT id FROM dates d WHERE id IN ({_BATCH}) AND status = 'done' "
         "AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) ORDER BY id",
@@ -372,9 +401,13 @@ async def deliver(conn: AsyncConnection, drop_id: int, now: datetime) -> bool:
         {"drop": drop_id, "likes": list(LIKES)},
     )
     await conn.execute("UPDATE drops SET delivered_at = %s WHERE id = %s", (now, drop_id))
-    cur = await conn.execute("SELECT is_synthetic FROM users WHERE id = %s", (user_id,))
-    (synthetic,) = await cur.fetchone()
-    if not synthetic:  # AI personas have no phone, nor any drop
+    cur = await conn.execute(
+        "SELECT NOT is_synthetic AND EXISTS (SELECT 1 FROM drop_items i "
+        f"WHERE i.drop_id = %(drop)s AND {VISIBLE}) FROM users WHERE id = %(user)s",
+        {"drop": drop_id, "user": user_id},
+    )
+    (tell,) = await cur.fetchone()
+    if tell:  # a card to show, and a phone to show it on (AI personas have none)
         await push(conn, user_id, "drop_ready", {"drop_id": drop_id})
     log.info("drop %s delivered", drop_id)
     return True
@@ -556,7 +589,9 @@ async def act_on_item(
             return None
         (target,) = row
         await lock_pair(conn, user_id, target)  # before the item, as `save_trailer` locks
-        await cur.execute(f"SELECT status FROM drop_items i WHERE id = %s AND {VISIBLE}", (item_id,))
+        await cur.execute(
+            f"SELECT status FROM drop_items i WHERE id = %s AND {VISIBLE}", (item_id,)
+        )
         row = await cur.fetchone()
         if row is None:
             return None
@@ -605,22 +640,30 @@ async def act_on_liker(
     open card for them, or on a new one outside any drop, so a trailer of their date has a
     place to show."""
     async with conn.transaction():
+        await lock_user(conn, user_id)
         await lock_pair(conn, user_id, liker)
         if await _intent(conn, liker, user_id) not in LIKES:
             return None
         if await pair_ended(conn, user_id, liker):
             return None
-        cur = await conn.execute(
-            "SELECT id FROM drop_items WHERE user_id = %s AND target_id = %s AND status = ANY(%s)",
-            (user_id, liker, OPEN_ITEMS),
-        )
-        row = await cur.fetchone()
-        if row is not None:
-            item_id = row[0]
-        else:
+        item_id = await _open_item(conn, user_id, liker)
+        if item_id is None:
             expires_at = now + timedelta(days=ITEM_DAYS)
             item_id = await _insert_item(conn, user_id, liker, None, "plain", None, expires_at)
+        if item_id is None:  # added meanwhile, by a path that does not take these locks
+            item_id = await _open_item(conn, user_id, liker)
+        if item_id is None:
+            return None
         return await _act_on_card(conn, user_id, liker, item_id, action, settings)
+
+
+async def _open_item(conn: AsyncConnection, user_id: int, target: int) -> int | None:
+    cur = await conn.execute(
+        "SELECT id FROM drop_items WHERE user_id = %s AND target_id = %s AND status = ANY(%s)",
+        (user_id, target, OPEN_ITEMS),
+    )
+    row = await cur.fetchone()
+    return row[0] if row else None
 
 
 # --- the worker's jobs ---
@@ -729,6 +772,32 @@ async def tick_batch_trailers(conn: AsyncConnection, settings: Settings, now: da
             await close_batch_if_done(conn, drop_id, now)
 
 
+_LOST_TRAILERS = f"""
+SELECT d.id FROM dates d
+WHERE d.kind = 'short' AND d.status = 'done'
+  AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id)
+  AND EXISTS (SELECT 1 FROM drop_items i WHERE i.date_id = d.id AND i.status = ANY(%(open)s))
+  AND NOT EXISTS (SELECT 1 FROM drop_items i JOIN drops p ON p.id = i.drop_id
+                  WHERE i.date_id = d.id AND p.prepared_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write'
+                  AND j.payload->>'date_id' = d.id::text)
+ORDER BY d.id
+"""
+"""Done short dates a card waits on that have no trailer and never had a trailer job: not
+one whose batch is still being prepared (the batch queues it), nor one whose job ran (it
+was written, or the date was withdrawn) or died (its items were released)."""
+
+
+async def tick_lost_trailers(conn: AsyncConnection, settings: Settings, now: datetime) -> None:
+    """Queue the trailer of any done date that a card waits on and that slipped through:
+    the safety net for a trailer neither the batch nor the date's end queued."""
+    async with conn.transaction():
+        cur = await conn.execute(_LOST_TRAILERS, {"open": OPEN_ITEMS})
+        for (date_id,) in await cur.fetchall():
+            log.warning("date %s had no trailer queued: queueing it now", date_id)
+            await enqueue_trailer(conn, date_id)
+
+
 async def tick_deliver(conn: AsyncConnection, settings: Settings, now: datetime) -> None:
     """Deliver the drops due: from the drop hour, today's and any left from earlier days; a
     first drop as soon as its trailers are written (A21), or at the next day's drop hour at
@@ -758,6 +827,6 @@ async def tick_expire(conn: AsyncConnection, settings: Settings, now: datetime) 
         )
 
 
-TICKS = [tick_expire, tick_prepare, tick_batch_trailers, tick_deliver]
+TICKS = [tick_expire, tick_prepare, tick_batch_trailers, tick_lost_trailers, tick_deliver]
 """In order: expiry frees slots before preparation tops them up; a batch closes before its
 drop is delivered."""

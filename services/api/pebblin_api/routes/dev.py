@@ -36,12 +36,16 @@ async def _clear_today(conn, user_id: int) -> None:
 
 @router.post("/drop/refresh")
 async def refresh_drop(user: CurrentUser, conn: Conn) -> Refreshed:
-    """Top the caller's list up to five now, and deliver it at once, as the drop hour
-    would: a card whose date is still running shows as a plain card, and turns into a
-    trailer card when its trailer is written."""
+    """Top the caller's list up to five now with AI personas, and deliver it at once, as
+    the drop hour would: a card whose date is still running shows as a plain card, and turns
+    into a trailer card when its trailer is written. Real testers are never picked here."""
     now = deps.utcnow()
+    await drops.lock_user(conn, user.id)
     await _clear_today(conn, user.id)
-    added = await drops.prepare_drop(conn, user.id, drops.local(now).date(), now)
+    # AI personas only: a shortcut never starts a date with a real tester (spec 7).
+    added = await drops.prepare_drop(
+        conn, user.id, drops.local(now).date(), now, synthetic_only=True
+    )
     cur = await conn.execute(
         "SELECT id FROM drops WHERE user_id = %s AND delivered_at IS NULL ORDER BY id", (user.id,)
     )
@@ -54,6 +58,7 @@ async def refresh_drop(user: CurrentUser, conn: Conn) -> Refreshed:
 async def reset_day(user: CurrentUser, conn: Conn) -> None:
     """Start the caller's day again: their open cards expire and today's drop is forgotten,
     so the next preparation fills a whole new drop."""
+    await drops.lock_user(conn, user.id)
     await conn.execute(
         "UPDATE drop_items SET status = 'expired' WHERE user_id = %s AND status = ANY(%s)",
         (user.id, OPEN_ITEMS),
@@ -73,6 +78,7 @@ async def persona_interested(
         raise HTTPException(404, "No such user")
     if not row[0]:
         raise HTTPException(403, "Only an AI persona can be made interested")
+    await drops.lock_user(conn, user.id)
     result = await act(conn, user_id, user.id, "interested", settings=request.app.state.settings)
     await drops.follow_up(conn, user_id, user.id, result)
     return PersonaInterest(chat_id=result.chat_id)

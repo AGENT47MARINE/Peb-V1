@@ -122,22 +122,33 @@ async def test_dev_param_routes_have_access_cases(dev_client, dev_persona, reque
 
 
 async def test_dev_refresh_delivers_now(dev_client, db, make_users, dev_user, dev_token):
-    for name in ("Arun", "Bala"):
-        await make_person(make_users, db, name, is_synthetic=True)
-    await make_person(make_users, db, "Omar", ai_mode="off")
+    personas = {await make_person(make_users, db, name, is_synthetic=True)
+                for name in ("Arun", "Bala")}
+    # A real tester who suits the developer best: never picked by the shortcut (spec 7).
+    ravi = await make_person(make_users, db, "Ravi")
+    other_tester = await make_person(make_users, db, "Kiran")
+    card = await insert_item(db, ravi, await make_person(make_users, db, "Meera", gender="woman",
+                                                         interested_in=("man",), vectors=False))
+    before = await all_(db, "SELECT * FROM drop_items WHERE user_id = ANY(%s) ORDER BY id",
+                        ([ravi, other_tester],))
 
     response = await dev_client.post("/dev/drop/refresh", headers=auth(dev_token))
 
-    assert response.json() == {"added": 3}
+    assert response.json() == {"added": 2}
     drop = (await dev_client.get("/drop", headers=auth(dev_token))).json()
-    assert len(drop["items"]) == 3  # at once: the dates still run, so plain cards for now
-    assert {i["kind"] for i in drop["items"]} == {"plain"}
+    assert {i["person"]["user_id"] for i in drop["items"]} == personas
+    assert {i["kind"] for i in drop["items"]} == {"plain"}  # at once: the dates still run
+    after = await all_(db, "SELECT * FROM drop_items WHERE user_id = ANY(%s) ORDER BY id",
+                       ([ravi, other_tester],))
+    assert after == before and len(after) == 1 and after[0][0] == card
+    assert await all_(db, "SELECT count(*) FROM dates WHERE %s IN (user_a, user_b) "
+                      "OR %s IN (user_a, user_b)", (ravi, other_tester)) == [(0,)]
     [(drop_id,)] = await all_(db, "SELECT id FROM drops WHERE delivered_at IS NOT NULL")
     assert await activity(db, dev_user) == [("drop_ready", {"drop_id": drop_id})]
     assert len(await all_(db, "SELECT id FROM dates WHERE status = 'queued'")) == 2
 
     again = await dev_client.post("/dev/drop/refresh", headers=auth(dev_token))
-    assert again.json() == {"added": 0}  # the list is full: nobody new to add
+    assert again.json() == {"added": 0}  # no AI persona left to add
 
 
 async def test_dev_reset_day(dev_client, db, make_users, dev_user, dev_token):
