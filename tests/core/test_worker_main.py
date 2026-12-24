@@ -76,8 +76,8 @@ async def test_the_worker_wraps_the_gateway_in_retries(started, settings):
     llm = started["deps"].llm
     assert isinstance(llm, RetryingLLM)
     assert llm.backoff == main.WORKER_BACKOFF == (15.0, 45.0)
-    # A timed-out call is not tried again: retried, two editor calls would pass the
-    # 15-minute stale-job limit.
+    # A timed-out call is not tried again: it would hold the one worker for another
+    # whole timeout.
     assert llm.retry_timeouts is False
     assert started["pool_object"].closed
 
@@ -102,7 +102,7 @@ async def test_the_wrapper_retries_a_failed_load_and_not_a_timeout(settings):
 
 
 async def test_the_worker_takes_back_jobs_left_running_before_its_first_job(started, settings):
-    """Crash recovery does not wait out the 15-minute stale window: before anything else,
+    """Crash recovery does not wait out the stale window: before anything else,
     the worker recovers every job another worker id left running, with its own id."""
     await main.main(settings)
 

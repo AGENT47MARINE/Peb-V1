@@ -22,7 +22,7 @@ DEFAULT_BACKOFF = (20.0, 60.0, 120.0)
 
 def is_load_failure(error: BaseException, *, timeouts: bool = True) -> bool:
     """A server error (HTTP 5xx) or a dropped connection. With `timeouts=False` a call that
-    timed out is not one: retrying it would hold a job past the queue's stale-job limit."""
+    timed out is not one: retrying it would hold the one worker for another whole timeout."""
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code >= 500
     if isinstance(error, httpx.TimeoutException):

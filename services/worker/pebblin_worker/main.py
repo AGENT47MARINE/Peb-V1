@@ -19,7 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import recover_dates
 from pebblin_core.db import get_pool
-from pebblin_core.jobs import claim_next, complete, fail, recover_at_start
+from pebblin_core.jobs import claim_next, complete, fail, heartbeat, recover_at_start
 from pebblin_core.llm.gateway import OllamaGateway
 from pebblin_core.llm.retry import RetryingLLM
 from pebblin_core.models import force_offline
@@ -40,26 +40,51 @@ IDLE_SECONDS = 1.0
 TICK_SECONDS = 60.0
 WORKER_BACKOFF = (15.0, 45.0)
 """Seconds before each retry of a call whose model failed to load. Short, so that a job
-with a retried call still ends inside the queue's 15-minute stale-job limit
-(`jobs.STALE_AFTER` has the arithmetic)."""
+waiting on a model does not hold the worker for long."""
+HEARTBEAT_SECONDS = 60.0
+"""How often a running job is marked alive, well inside `jobs.STALE_AFTER` (C8)."""
 ALLOW_REMOTE_OLLAMA = "PEBBLIN_ALLOW_REMOTE_OLLAMA"
 
 log = logging.getLogger(__name__)
+
+
+async def beat(pool: AsyncConnectionPool, job_id: int, stop: asyncio.Event, every: float) -> None:
+    """Mark the job alive every `every` seconds until `stop` is set, on a connection of its
+    own, so a long job is never taken for a lost one (C8). A beat that fails is logged and
+    the next one tries again; a beat under way finishes before this returns."""
+    while True:
+        try:
+            await asyncio.wait_for(stop.wait(), every)
+            return
+        except TimeoutError:
+            pass
+        try:
+            async with pool.connection() as conn:
+                await heartbeat(conn, job_id)
+        except Exception as exc:
+            log.warning("heartbeat for job %s failed: %s", job_id, type(exc).__name__)
 
 
 async def run_once(pool: AsyncConnectionPool, deps: Deps, worker_id: str) -> bool:
     """Claim and run one job. Return False if none was due.
 
     Claiming, handling and marking the result are separate transactions, so a handler
-    can commit its work before it sends NOTIFY.
+    can commit its work before it sends NOTIFY. While the handler runs, `beat` keeps the
+    job fresh; it stops before the job is marked done or failed.
     """
     async with pool.connection() as conn:
         job = await claim_next(conn, worker_id)
     if job is None:
         return False
+    stop = asyncio.Event()
+    beating = asyncio.create_task(beat(pool, job.id, stop, HEARTBEAT_SECONDS))
     try:
-        async with pool.connection() as conn:
-            await HANDLERS[job.kind](conn, job, deps)
+        try:
+            async with pool.connection() as conn:
+                await HANDLERS[job.kind](conn, job, deps)
+        finally:
+            stop.set()
+            await beating
     except Exception as exc:
         # The class name only: messages can carry turn text.
         async with pool.connection() as conn:
@@ -145,7 +170,8 @@ async def main(settings: Settings) -> None:
     try:
         async with pool.connection() as conn:
             # First, every job a stopped worker left running, whatever its age: this POC
-            # runs exactly one worker, so a crash is recovered now, not after STALE_AFTER.
+            # runs exactly one worker, so a crash is recovered now, not after STALE_AFTER
+            # without a heartbeat.
             # A failure here must not stop the worker: the stale sweep tries again (C7).
             try:
                 await recover_at_start(conn, worker_id)

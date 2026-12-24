@@ -23,15 +23,12 @@ LLM_KINDS = frozenset({
 LLM_BACKOFF_SECONDS = (15, 45)
 """What an LLM job waits after its first and its second failure. The wait is spent queued,
 so it never counts towards `STALE_AFTER`."""
-STALE_AFTER = timedelta(minutes=15)
-"""A job running this long is taken to be lost with its worker, so it must outlast the
-longest job. That is a trailer or a premiere review: at most two editor calls of up to
-`Settings.editor_timeout_seconds` (240 s) each, plus the worker's waits before it tries a
-call whose model failed to load again (`WORKER_BACKOFF`, 15 s and 45 s), so
-2 × 240 + 15 + 45 = 540 s, 9 minutes. Even with both calls retried, 2 × (240 + 15 + 45)
-= 600 s leaves 5 minutes for the guard checks and the database. A timed-out call is never
-retried. A crashed worker is not waited for: the next one recovers its jobs as it starts
-(`recover_at_start`)."""
+STALE_AFTER = timedelta(minutes=5)
+"""A running job whose `updated_at` is older than this is taken to be lost with its worker.
+While a handler runs, the worker's heartbeat refreshes the job every 60 s
+(`pebblin_worker.main.HEARTBEAT_SECONDS`, see `heartbeat`), so a job of any length stays
+fresh and only a dead worker's job goes stale. A crashed worker is not waited for at all:
+the next one recovers its jobs as it starts (`recover_at_start`)."""
 
 DeadHook = Callable[[AsyncConnection, dict], Awaitable[None]]
 DEAD_HOOKS: dict[str, DeadHook] = {}
@@ -113,6 +110,14 @@ async def claim_next(
         return await cur.fetchone()
 
 
+async def heartbeat(conn: AsyncConnection, job_id: int) -> None:
+    """Mark a running job alive, so `recover_stale` leaves it for another `STALE_AFTER`. A
+    job no longer running is left as it is."""
+    await conn.execute(
+        "UPDATE jobs SET updated_at = now() WHERE id = %s AND status = 'running'", (job_id,)
+    )
+
+
 async def complete(conn: AsyncConnection, job_id: int) -> None:
     await conn.execute(
         "UPDATE jobs SET status = 'done', locked_by = NULL, updated_at = now() WHERE id = %s",
@@ -170,7 +175,8 @@ async def _recover(conn: AsyncConnection, lost: str, params: dict, error: str) -
 
 
 async def recover_stale(conn: AsyncConnection) -> None:
-    """Recover jobs left running for more than `STALE_AFTER`, e.g. by a crashed worker.
+    """Recover jobs left running with no heartbeat for `STALE_AFTER`, e.g. by a crashed
+    worker.
     Ages are read on the database's clock, which wrote them: the worker's may differ (final
     review B minor)."""
     await _recover(
