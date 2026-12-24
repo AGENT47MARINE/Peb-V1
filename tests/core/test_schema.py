@@ -35,7 +35,9 @@ def test_settings_read_prefixed_env_and_env_file(monkeypatch, tmp_path):
 
 async def test_migrate_idempotent(fresh_dsn):
     async with await psycopg.AsyncConnection.connect(fresh_dsn) as conn:
-        assert await migrate(conn) == ["0001_init.sql", "0002_birth_date.sql"]
+        assert await migrate(conn) == [
+            "0001_init.sql", "0002_birth_date.sql", "0003_premiere_retry.sql"
+        ]
     # A new connection sees the first run only if it was committed.
     async with await psycopg.AsyncConnection.connect(fresh_dsn, autocommit=True) as conn:
         assert await migrate(conn) == []

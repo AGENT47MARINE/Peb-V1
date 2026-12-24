@@ -24,6 +24,7 @@ from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import AiMode
 from pebblin_core.matching.synthetic import response_delay, synthetic_interested
 from pebblin_core.persona.vectors import nudge
+from pebblin_core.premiere import close_sessions, start_premiere
 from pebblin_core.recs.picks import PASS_DAYS, harmonic
 
 Action = Literal["like", "interested", "pass"]
@@ -184,7 +185,7 @@ async def act(
       and tells no one. Each pass, repeated or not, starts the picks' window afresh.
     - When both are interested, the match and chat open once, with the icebreaker of their
       short date's trailer if there is one, and both are told `chat_opened` (AI personas
-      have no phone, so they are not).
+      have no phone, so they are not). Their premiere starts, unless either has AI dates off.
     - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
       who is not chatting with them yet is told `liked_you`.
     - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
@@ -231,7 +232,9 @@ async def act(
         chat_id = None
         if intent == "interested" and theirs == "interested":
             real = [uid for uid in (actor, target) if not users[uid][1]]
-            chat_id, _ = await _open_chat(conn, actor, target, real)
+            chat_id, opened = await _open_chat(conn, actor, target, real)
+            if opened:
+                await start_premiere(conn, chat_id)  # unless either has AI dates off
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
             if chat_id is None and not target_synthetic:
@@ -296,7 +299,8 @@ async def persona_decides(
 async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
     """Block someone, in effect both ways: their chat closes, any date between them stops,
     their open drop items about each other are withdrawn, and neither can act on the other
-    again. The picks leave out blocked pairs. Nobody is told."""
+    again, and Watch together in their chat ends. The picks leave out blocked pairs.
+    Nobody is told."""
     if blocker == blocked:
         raise ValueError("a user cannot block themselves")
     pair = {"a": blocker, "b": blocked}
@@ -317,9 +321,12 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
             await abort_date(conn, date_id)
         await cur.execute(
             "UPDATE chats SET status = 'closed' WHERE status = 'open' AND match_id IN "
-            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR})",
+            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR}) RETURNING id",
             pair,
         )
+        for (chat_id,) in await cur.fetchall():
+            # After the chat's row: the order Watch together takes them in.
+            await close_sessions(conn, chat_id)
         # Unlinked, so a trailer written for a date later cannot bring a card back.
         await cur.execute(
             "UPDATE drop_items SET status = 'withdrawn', date_id = NULL "

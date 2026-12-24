@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pebblin_api.entry_guards import EntryGuards
 from pebblin_api.hub import EventHub
 from pebblin_api.limits import UploadLimit
-from pebblin_api.routes import auth, dates, events, me, photos, practice
+from pebblin_api.routes import auth, dates, events, me, photos, practice, premiere
 from pebblin_api.routes import chats, reports
 from pebblin_core.config import Settings
 from pebblin_core.db import get_pool
@@ -51,4 +51,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(practice.router)
     app.include_router(chats.router)
     app.include_router(reports.router)
+    app.include_router(premiere.router)
     return app
