@@ -1,4 +1,5 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import { router } from 'expo-router';
 import { AppState, type AppStateStatus } from 'react-native';
 
 import { authStore } from '../auth/store';
@@ -469,6 +470,57 @@ describe('date card', () => {
     });
     await start('/date-card');
     await at('/basics');
+  });
+
+  const reads = () => requests().filter((r) => r === 'GET /me/date-card').length;
+  /** The card with two notes on screen, and the first one's delete just accepted. */
+  async function deleteFirstNote(after: () => [number, object]) {
+    let deleted = false;
+    serve({
+      'POST /me/date-card/build': [202, null],
+      'GET /me/date-card': () => (deleted ? after() : [200, card(['Keep it short', 'No work talk'])]),
+      'DELETE /me/style-notes/0': () => {
+        deleted = true;
+        return [204];
+      },
+    });
+    await start('/date-card');
+    await screen.findByText('Keep it short');
+    await fireEvent.press(screen.getByTestId('delete-note-0'));
+    await tick(100);
+  }
+  const deletable = () => !screen.getByTestId('delete-note-0').props.accessibilityState?.disabled;
+
+  test('a card that takes too long after a delete gives the buttons back', async () => {
+    await deleteFirstNote(() => [404, { detail: 'x' }]);
+    await tick(50_000);
+    expect(screen.getByText('Updating your card…')).toBeTruthy();
+    expect(deletable()).toBe(false);
+    await tick(15_000);
+    expect(screen.queryByText('Updating your card…')).toBeNull();
+    expect(screen.getByText(/That's taking longer than usual/)).toBeTruthy();
+    expect(deletable()).toBe(true);
+    // Notes are deleted by place, so the deleted one must not still hold the first.
+    expect(screen.queryByText('Keep it short')).toBeNull();
+    expect(screen.getByText('No work talk')).toBeTruthy();
+  });
+
+  test('a rebuild that fails after a delete ends the wait', async () => {
+    await deleteFirstNote(() => failed);
+    await tick(3000);
+    expect(screen.queryByText('Updating your card…')).toBeNull();
+    expect(screen.getByText("We couldn't update your date card.")).toBeTruthy();
+    expect(screen.queryByText('Keep it short')).toBeNull();
+    expect(deletable()).toBe(true);
+  });
+
+  test('after a delete, nothing is asked for while another screen is in front', async () => {
+    await deleteFirstNote(() => [404, { detail: 'x' }]);
+    await act(async () => router.push('/date/90'));
+    await tick(1000);
+    const asked = reads();
+    await tick(30_000);
+    expect(reads()).toBe(asked);
   });
 
   test('confirming too early routes to the missing step', async () => {

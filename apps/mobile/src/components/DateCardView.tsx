@@ -1,5 +1,5 @@
 /** The date card, with its style notes to delete. Shown in onboarding and on the profile. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Button, Text, View } from 'react-native';
 
 import { api } from '../api/client';
@@ -14,6 +14,8 @@ type Card = components['schemas']['DateCard'];
 const POLL_MS = 3_000;
 /** A build takes a minute or so. After this long, another try is offered. */
 const SLOW_MS = 180_000;
+/** After a delete, how often to ask for the new list before giving the buttons back: 60 s. */
+const MAX_POLLS = 20;
 
 const DEALBREAKERS: Record<string, string> = {
   dont_want: "don't want",
@@ -52,30 +54,52 @@ export function DateCardView({ step, children }: Props) {
   const { busy, failure, submit } = useSubmit(step);
   const since = useRef(Date.now()); // when the wait for a card began
   const [deleting, setDeleting] = useState(false);
+  const [late, setLate] = useState(false);
   // Raised by each delete and rebuild, so a poll sent before it cannot bring back what was.
   const generation = useRef(0);
-  const mounted = useRef(true);
-  const locked = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => void (mounted.current = false);
+  const locked = useRef(false); // while a delete is being sent
+  /** A note being deleted, until a card without it arrives. `gone`: the server took it. */
+  const removing = useRef<{ note: string; gone: boolean; polls: number } | null>(null);
+
+  /** No new card is coming, or not soon. The next delete is allowed again. */
+  const stopWaiting = useCallback(() => {
+    const removed = removing.current;
+    if (!removed) return;
+    removing.current = null;
+    setDeleting(false);
+    // Notes are deleted by their place in the server's list, so this one must match it.
+    if (removed.gone) {
+      setCard((c) => c && { ...c, style_notes: c.style_notes.filter((n) => n !== removed.note) });
+    }
   }, []);
 
   // Polling goes on after the card appears: style notes from the practice date arrive later.
-  usePoll(
-    useCallback(() => {
-      const asked = generation.current;
-      if (locked.current) return;
-      void fetchCard().then((next) => {
-        if (asked !== generation.current) return;
-        if (Date.now() - since.current >= SLOW_MS) setSlow(true);
-        if (next === 'unreachable') return;
-        setFailed(next === 'failed');
-        if (typeof next === 'object') setCard(next);
-      });
-    }, []),
-    POLL_MS,
-  );
+  const poll = useCallback(() => {
+    const asked = generation.current;
+    if (locked.current) return;
+    if (removing.current && ++removing.current.polls > MAX_POLLS) {
+      stopWaiting();
+      setLate(true);
+    }
+    void fetchCard().then((next) => {
+      if (asked !== generation.current) return;
+      if (Date.now() - since.current >= SLOW_MS) setSlow(true);
+      if (next === 'unreachable') return;
+      setFailed(next === 'failed');
+      if (next === 'failed') {
+        setLate(false);
+        stopWaiting();
+      }
+      if (typeof next !== 'object') return;
+      const removed = removing.current;
+      if (removed?.gone && next.style_notes.includes(removed.note)) return;
+      removing.current = null;
+      setDeleting(false);
+      setLate(false);
+      setCard(next);
+    });
+  }, [stopWaiting]);
+  usePoll(poll, POLL_MS); // only while the screen is in front
 
   const rebuild = () =>
     submit(async () => {
@@ -88,10 +112,11 @@ export function DateCardView({ step, children }: Props) {
 
   // Notes are deleted by their place in the list, so the next delete waits for the new list.
   async function deleteNote(index: number, note: string) {
-    if (locked.current) return;
+    if (locked.current || removing.current) return;
     locked.current = true;
     generation.current += 1;
     setDeleting(true);
+    setLate(false);
     let gone = false;
     try {
       const { response } = await api.DELETE('/me/style-notes/{i}', { params: { path: { i: index } } });
@@ -99,20 +124,9 @@ export function DateCardView({ step, children }: Props) {
     } catch {
       // It may or may not have happened: the fresh list will tell.
     }
-    while (mounted.current) {
-      const next = await fetchCard();
-      if (next === 'failed') {
-        setFailed(true);
-        break;
-      }
-      if (typeof next === 'object' && !(gone && next.style_notes.includes(note))) {
-        setCard(next);
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
+    removing.current = { note, gone, polls: 0 };
     locked.current = false;
-    setDeleting(false);
+    poll();
   }
 
   const again = (
@@ -174,6 +188,7 @@ export function DateCardView({ step, children }: Props) {
         </View>
       ))}
       {deleting && <Text>Updating your card…</Text>}
+      {late && <Text>That's taking longer than usual. It will update here when it's ready.</Text>}
       {children}
     </>
   );
