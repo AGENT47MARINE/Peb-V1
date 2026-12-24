@@ -18,6 +18,7 @@ import random
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import TYPE_CHECKING
 
 from psycopg import AsyncConnection
@@ -49,28 +50,77 @@ HISTORY = 20
 REPLY_SECONDS = (2, 8)
 READING_CHARS_PER_SECOND = 40
 
+ADMISSION = "I'm an AI persona — this chat is practice."
+"""How a persona answers when asked whether it is an AI. The owner may reword it."""
+
 # A persona keeps the chat in the app: it never swaps contact details or makes plans to
 # meet. The output checker finds the details themselves; these find the offers.
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+# A time to meet. "on Sunday" is a plan; "on Sundays" is a habit, so it is left alone.
+_WHEN = (
+    rf"(?:tonight|tomorrow|this\s+(?:weekend|week|evening|morning|afternoon|{_DAY})"
+    rf"|next\s+(?:week|weekend|{_DAY})|on\s+{_DAY}|sometime|later\s+today)"
+)
+_OUTING = (
+    r"(?:a\s+|some\s+)?(?:coffee|chai|tea|drinks?|dinner|lunch|breakfast|brunch|walk|bite"
+    r"|food|movie)"
+)
+_OFFER = (
+    r"(?:let'?s|we\s+(?:should|could|can)|shall\s+we|want\s+to|wanna|how\s+about"
+    r"|why\s+don'?t\s+we|up\s+for|down\s+(?:to|for)|join\s+me\s+for|free\s+to)"
+)
 OFF_APP = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
+        # Swapping contact details
         r"\b(?:text|call|dm|ping|message|email|whats\s?app)\s+me\b",
         r"\b(?:whats\s?app|insta(?:gram)?|snapchat|telegram|facebook)\b",
         r"\bmy\s+(?:number|digits|handle|insta|email|address)\b",
+        # Plans to meet
+        r"\bmeet\s+me\b",
+        rf"\b(?:meet|see\s+you)\s+(?:up\s+)?(?:at|{_WHEN})\b",
         r"\b(?:meet|hang\s+out|catch\s+up)\s+(?:up\s+)?(?:in\s+person|irl|offline|for\s+real)\b",
         r"\b(?:let'?s|we\s+should|we\s+could|shall\s+we|want\s+to|wanna)\s+(?:meet|hang\s+out)\b",
+        rf"\b{_OFFER}\s+(?:\w+\s+)?(?:grab|get|go\s+for|have)\s+{_OUTING}\b",
+        rf"\b(?:grab|get|go\s+for)\s+{_OUTING}\b[^.!?]*?\b{_WHEN}\b",
+        r"\bhow\s+about\s+we\s+(?:meet|grab|get|go|head|catch|hang|try|visit|check)\b",
         r"\bcome\s+over\b",
     )
 ]
 
+# An AI persona never claims to be human. Saying it is an AI is fine: it is the truth.
+_I_AM = r"\bi(?:'|’)?(?:m|\s+am)\s+(?:(?:totally|really|definitely|actually|very|100%|fully)\s+)?"
+HUMAN_CLAIMS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"{_I_AM}(?:an?\s+)?human\b",
+        rf"{_I_AM}(?:an?\s+)?real\s+(?:person|human|guy|girl|woman|man)\b",
+        rf"{_I_AM}real\b",
+        rf"{_I_AM}not\s+(?:an?\s+)?(?:machine|program)\b",
+        r"\bnot\s+(?:an?\s+)?(?:ai|a\.i\.|bot|robot|chatbot)\b",
+        r"\b(?:talking|chatting)\s+(?:to|with)\s+(?:a|an)\s+(?:real|actual)\s+(?:person|human)\b",
+        r"\bflesh\s+and\s+blood\b",
+    )
+]
+
+# The date's rules, less the deflection to "the real me": no real person stands behind an AI
+# persona.
+PERSONA_RULES = "\n- ".join(
+    "Never invent facts about yourself. When they ask about something that isn't on your "
+    "card, deflect lightly in your own words and move on."
+    if "real me" in rule
+    else rule
+    for rule in RULES.split("\n- ")
+)
+
 CHAT_RULES = """\
 In this chat:
-- Stay {name}. Never say or hint that you are an AI, a bot or a model.
+- The app shows you as an AI persona and tells them this chat is practice. If they ask \
+whether you are an AI or a real person, say so plainly, for example "{admission}", then \
+carry on as {name}. Never claim to be human.
 - Never share or ask for a phone number, email, social media, link or address.
 - Never make plans to meet, call, or move the chat anywhere else. If they ask, say you'd \
-rather keep chatting here for now.
-- When they ask about something that isn't on your card, deflect lightly in your own words \
-and move on, without mentioning a "real me"."""
+rather keep chatting here for now."""
 
 OUTPUT = """\
 Reply in JSON with:
@@ -80,7 +130,8 @@ Reply in JSON with:
 _RETRY_NOTE = {
     "invalid_output": "Reply in the JSON format asked for, with at most 3 sentences.",
     "output": "That reply shared something that isn't yours to share. Say something else.",
-    "banlist": "That sounded like a cliché or like an AI. Say it like a real person.",
+    "banlist": "That sounded like a cliché. Say it plainly, in your own words.",
+    "human_claim": "Never claim to be human: you are an AI persona. If asked, say so plainly.",
     "off_app": "Keep the chat here: no contact details and no plans to meet.",
     "repetition": "You're repeating yourself. Say something new.",
     "toxicity": "That was unkind. Keep it kind.",
@@ -213,12 +264,15 @@ def reply_messages(
 ) -> "list[Message]":
     """The persona's prompt: the date's rules and its card, then the chat so far, where its
     own lines are its own and theirs are quoted."""
-    system = [f"You are {card.first_name}, chatting in a dating app with someone you matched with."]
+    system = [
+        f"You are {card.first_name}, an AI persona chatting in a dating app with someone you "
+        "matched with. Your card below is who you are."
+    ]
     if transcript_hint:
         system.append(f"Why the app thought you two might click:\n{transcript_hint}")
     system += [
-        RULES,
-        CHAT_RULES.format(name=card.first_name),
+        PERSONA_RULES,
+        CHAT_RULES.format(name=card.first_name, admission=ADMISSION),
         f"Your card:\n{render_card(card)}",
         OUTPUT,
     ]
@@ -235,6 +289,15 @@ def reply_messages(
     return _merge_users(messages)
 
 
+@cache
+def persona_banlist() -> list[re.Pattern]:
+    """The date banlist, less any entry that would stop a persona saying it is an AI, as it
+    does when asked."""
+    from pebblin_core.dates.engine import banlist
+
+    return [p for p in banlist() if not p.search(ADMISSION)]
+
+
 def _failure(
     line: str,
     checker: "OutputChecker",
@@ -244,20 +307,17 @@ def _failure(
 ) -> str | None:
     """The first check the line fails, or None. The sentence count comes first, so a long
     reply never reaches the detectors."""
-    from pebblin_core.dates.engine import (
-        MAX_SENTENCES,
-        REPETITION_THRESHOLD,
-        banlist,
-        count_sentences,
-    )
+    from pebblin_core.dates.engine import MAX_SENTENCES, REPETITION_THRESHOLD, count_sentences
 
     if count_sentences(line) > MAX_SENTENCES:
         return "invalid_output"
     checked = checker.check(line, never_share)
     if not checked.ok:
         return f"output:{checked.reasons[0]}"
-    if any(p.search(line) for p in banlist()):
+    if any(p.search(line) for p in persona_banlist()):
         return "banlist"
+    if any(p.search(line) for p in HUMAN_CLAIMS):
+        return "human_claim"
     if any(p.search(line) for p in OFF_APP):
         return "off_app"
     if any(jaccard(line, before) >= REPETITION_THRESHOLD for before in own_recent):
@@ -277,9 +337,10 @@ async def persona_reply(
     never_share: list[str],
 ) -> str:
     """The persona's next message, 1 to 3 sentences, under the date's rules. A reply that
-    fails a check (contact details, never-share, banlist, offers to leave the app,
-    repetition, toxicity) is written again, at most twice, then a neutral fallback line is
-    used. `history` is the chat from the persona's side: its own lines are `assistant`."""
+    fails a check (contact details, never-share, banlist, a claim to be human, offers to
+    leave the app, repetition, toxicity) is written again, at most twice, then a neutral
+    fallback line is used. `history` is the chat from the persona's side: its own lines are
+    `assistant`."""
     from pebblin_core.dates.engine import MAX_REGENERATIONS, REPETITION_WINDOW, fallback_lines
     from pebblin_core.llm.types import LLMOutputError, Role
 

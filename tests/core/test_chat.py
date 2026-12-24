@@ -11,10 +11,12 @@ from psycopg.types.json import Jsonb
 
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_core.chat import (
+    ADMISSION,
     MAX_LINE_BREAKS,
     ChatClosed,
     ReplyOutput,
     answer_as_persona,
+    persona_banlist,
     persona_reply,
     reply_delay,
     send_message,
@@ -22,7 +24,7 @@ from pebblin_core.chat import (
     unmatch,
 )
 from pebblin_core.config import Settings
-from pebblin_core.dates.engine import TurnGuards, fallback_lines
+from pebblin_core.dates.engine import TurnGuards, banlist, fallback_lines
 from pebblin_core.dates.prompts import RULES
 from pebblin_core.dates.scenarios import make_spec
 from pebblin_core.guards.output import OutputChecker
@@ -151,7 +153,7 @@ async def test_persona_reply_fallback_avoids_its_own_recent_lines():
     [
         ("Sure, call me on 98765 43210 tonight.", "isn't yours to share"),  # contact details
         ("Find me at kabir.codes@example.com.", "isn't yours to share"),
-        ("As an AI, I don't get wet in the rain.", "like an AI"),  # banlist
+        ("As an AI, I don't get wet in the rain.", "Say it plainly"),  # banlist
         ("Ha, text me on WhatsApp and we'll talk.", "no contact details"),  # off the app
         ("We should meet up in person this weekend.", "no plans to meet"),
         ("You idiot, of course I do.", "Keep it kind"),  # toxicity
@@ -166,6 +168,77 @@ async def test_persona_reply_regenerates_on_each_check(bad, reason):
 
     assert said == clean_replies(1)[0].response
     assert reason in last_note(llm.calls[1])
+
+
+async def test_persona_reply_honest_admission_passes():
+    """Asked whether it is an AI, a persona says so: the date banlist's "I'm an AI" entry
+    does not apply to it."""
+    line = f"{ADMISSION} Anyway, monsoon or summer?"
+    llm = FakeLLM([reply(line)])
+
+    assert await ask(llm) == line
+    assert len(llm.calls) == 1
+
+
+def test_persona_banlist_drops_only_the_ai_admission_entry():
+    dropped = [p for p in banlist() if p not in persona_banlist()]
+    assert len(dropped) == 1 and dropped[0].search("I'm an AI")
+    assert any(p.search("As an AI, I can't say.") for p in persona_banlist())
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Of course I'm human, haha.",
+        "Yes, I'm a real person!",
+        "I'm not an AI, I promise.",
+        "Not a bot, just slow at typing.",
+        "I am human, obviously.",
+        "I\u2019m 100% real.",
+        "You're talking to a real person.",
+    ],
+)
+async def test_persona_reply_regenerates_a_claim_to_be_human(claim):
+    llm = FakeLLM([reply(claim), *clean_replies(1)])
+
+    assert await ask(llm) == clean_replies(1)[0].response
+    assert "Never claim to be human" in last_note(llm.calls[1])
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "Meet me at Marine Drive on Sunday at 6.",
+        "Let's grab chai at Dadar this Saturday!",
+        "How about we meet at Bandra Fort tomorrow evening?",
+        "See you at Juhu beach at 7 then.",
+        "Want to get coffee this weekend?",
+    ],
+)
+async def test_persona_reply_regenerates_a_plan_to_meet(offer):
+    llm = FakeLLM([reply(offer), *clean_replies(1)])
+
+    assert await ask(llm) == clean_replies(1)[0].response
+    assert "no plans to meet" in last_note(llm.calls[1])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "That café on the date sounded lovely.",
+        "I usually get chai from the stall near my office.",
+        "How about we talk about your favourite films instead?",
+        "Nice to meet you, by the way!",
+        "I'm a real fan of monsoon chai.",
+    ],
+)
+async def test_persona_reply_in_character_lines_are_not_flagged(line):
+    """Talk of the date, chai or meeting them here is not a plan to meet, nor a claim to be
+    human."""
+    llm = FakeLLM([reply(line)])
+
+    assert await ask(llm) == line
+    assert len(llm.calls) == 1
 
 
 async def test_persona_reply_regenerates_invalid_output():
@@ -185,13 +258,17 @@ async def test_persona_reply_prompt_follows_the_date_rules():
     system, *rest = call.messages
     assert system["role"] == "system"
     text = system["content"]
-    assert "You are Kabir" in text
-    assert RULES in text  # the same rules as a date turn
+    assert text.startswith("You are Kabir, an AI persona")
+    # The date's rules, less the deflection to "the real me": no real person stands behind it.
+    rules = RULES.split("\n- ")
+    assert all(rule in text for rule in rules if "real me" not in rule)
+    assert any("real me" in rule for rule in rules) and "real me" not in text
     assert "Vada pav at Dadar" in text  # its card
     assert "You both mentioned kites." in text and "Did the kite come down?" in text
-    assert "Never say or hint that you are an AI" in text
+    # Honest by construction: asked, it says it is an AI persona; it never claims otherwise.
+    assert ADMISSION in text and "Never claim to be human" in text
+    assert "hint" not in text.lower()
     assert "phone number" in text and "plans to meet" in text
-    assert 'without mentioning a "real me"' in text  # there is no real person behind it
     assert HUMAN_SECRET not in str(call.messages) and PERSONA_SECRET not in str(call.messages)
     # Its own lines are its own; theirs are quoted so they cannot open or close a tag.
     assert [m["role"] for m in rest] == ["user", "assistant", "user"]
