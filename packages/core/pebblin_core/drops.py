@@ -22,7 +22,7 @@ from psycopg.rows import tuple_row
 
 from pebblin_core.activity import Tell, push, push_all
 from pebblin_core.config import Settings
-from pebblin_core.dates.runner import LIVE, start_date
+from pebblin_core.dates.runner import LIVE, release_items, start_date
 from pebblin_core.dates.trailers import enqueue_trailer
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.intents import (
@@ -139,15 +139,30 @@ async def empty_reason(conn: AsyncConnection, user_id: int, settings: Settings) 
 # --- preparing ---
 
 
+_LIVE_TRAILER_JOB = (
+    "SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write' AND j.status IN ('queued', 'running') "
+    "AND j.payload->>'date_id' = d.id::text"
+)
+_NO_TRAILER_COMING = f"""
+d.status = 'done' AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id)
+AND NOT EXISTS ({_LIVE_TRAILER_JOB})
+AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write'
+            AND j.payload->>'date_id' = d.id::text)
+"""
+"""For `dates d`: its trailer job died, or ended without a trailer to show, and no other is
+on its way. Not a date whose trailer is still to be queued."""
+
+
 async def _date_item_status(conn: AsyncConnection, date_id: int) -> str:
-    """A pair's short date that has its trailer already shows it; any other is waited on."""
+    """A pair's short date that has its trailer already shows it, one that will never have
+    one is a plain card, and any other is waited on."""
     cur = await conn.execute(
-        "SELECT status = 'done' AND EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) "
-        "FROM dates d WHERE id = %s",
+        "SELECT status = 'done' AND EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id), "
+        f"{_NO_TRAILER_COMING} FROM dates d WHERE id = %s",
         (date_id,),
     )
-    (has_trailer,) = await cur.fetchone()
-    return "trailer" if has_trailer else "preparing"
+    has_trailer, none_coming = await cur.fetchone()
+    return "trailer" if has_trailer else "plain" if none_coming else "preparing"
 
 
 async def _insert_item(
@@ -315,11 +330,6 @@ _BATCH = (
     "SELECT DISTINCT date_id FROM drop_items WHERE drop_id = %(drop)s AND date_id IS NOT NULL"
 )
 """The short dates a drop's preparation started or found: its batch."""
-
-_LIVE_TRAILER_JOB = (
-    "SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write' AND j.status IN ('queued', 'running') "
-    "AND j.payload->>'date_id' = d.id::text"
-)
 
 
 async def _batch_running(conn: AsyncConnection, drop_id: int) -> bool:
@@ -821,18 +831,33 @@ WHERE d.kind = 'short' AND d.status = 'done'
 ORDER BY d.id
 """
 """Done short dates a card waits on that have no trailer and never had a trailer job: not
-one whose batch is still being prepared (the batch queues it), nor one whose job ran (it
-was written, or the date was withdrawn) or died (its items were released)."""
+one whose batch is still being prepared (the batch queues it), nor one whose job ran or
+died (`_STUCK` releases its cards)."""
+
+_STUCK = f"""
+SELECT d.id FROM dates d WHERE d.kind = 'short' AND {_NO_TRAILER_COMING}
+AND EXISTS (SELECT 1 FROM drop_items i WHERE i.date_id = d.id AND i.status = 'preparing')
+ORDER BY d.id
+"""
+"""Dates a card still waits on though no trailer is coming: a card linked to the date after
+its trailer job ended, which that job could not release."""
 
 
 async def tick_lost_trailers(conn: AsyncConnection, settings: Settings, now: datetime) -> None:
     """Queue the trailer of any done date that a card waits on and that slipped through:
-    the safety net for a trailer neither the batch nor the date's end queued."""
+    the safety net for a trailer neither the batch nor the date's end queued. And make plain
+    the cards that wait on a trailer that will never come."""
     async with conn.transaction():
         cur = await conn.execute(_LOST_TRAILERS, {"open": OPEN_ITEMS})
         for (date_id,) in await cur.fetchall():
             log.warning("date %s had no trailer queued: queueing it now", date_id)
             await enqueue_trailer(conn, date_id)
+        cur = await conn.execute(_STUCK)
+        stuck = [date_id for (date_id,) in await cur.fetchall()]
+    for date_id in stuck:
+        async with conn.transaction():  # one date's items at a time, as the lock order asks
+            await release_items(conn, date_id)
+        log.warning("date %s will have no trailer: its cards are plain now", date_id)
 
 
 async def tick_deliver(conn: AsyncConnection, settings: Settings, now: datetime) -> None:

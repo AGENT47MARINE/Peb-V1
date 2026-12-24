@@ -379,6 +379,53 @@ async def test_lost_trailers_are_queued_by_the_tick(db, person, tess):
     ]
 
 
+async def trailer_job(db, date_id: int, status: str) -> None:
+    await db.execute(
+        "INSERT INTO jobs (kind, payload, priority, status) VALUES ('trailer.write', %s, %s, %s)",
+        (Jsonb({"date_id": date_id}), Priority.TRAILER, status),
+    )
+
+
+async def test_a_card_whose_trailer_job_ended_without_one_becomes_plain(db, person, tess):
+    """A card linked to the date after its job died was missed by the job's own release, and
+    said "agents are on a date" until it expired. Only a live job is worth waiting for."""
+    who, dates, cards = {}, {}, {}
+    for name in ("dead", "done", "queued", "running", "retried", "written"):
+        who[name] = await persona(person, name)
+        dates[name] = await insert_date(db, tess, who[name])
+        cards[name] = await insert_item(
+            db, tess, who[name], "preparing", date_id=dates[name]
+        )
+        await trailer_job(db, dates[name], "dead" if name == "retried" else
+                          "done" if name == "written" else name)
+    await trailer_job(db, dates["retried"], "queued")
+    await insert_trailer(db, dates["written"])
+
+    assert {n: await drops._date_item_status(db, d) for n, d in dates.items()} == {
+        "dead": "plain", "done": "plain", "queued": "preparing", "running": "preparing",
+        "retried": "preparing", "written": "trailer",
+    }
+    await tick(db, drops.tick_lost_trailers, at(21, 5))
+
+    assert {n: (await item(db, c))[0] for n, c in cards.items()} == {
+        "dead": "plain", "done": "plain", "queued": "preparing", "running": "preparing",
+        "retried": "preparing", "written": "preparing",
+    }
+    assert await item(db, cards["dead"]) == ("plain", dates["dead"])  # still linked
+    assert len(await jobs_of(db, "trailer.write")) == 3  # a dead one is not tried for ever
+
+
+async def test_a_pair_picked_again_after_a_dead_trailer_gets_plain_cards(db, person, tess):
+    ravi = await person("Ravi")
+    d = await insert_date(db, tess, ravi)
+    await trailer_job(db, d, "dead")
+
+    await prepare(db, tess)
+
+    assert (await items_of(db, tess))[ravi][0::2] == ("plain", d)
+    assert (await items_of(db, ravi))[tess][0::2] == ("plain", d)  # the mirror item
+
+
 async def test_drop_waits_for_the_drop_hour(db, person, tess):
     await persona(person)
     await insert_drop(db, tess, day=date.today() - timedelta(days=2))  # not her first
