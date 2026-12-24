@@ -33,7 +33,7 @@ from pebblin_core.config import Settings
 from pebblin_core.dates.engine import StoredTurn, TurnGuards, TurnOutput, next_turn, stop_reason
 from pebblin_core.dates.prompts import build_messages, render_card
 from pebblin_core.dates.scenarios import make_spec
-from pebblin_core.llm.gateway import ROLE_OPTIONS, OllamaGateway
+from pebblin_core.llm.gateway import ROLE_OPTIONS, TIMEOUT_SECONDS, OllamaGateway
 from pebblin_core.llm.types import LLMOutputError, Role
 from pebblin_core.persona.card import DateCard
 from pebblin_core.winloop import use_selector_loop
@@ -797,6 +797,61 @@ async def measure(out: Path, fresh: bool) -> None:
 
 
 # --- the report ---
+# Every sentence here must follow from the numbers. One-off observations about a run belong
+# in results.json's "notes" list.
+
+
+def agent_note(agents: list[dict], agent: str, agent_ok: bool) -> str:
+    p95 = {a["model"]: a["turn20"]["p95"] for a in agents}
+    if not agent_ok:
+        return (f"- **Agent:** No model meets the turn-20 p95 bar of {AGENT_LIMIT_S:.0f} s; "
+                f"{agent} has the lowest ({p95[agent]:.1f} s).")
+    slow = [f"{model} ({value:.1f} s)" for model, value in p95.items() if value > AGENT_LIMIT_S]
+    text = "- **Agent:** "
+    if slow:
+        text += " and ".join(slow) + f" miss{'es' if len(slow) == 1 else ''} the turn-20 p95 bar"
+    if agent == SMALL_AGENT:
+        text += (f", so the smaller {agent} is the default, as the plan allows. It is below the "
+                 "plan's \"~8–9B\" for agents: its writing still has to pass the Phase 0 "
+                 "validity gate.")
+    elif slow:
+        text += f"; {agent} meets it and is the default."
+    else:
+        text += f"{agent} is the default, and every model measured meets the turn-20 p95 bar."
+    if p95[agent] > 0.9 * AGENT_LIMIT_S:
+        text += f" The margin is small ({p95[agent]:.1f} s against {AGENT_LIMIT_S:.0f} s)."
+    return text
+
+
+def editor_note(editors: list[dict], editor: str, editor_ok: bool) -> str:
+    by_model = {e["model"]: e for e in editors}
+    chosen = by_model[editor]
+    if editor_ok:
+        text = f"- **Editor:** {editor} meets the bar on the premiere review, but"
+    else:
+        text = (f"- **Editor:** {editor} misses the bar on the premiere review "
+                f"(slowest {chosen['review']['max']:.1f} s), and")
+    text += f" a trailer takes {chosen['trailer']['p50']:.0f} s (p50)"
+    if chosen["gpu_percent"] < 100:
+        text += (f": it does not fit in 8 GB, and only {chosen['gpu_percent']}% of it runs on "
+                 "the GPU")
+    text += "."
+    for name, other in by_model.items():
+        failed = name in CLAIM_CHECK and name not in CLAIM_CHECK_PASSED
+        if failed and name != editor and other["trailer"]["p50"] < chosen["trailer"]["p50"]:
+            text += f" {name} writes trailers faster but failed Task 8's claim check."
+    return text + (" Task 22's estimate (`dates × 7 turns × p50_turn_seconds`) leaves out "
+                   "trailer time and model swaps.")
+
+
+def cold_start_note(editors: list[dict], timeout: float) -> str:
+    """The first editor call after a load is the one nearest the gateway's timeout."""
+    slowest = max(editors, key=lambda e: e["cold_first_call_s"])
+    seconds = slowest["cold_first_call_s"]
+    side = "under" if seconds <= timeout else "over"
+    return (f"The slowest cold first call (load plus one trailer) was {slowest['model']}'s "
+            f"{seconds:.0f} s, {abs(timeout - seconds):.0f} s {side} the gateway's "
+            f"{timeout:.0f} s timeout per attempt (`TIMEOUT_SECONDS`).")
 
 
 def render(results: dict) -> str:
@@ -821,30 +876,12 @@ def render(results: dict) -> str:
     def verdict(ok: bool, limit: float) -> str:
         return f"meets ≤ {limit:.0f} s" if ok else f"**MISSES the ≤ {limit:.0f} s bar**"
 
-    why = ["## Why these, and what to watch", ""]
-    too_slow = [a for a in agents if a["turn20"]["p95"] > AGENT_LIMIT_S]
-    if too_slow:
-        why.append(
-            "- **Agent:** "
-            + " and ".join(f"{a['model']} ({a['turn20']['p95']:.1f} s)" for a in too_slow)
-            + f" miss the turn-20 p95 bar, so the smaller {agent} is the default, as the plan "
-            "allows. It is below the plan's \"~8–9B\" for agents: its writing still has to "
-            "pass the Phase 0 validity gate. The margin is small "
-            f"({sections['agent:' + agent]['turn20']['p95']:.1f} s against {AGENT_LIMIT_S:.0f} s)."
-        )
-    chosen = sections[f"editor:{editor}"]
-    why += [
-        f"- **Editor:** {editor} meets the bar on the premiere review, but a trailer takes "
-        f"{chosen['trailer']['p50']:.0f} s (p50): it does not fit in 8 GB, and only "
-        f"{chosen['gpu_percent']}% of it runs on the GPU. mistral-nemo:12b writes trailers "
-        "faster but failed Task 8's claim check. Task 22's estimate "
-        "(`dates × 7 turns × p50_turn_seconds`) leaves out trailer time and model swaps.",
-        "- **phi4:14b load failures:** twice while this run was going (once for this script, "
-        "once for another client) llama-server died loading it "
-        "(`CUDA error: shared object initialization failed`, HTTP 500), and it loaded on a "
-        "later try. The worker's jobs need to retry this.",
-        "- **Injection guard:** it flagged ordinary date lines (see the rejected attempts "
-        "above; each withholds the other side's line). Its threshold or model needs a look.",
+    why = [
+        "## Why these, and what to watch",
+        "",
+        agent_note(agents, agent, agent_ok),
+        editor_note(editors, editor, editor_ok),
+        *(f"- {note}" for note in results.get("notes", [])),
     ]
     out = [
         "# Model benchmark",
@@ -915,20 +952,23 @@ def render(results: dict) -> str:
         "real editor may also call the model more than once per trailer (retries).",
         "",
         md_table(
-            ["Model", "cold load", "trailer p50", "trailer max", "review p50", "review max",
+            ["Model", "cold load", "cold first call", "trailer p50", "trailer max", "review p50", "review max",
              "schema-valid", "parseable JSON", "verbatim quotes", "on GPU", "VRAM MiB"],
-            [[e["model"], e["cold_load_s"], e["trailer"]["p50"], e["trailer"]["max"],
+            [[e["model"], e["cold_load_s"], e["cold_first_call_s"], e["trailer"]["p50"], e["trailer"]["max"],
               e["review"]["p50"], e["review"]["max"], valid(e["trailer"], e["review"]),
               parsed(e["trailer"], e["review"]),
               pct(e["quotes_verbatim"], e["quotes"]), f"{e['gpu_percent']}%", e["vram_mib"]]
              for e in editors],
         ),
         "",
+        cold_start_note(editors, TIMEOUT_SECONDS),
+        "",
         "### Claim check (from Task 8's model tests)",
         "",
         "The editor choice puts claim quality before speed and JSON validity: a trailer must "
         "not tell two people they share something they don't. Task 8 ran its real editor on "
-        "both candidates:",
+        + ("both candidates:" if {e["model"] for e in editors} == set(CLAIM_CHECK)
+           else "some of these models:"),
         "",
         md_table(["Model", "Task 8 claim check"],
                  [[e["model"], CLAIM_CHECK.get(e["model"], "not tested")] for e in editors]),
@@ -978,7 +1018,9 @@ def render(results: dict) -> str:
         "## Contention and load failures",
         "",
         "Other worktrees' model tests share this Ollama. Each section started only once no "
-        "model was loaded.",
+        "model was loaded"
+        + (", or after the 45-minute cap on waiting."
+           if any("going ahead" in line for line in results["contention"]) else "."),
         "",
         "\n".join(f"- {line}" for line in results["contention"])
         or "No other model was seen loaded before or after any timed section.",

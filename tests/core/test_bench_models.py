@@ -62,3 +62,43 @@ def test_foreign_models():
     ps = [{"name": "qwen3:8b"}, {"name": "qwen3-vl:4b"}]
     assert bench.foreign(ps, {"qwen3:8b"}) == ["qwen3-vl:4b"]
     assert bench.foreign(ps, set()) == ["qwen3:8b", "qwen3-vl:4b"]
+
+
+def _agent(model, p95):
+    return {"model": model, "turn20": {"p95": p95}}
+
+
+def test_agent_note_says_smaller_only_when_the_small_model_was_needed():
+    small = bench.SMALL_AGENT
+    text = bench.agent_note([_agent("qwen3:8b", 8.2), _agent(small, 5.8)], small, True)
+    assert "qwen3:8b (8.2 s) misses" in text and "smaller" in text and "margin is small" in text
+    text = bench.agent_note([_agent("qwen3:8b", 4.0), _agent("qwen3.5:9b", 12.0)], "qwen3:8b", True)
+    assert "qwen3.5:9b (12.0 s) misses" in text
+    assert "smaller" not in text and "~8–9B" not in text and "margin" not in text
+
+
+def test_agent_note_when_nothing_meets_the_bar():
+    text = bench.agent_note([_agent("qwen3:8b", 8.2)], "qwen3:8b", False)
+    assert "No model meets" in text
+
+
+def _editor(model, trailer_p50, review_max=34.0, gpu=49):
+    return {"model": model, "trailer": {"p50": trailer_p50}, "review": {"max": review_max},
+            "gpu_percent": gpu}
+
+
+def test_editor_note_follows_the_results():
+    phi, nemo = _editor("phi4:14b", 89.0), _editor("mistral-nemo:12b", 51.0)
+    text = bench.editor_note([nemo, phi], "phi4:14b", True)
+    assert "meets the bar" in text and "only 49%" in text and "faster but failed" in text
+    text = bench.editor_note([phi], "phi4:14b", False)
+    assert "misses the bar" in text and "meets" not in text and "nemo" not in text
+    slow_nemo = _editor("mistral-nemo:12b", 120.0)
+    text = bench.editor_note([slow_nemo, _editor("phi4:14b", 89.0, gpu=100)], "phi4:14b", True)
+    assert "faster" not in text and "fit" not in text
+
+
+def test_cold_start_note_states_the_headroom():
+    editors = [{"model": "a", "cold_first_call_s": 70.0}, {"model": "b", "cold_first_call_s": 115.0}]
+    assert "65 s under" in bench.cold_start_note(editors, 180)
+    assert "20 s over" in bench.cold_start_note([{"model": "c", "cold_first_call_s": 200.0}], 180)

@@ -44,10 +44,12 @@ Rejected attempts by reason: qwen3:8b: invalid_output 5, repetition 3; qwen3.5:9
 
 Task 8's editor is not merged, so these use a stand-in prompt with the output shapes of Task 8 (`TrailerResult`, `PremiereReview`). 5 uncached calls each. The bar applies to the slowest review. Re-run once the real prompts are merged; the real editor may also call the model more than once per trailer (retries).
 
-| Model | cold load | trailer p50 | trailer max | review p50 | review max | schema-valid | parseable JSON | verbatim quotes | on GPU | VRAM MiB |
-|---|---|---|---|---|---|---|---|---|---|---|
-| mistral-nemo:12b | 10.6 | 51.0 | 55.4 | 38.5 | 41.3 | 100% (10/10) | 100% (10/10) | 93% (14/15) | 62% | 6429 |
-| phi4:14b | 13.4 | 88.5 | 100.1 | 33.3 | 33.8 | 100% (10/10) | 100% (10/10) | 100% (15/15) | 49% | 6417 |
+| Model | cold load | cold first call | trailer p50 | trailer max | review p50 | review max | schema-valid | parseable JSON | verbatim quotes | on GPU | VRAM MiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| mistral-nemo:12b | 10.6 | 70.4 | 51.0 | 55.4 | 38.5 | 41.3 | 100% (10/10) | 100% (10/10) | 93% (14/15) | 62% | 6429 |
+| phi4:14b | 13.4 | 115.0 | 88.5 | 100.1 | 33.3 | 33.8 | 100% (10/10) | 100% (10/10) | 100% (15/15) | 49% | 6417 |
+
+The slowest cold first call (load plus one trailer) was phi4:14b's 115 s, 65 s under the gateway's 180 s timeout per attempt (`TIMEOUT_SECONDS`).
 
 ### Claim check (from Task 8's model tests)
 
@@ -86,7 +88,7 @@ All times are seconds. VRAM is `nvidia-smi --query-gpu=memory.used` with the mod
 
 ## Contention and load failures
 
-Other worktrees' model tests share this Ollama. Each section started only once no model was loaded.
+Other worktrees' model tests share this Ollama. Each section started only once no model was loaded, or after the 45-minute cap on waiting.
 
 - 04:13:04 before product:qwen3:8b: waiting for mistral-nemo:12b
 - 04:58:29 before product:qwen3:8b: still resident after 45 min, going ahead
