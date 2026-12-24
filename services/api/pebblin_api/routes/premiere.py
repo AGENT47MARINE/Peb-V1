@@ -190,7 +190,7 @@ async def get_premiere(
         status=status,
         title=found.title,
         them=_them(found, user.id),
-        eta_min=None if found.reviewed else found.eta_minutes(settings.p50_turn_seconds),
+        eta_min=None if found.reviewed else found.eta_minutes(settings),
         can_watch_together=found.can_watch_together,
         note=None if found.can_watch_together else UNAVAILABLE,
         session=session,

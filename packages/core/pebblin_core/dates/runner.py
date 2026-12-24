@@ -8,7 +8,7 @@ import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from psycopg import AsyncConnection
@@ -75,15 +75,13 @@ async def _enqueue_turn(
     conn: AsyncConnection, date_id: int, kind: str, idx: int, *, wait: int = 0
 ) -> None:
     payload = {"date_id": date_id, "idx": idx}
-    key, run_after = f"turn:{date_id}:{idx}", None
+    key, delay = f"turn:{date_id}:{idx}", None
     if wait:
         # The job that is waiting still holds the plain key, so this one needs its own.
         payload["wait"] = wait
         key += f":wait{wait}"
-        run_after = datetime.now(UTC) + timedelta(seconds=CARD_WAIT_SECONDS)
-    await enqueue(
-        conn, "date.turn", payload, KIND_PRIORITY[kind], run_after=run_after, dedupe_key=key
-    )
+        delay = timedelta(seconds=CARD_WAIT_SECONDS)  # on the database's clock
+    await enqueue(conn, "date.turn", payload, KIND_PRIORITY[kind], dedupe_key=key, delay=delay)
 
 
 async def _existing_date(

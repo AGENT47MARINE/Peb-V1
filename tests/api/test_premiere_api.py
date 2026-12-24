@@ -42,12 +42,13 @@ async def test_premiere_lines_wait_for_the_review(client, db, premiere_pair):
 
     response = await client.get(f"/premieres/{date_id}", headers=me)
     assert response.status_code == 200
-    # 8 more turns may come at 6 s each, then the review.
+    # 8 more turns may come at 5.6 s each, then the editor's swap (115 s) and its review
+    # (90 s, a trailer's time): 250 s, so 5 minutes, and 1 for the rounding.
     assert response.json() == {
         "status": "generating",
         "title": "Planning a weekend trip",
         "them": RAVI,
-        "eta_min": 2,
+        "eta_min": 6,
         "can_watch_together": True,
         "note": None,
         "session": None,

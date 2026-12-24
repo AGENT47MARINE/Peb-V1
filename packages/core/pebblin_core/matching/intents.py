@@ -10,7 +10,6 @@ caller already has a transaction open, else a transaction of their own that they
 
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Literal
 
 from pgvector import Vector
@@ -248,7 +247,7 @@ async def act(
                 "synthetic.decide",
                 {"persona": target, "other": actor},
                 Priority.SYNTH_DECIDE,
-                run_after=datetime.now(UTC) + response_delay(mode, _rng),
+                delay=response_delay(mode, _rng),  # on the database's clock
                 dedupe_key=f"synth:{target}:{actor}",
             )
         start = (

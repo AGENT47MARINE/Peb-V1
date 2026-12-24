@@ -89,7 +89,8 @@ async def enqueue(
 async def claim_next(
     conn: AsyncConnection, worker_id: str, now: datetime | None = None
 ) -> Job | None:
-    """Mark the most urgent due job as running and return it."""
+    """Mark the most urgent due job as running and return it. Due on the database's clock,
+    which `enqueue` counts delays on; `now` stands in for it only in tests."""
     async with conn.cursor(row_factory=class_row(Job)) as cur:
         await cur.execute(
             "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_by = %(worker)s, "
@@ -141,14 +142,15 @@ async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int
             await hook(conn, payload)
 
 
-async def recover_stale(conn: AsyncConnection, now: datetime) -> None:
-    """Recover jobs left running for more than 5 minutes, e.g. by a crashed worker.
+async def recover_stale(conn: AsyncConnection) -> None:
+    """Recover jobs left running for more than `STALE_AFTER`, e.g. by a crashed worker.
 
     A job with attempts left is requeued. One that has used them all goes through `fail`,
-    so a job that keeps killing the worker ends dead.
+    so a job that keeps killing the worker ends dead. Ages are read on the database's
+    clock, which wrote them: the worker's may differ (final review B minor).
     """
-    stale = "status = 'running' AND updated_at < %(now)s - interval '5 minutes'"
-    params = {"now": now, "max": MAX_ATTEMPTS}
+    stale = "status = 'running' AND updated_at < now() - %(stale)s::interval"
+    params = {"stale": STALE_AFTER, "max": MAX_ATTEMPTS}
     async with conn.transaction(), conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
             f"SELECT id FROM jobs WHERE {stale} AND attempts >= %(max)s FOR UPDATE SKIP LOCKED",
@@ -157,7 +159,7 @@ async def recover_stale(conn: AsyncConnection, now: datetime) -> None:
         for (job_id,) in await cur.fetchall():
             await fail(conn, job_id, "StaleJob")
         await cur.execute(
-            "UPDATE jobs SET status = 'queued', locked_by = NULL, updated_at = %(now)s "
+            "UPDATE jobs SET status = 'queued', locked_by = NULL, updated_at = now() "
             f"WHERE {stale} AND attempts < %(max)s",
             params,
         )

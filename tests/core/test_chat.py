@@ -564,6 +564,37 @@ async def test_persona_reply_dropped_when_blocked_meanwhile(pool, db, persona_ch
     assert await reply_jobs(db) == []
 
 
+class BlockAfterStoring:
+    """A block that commits after the reply is stored, before its person is told."""
+
+    def __init__(self, pool, human: int, persona: int):
+        self.pool, self.human, self.persona = pool, human, persona
+
+    async def __call__(self, conn, chat_id, to, body):
+        message_id = await self.store(conn, chat_id, to, body)
+        async with self.pool.connection() as other:
+            await block(other, self.human, self.persona)
+        return message_id
+
+
+async def test_no_tell_once_the_chat_closed_after_the_reply(
+    pool, db, persona_chat, monkeypatch
+):
+    """Final review B minor: the tell checks the chat again in its own transaction."""
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    from pebblin_core import chat as chat_module
+
+    late_block = BlockAfterStoring(pool, human, persona)
+    late_block.store = chat_module._store_reply
+    monkeypatch.setattr(chat_module, "_store_reply", late_block)
+
+    await run_reply(pool, db, worker(FakeLLM(clean_replies(1))))
+
+    assert len(await messages(db, chat)) == 2  # stored before the block
+    assert await activity(db, human) == []
+
+
 async def test_nothing_to_answer_runs_no_model(pool, db, persona_chat):
     chat, human, persona = persona_chat
     await send_message(db, chat, human, "Hi!")

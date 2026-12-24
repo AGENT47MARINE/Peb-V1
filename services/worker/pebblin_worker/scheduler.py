@@ -19,7 +19,7 @@ Tick = Callable[[AsyncConnectionPool, Deps, datetime], Awaitable[None]]
 
 async def recover_stale_jobs(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
     async with pool.connection() as conn:
-        await recover_stale(conn, now)
+        await recover_stale(conn)  # on the database's clock
 
 
 TICKS: list[Tick] = [recover_stale_jobs]
@@ -39,9 +39,9 @@ TICKS.append(tick_lapse)
 async def tick_premiere_retry(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
     """A finished premiere whose review is not coming fails, and an open chat whose
     premiere failed gets another, a few times."""
-    async with pool.connection() as conn:
-        await fail_unreviewed(conn, now)
-        await retry_failed(conn, now)
+    async with pool.connection() as conn:  # on the database's clock
+        await fail_unreviewed(conn)
+        await retry_failed(conn)
 
 
 TICKS.append(tick_premiere_retry)

@@ -1,8 +1,10 @@
 """Developer routes (only with `dev_mode`), and deleting a user's data."""
 
+import asyncio
 from datetime import date, timedelta
 from pathlib import Path
 
+import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -11,6 +13,7 @@ from date_fixtures import auth, user_id_of
 from drops_helpers import (
     activity,
     axis,
+    blocked,
     insert_date,
     insert_drop,
     insert_item,
@@ -20,8 +23,9 @@ from drops_helpers import (
     open_chat,
     set_intent,
 )
-from helpers import all_
-from pebblin_core.deletion import delete_user_data
+from helpers import TEST_DSN, all_
+from pebblin_api.routes import dev as dev_routes
+from pebblin_core.deletion import delete_user_data, remove_photo_files
 from pebblin_core.photos.store import save_photo
 
 DEV_ROUTES = [
@@ -168,10 +172,32 @@ async def test_dev_reset_day(dev_client, db, make_users, dev_user, dev_token):
     assert refreshed.json() == {"added": 1}  # a whole new drop: Arun again
 
 
-async def test_dev_delete_me(dev_client, db, dev_user, dev_token):
+async def test_dev_delete_me(dev_client, db, dev_user, dev_token, tmp_path, monkeypatch):
+    app = dev_client._transport.app
+    app.state.settings = app.state.settings.model_copy(update={"data_dir": tmp_path})
+    photo = Path(save_photo(app.state.settings, b"photo"))
+    await db.execute(
+        "INSERT INTO profile_photos (user_id, path, position) VALUES (%s, %s, 0)",
+        (dev_user, str(photo)),
+    )
+    removed_after_commit = []
+    real = dev_routes.remove_photo_files
+
+    def remove(user_id, paths):
+        # The rows are gone for everyone by the time the files go.
+        with psycopg.connect(TEST_DSN) as other:
+            gone = other.execute(
+                "SELECT count(*) = 0 FROM users WHERE id = %s", (user_id,)
+            ).fetchone()[0]
+        removed_after_commit.append(gone)
+        real(user_id, paths)
+
+    monkeypatch.setattr(dev_routes, "remove_photo_files", remove)
     response = await dev_client.delete("/dev/me", headers=auth(dev_token))
 
     assert response.status_code == 204
+    assert removed_after_commit == [True]
+    assert not photo.exists()
     assert await all_(db, "SELECT count(*) FROM users WHERE id = %s", (dev_user,)) == [(0,)]
     assert (await dev_client.get("/me", headers=auth(dev_token))).status_code == 401
 
@@ -311,9 +337,13 @@ async def test_delete_user_data_leaves_no_rows_or_files(db, make_users, settings
     ids = {"dates": [d], "chats": [chat], "messages": [message]}
     assert await _references(db, tess, ids)  # the check sees what is there
 
-    await delete_user_data(db, settings, tess)
+    paths = await delete_user_data(db, settings, tess)
 
     assert await _references(db, tess, ids) == {}
+    # The files go only once the rows' deletion has committed (final review B minor).
+    assert sorted(paths) == sorted(str(f) for f in files)
+    assert all(f.exists() for f in files)
+    remove_photo_files(tess, paths)
     assert not any(f.exists() for f in files)
     assert keep.exists()
     assert await all_(db, "SELECT id FROM users ORDER BY id") == [(ravi,), (kiran,)]
@@ -321,4 +351,29 @@ async def test_delete_user_data_leaves_no_rows_or_files(db, make_users, settings
     assert await all_(db, "SELECT kind FROM jobs") == [("vectors.refresh",)]
     assert await all_(db, "SELECT payload FROM activity") == [({"user_id": kiran},)]
     assert await all_(db, "SELECT target_id FROM abuse_reports") == [(ravi,)]
-    await delete_user_data(db, settings, tess)  # nothing left to delete: no error
+    assert await delete_user_data(db, settings, tess) == []  # nothing left: no error
+
+
+async def test_delete_user_data_survives_a_deadlock(pool, db, make_users, settings, tmp_path):
+    """Final review B minor: a delivery holds the user's drop and then writes their
+    activity, which needs the user row the deletion holds. Postgres breaks the deadlock by
+    failing the deletion, which tries again and then deletes everything."""
+    settings = settings.model_copy(update={"data_dir": tmp_path})
+    tess = await make_person(make_users, db, "Tess")
+    drop_id = await insert_drop(db, tess, delivered=False)
+
+    async with pool.connection() as delivery, pool.connection() as conn:
+        await delivery.execute("SELECT 1 FROM drops WHERE id = %s FOR UPDATE", (drop_id,))
+        deletion = asyncio.create_task(delete_user_data(conn, settings, tess))
+        assert await blocked(db, conn, deletion)  # waits on the drop, holding the user row
+        # The delivery's `drop_ready` push: it waits on the user row, and then the deadlock.
+        await delivery.execute(
+            "INSERT INTO activity (user_id, kind) VALUES (%s, 'drop_ready')", (tess,)
+        )
+        await delivery.commit()
+        assert await deletion == []
+        await conn.commit()
+
+    assert await all_(db, "SELECT count(*) FROM users WHERE id = %s", (tess,)) == [(0,)]
+    assert await all_(db, "SELECT count(*) FROM activity") == [(0,)]
+

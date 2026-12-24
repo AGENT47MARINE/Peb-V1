@@ -197,10 +197,15 @@ async def _add_mirror(
     if passed:
         return
     if date_id is not None:
+        # A trailer already written for the date shows on the card at once, as
+        # `save_trailer` shows it on the cards waiting then (final review B minor).
         await cur.execute(
-            "UPDATE drop_items SET date_id = %s WHERE user_id = %s AND target_id = %s "
+            "UPDATE drop_items SET date_id = %(date)s, status = CASE WHEN EXISTS "
+            "(SELECT 1 FROM trailers t WHERE t.date_id = %(date)s) THEN 'trailer' "
+            "ELSE status END "
+            "WHERE user_id = %(user)s AND target_id = %(target)s "
             "AND status IN ('plain', 'preparing')",
-            (date_id, tester, picked_by),
+            {"date": date_id, "user": tester, "target": picked_by},
         )
         if cur.rowcount:
             return
@@ -741,7 +746,7 @@ async def _queue_missing(
             kind,
             {"user_id": user_id, **payload},
             Priority.DROP_PREP,
-            run_after=now + RETRY_AFTER if died else None,
+            delay=RETRY_AFTER if died else None,  # on the database's clock
             dedupe_key=key.format(user=user_id),
         )
 
@@ -784,8 +789,12 @@ async def tick_batch_trailers(conn: AsyncConnection, settings: Settings, now: da
         )
         drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
     for drop_id in drop_ids:
-        async with conn.transaction():
-            await close_batch_if_done(conn, drop_id, now)
+        try:  # each drop on its own: one that raises does not hold up the rest
+            async with conn.transaction():
+                await close_batch_if_done(conn, drop_id, now)
+        except Exception as exc:
+            # The class name only: a message can carry a turn's text.
+            log.error("drop %s: closing its batch failed: %s", drop_id, type(exc).__name__)
 
 
 _LOST_TRAILERS = f"""
@@ -827,11 +836,14 @@ async def tick_deliver(conn: AsyncConnection, settings: Settings, now: datetime)
         rows = await cur.fetchall()
     for drop_id, day, first in rows:
         due = (day < today and after_hour) if first else (day < today or after_hour)
-        async with conn.transaction():
-            if due:
-                await deliver(conn, drop_id, now)
-            elif first:
-                await deliver_first_if_ready(conn, drop_id, now)
+        try:  # each drop on its own: one that raises does not hold up the rest
+            async with conn.transaction():
+                if due:
+                    await deliver(conn, drop_id, now)
+                elif first:
+                    await deliver_first_if_ready(conn, drop_id, now)
+        except Exception as exc:
+            log.error("drop %s: delivering it failed: %s", drop_id, type(exc).__name__)
 
 
 async def tick_expire(conn: AsyncConnection, settings: Settings, now: datetime) -> None:

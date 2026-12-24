@@ -527,9 +527,20 @@ async def answer_as_persona(
     body = await persona_reply(llm, checker, toxicity, to.card, to.hint, to.history, to.never_share)
     message_id = await _store_reply(conn, chat_id, to, body)
     if message_id is not None:
-        async with conn.transaction():  # after the commit, so their phone finds the message
-            await tell(conn, to.human, chat_id, message_id)
+        await _tell_if_open(conn, to.human, chat_id, message_id)
     return message_id
+
+
+async def _tell_if_open(conn: AsyncConnection, human: int, chat_id: int, message_id: int) -> None:
+    """Tell the person of a committed reply, in a transaction of its own, so their phone
+    finds the message; unless the chat closed since it was stored (a block, an unmatch).
+    Their row, then the chat, shared: the order rows are locked in everywhere."""
+    async with conn.transaction():
+        await conn.execute("SELECT 1 FROM users WHERE id = %s FOR KEY SHARE", (human,))
+        cur = await conn.execute("SELECT status FROM chats WHERE id = %s FOR SHARE", (chat_id,))
+        row = await cur.fetchone()
+        if row is not None and row[0] == "open":
+            await tell(conn, human, chat_id, message_id)
 
 
 # A reply that keeps failing, and a message whose reply was lost (final review B-I3).
