@@ -219,7 +219,8 @@ def test_keep_awake_asks_windows_not_to_sleep_then_lets_go():
     kernel = Kernel32()
     phase0.keep_awake(True, kernel32=kernel)
     phase0.keep_awake(False, kernel32=kernel)
-    assert kernel.states == [0x80000001, 0x80000000]  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED, then ES_CONTINUOUS alone
+    assert kernel.states == [0x80000003, 0x80000000]
 
 
 async def test_a_session_keeps_the_machine_awake_while_it_runs(tmp_path, monkeypatch):
@@ -228,6 +229,21 @@ async def test_a_session_keeps_the_machine_awake_while_it_runs(tmp_path, monkeyp
     args = argparse.Namespace(smoke=True, wait_gpu=0, out=tmp_path, report=None)
     async with Session(args):
         assert calls == [True]
+    assert calls == [True, False]
+
+
+async def test_a_session_lets_the_machine_sleep_even_if_closing_fails(tmp_path, monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(phase0, "keep_awake", lambda on: calls.append(on))
+
+    async def broken_close() -> None:
+        raise httpx.ConnectError("closing failed")
+
+    args = argparse.Namespace(smoke=True, wait_gpu=0, out=tmp_path, report=None)
+    with pytest.raises(httpx.ConnectError):
+        async with Session(args) as session:
+            await session.http.aclose()
+            monkeypatch.setattr(session.http, "aclose", broken_close)
     assert calls == [True, False]
 
 

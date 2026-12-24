@@ -555,9 +555,11 @@ class Session:
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
-        if self.http is not None:
-            await self.http.aclose()
-        keep_awake(False)
+        try:
+            if self.http is not None:
+                await self.http.aclose()
+        finally:
+            keep_awake(False)
 
     def guards(self) -> TurnGuards:
         """The real CPU guards of a date turn, loaded once (slow)."""
@@ -595,20 +597,22 @@ class Session:
             say(f"could not unload {model}: {type(error).__name__}")
 
 
-_ES_CONTINUOUS, _ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+_ES_CONTINUOUS, _ES_SYSTEM_REQUIRED, _ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
 
 
 def keep_awake(on: bool, kernel32=None) -> None:
-    """Asks Windows not to sleep while this process runs (`on`), or lets it again. Sleep
-    froze a smoke run for hours. Released when the process ends anyway; it does not stop
-    a closed lid or the power button. Elsewhere, does nothing."""
+    """Asks Windows not to sleep, nor turn the screen off, while this process runs (`on`),
+    or lets it again. Sleep froze a smoke run for hours, and a laptop may sleep soon after
+    its screen goes off. Only this process's request: no power plan or registry change,
+    and released when the process ends anyway. It does not stop a closed lid or the power
+    button. Elsewhere, does nothing."""
     if kernel32 is None:
         if sys.platform != "win32":
             return
         import ctypes
 
         kernel32 = ctypes.windll.kernel32
-    flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if on else 0)
+    flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED | _ES_DISPLAY_REQUIRED if on else 0)
     kernel32.SetThreadExecutionState(flags)
 
 
