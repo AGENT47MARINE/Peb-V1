@@ -58,14 +58,34 @@ def _cut(text: str, spans: list[PiiSpan]) -> str:
     return re.sub(r" +([,.!?])", r"\1", clean).strip()
 
 
+def _numbers_closed_up(text: str, detector) -> str:
+    """`text` with each phone number's digits written together, and nothing else changed."""
+    pieces, done = [], 0
+    for s in detector.find(text):
+        if s.kind == "phone" and s.start >= done and any(c.isdecimal() for c in s.text):
+            pieces += [text[done : s.start], "".join(c for c in s.text if c.isdecimal())]
+            done = s.end
+    return "".join([*pieces, text[done:]])
+
+
+def _injected(text: str, detector, injection) -> bool:
+    """Whether the classifier reads an attack. It takes "9 8 7 6 5 4 3 2 1 0" for one, so a
+    text it refuses is scored again with its phone numbers closed up (A3): only digits
+    change, and an instruction beside the number is still seen."""
+    if injection.score(text) < INJECTION_THRESHOLD:
+        return False
+    closed = _numbers_closed_up(text, detector)
+    return closed == text or not injection.score(closed) < INJECTION_THRESHOLD
+
+
 def check_entry(
     text: str, detector, injection, toxicity, kind: EntryKind = "base"
 ) -> EntryResult:
     """`kind="profile"` for a profile answer, which is also checked for directives to the
     agent and role-play; style notes and messages to personas use "base". A score that is
     not a number (NaN) fails closed."""
-    if not injection.score(text) < INJECTION_THRESHOLD or any(
-        p.search(text) for p in _instruction_patterns(kind)
+    if any(p.search(text) for p in _instruction_patterns(kind)) or _injected(
+        text, detector, injection
     ):
         return EntryResult("", [], "instruction")
     if not toxicity.score(text) < TOXICITY_THRESHOLD:
