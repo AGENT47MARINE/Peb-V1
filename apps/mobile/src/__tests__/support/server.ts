@@ -28,6 +28,8 @@ export const me = (over: object = {}): Reply => [
     photo_analysis: true,
     onboarding_step: null,
     onboarding_complete: false,
+    practice_date_id: null,
+    practice_persona: null,
     ...over,
   },
 ];

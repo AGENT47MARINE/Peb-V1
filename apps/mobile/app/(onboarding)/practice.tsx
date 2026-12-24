@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../src/api/client';
@@ -8,7 +8,7 @@ import { AiPersonaBadge } from '../../src/components/AiPersonaBadge';
 import { Avatar } from '../../src/components/Avatar';
 import { TurnPlayer } from '../../src/components/TurnPlayer';
 import { useBank } from '../../src/onboarding/bank';
-import { goNext } from '../../src/onboarding/flow';
+import { goNext, loadMe, runningPractice, type PracticeDate as Practising } from '../../src/onboarding/flow';
 import { unwrap, useSubmit } from '../../src/onboarding/submit';
 import { Chip, ErrorText, Heading, Page, styles } from '../../src/onboarding/ui';
 import { useDateStream, type Turn } from '../../src/realtime/dateStream';
@@ -26,9 +26,16 @@ const REASONS: [Reason, string][] = [
 ];
 
 export default function Practice() {
-  const [date, setDate] = useState<{ id: number; persona: Persona }>();
+  const [date, setDate] = useState<Practising>();
   const { redo } = useLocalSearchParams(); // opened from the profile, so it can be left
   const personas = useBank(() => api.GET('/practice/personas'));
+  const found = useBank(async () => {
+    const { me, state } = await loadMe();
+    return { data: { running: runningPractice(me, state) } };
+  });
+  useEffect(() => {
+    if (!redo && found.data?.running) setDate(found.data.running);
+  }, [redo, found.data]);
   // A redo is not onboarding: a refusal is shown, not routed.
   const { busy, failure, submit } = useSubmit(redo ? undefined : 'practice');
 
@@ -41,6 +48,9 @@ export default function Practice() {
       const { date_id } = unwrap(await api.POST('/practice', { body: { persona_id: persona.id } }));
       setDate({ id: date_id, persona });
     });
+
+  // Not before it is known that none is running: a second one could be started.
+  if (!redo && !found.data) return <Page>{found.failed ?? <Text>Loading…</Text>}</Page>;
 
   return (
     <Page intro="Watch your agent on a date with an AI persona, then say where it didn't sound like you.">
@@ -70,7 +80,7 @@ export default function Practice() {
   );
 }
 
-type DateProps = { dateId: number; persona: Persona; onRetry(): void };
+type DateProps = { dateId: number; persona: Practising['persona']; onRetry(): void };
 
 function PracticeDate({ dateId, persona, onRetry }: DateProps) {
   const { turns, status } = useDateStream(dateId);

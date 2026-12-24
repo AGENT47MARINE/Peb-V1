@@ -237,7 +237,11 @@ describe('practice', () => {
       appState = listener as typeof appState;
       return { remove: jest.fn() };
     });
-    serve({ 'GET /practice/personas': [200, [persona]], 'POST /practice': [200, { date_id: 5 }] });
+    serve({
+      'GET /me': me({ onboarding_step: 'share' }),
+      'GET /practice/personas': [200, [persona]],
+      'POST /practice': [200, { date_id: 5 }],
+    });
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -331,6 +335,56 @@ describe('practice', () => {
     await tick(1000);
     expect(liveStreams()).toHaveLength(1);
     expect(lastStream().url).toContain('/dates/5/stream?after=0');
+  });
+
+  const running = (over: object = {}) =>
+    me({
+      onboarding_step: 'share',
+      practice_date_id: 5,
+      practice_persona: { id: 9, first_name: 'Ravi', is_synthetic: true, avatar_seed: 'r' },
+      ...over,
+    });
+
+  test('a date still running when the app reopens is gone back to, not started again', async () => {
+    serve({ 'GET /me': running() });
+    await start('/');
+    await at('/practice');
+    await tick(1000);
+    expect(lastStream().url).toContain('/dates/5/stream?after=-1');
+    expect(screen.queryByText('Start with Ravi')).toBeNull();
+    await act(async () => lastStream().receive(sseTurn(turn(0, 'b', 'Their line'))));
+    await tick(4000);
+    expect(screen.getByText('Their line')).toBeTruthy();
+    expect(screen.getByText('Ravi')).toBeTruthy();
+    expect(screen.getByText('AI persona')).toBeTruthy();
+    expect(requests()).not.toContain('POST /practice');
+
+    // It failed after all: another can be started.
+    await act(async () => lastStream().receive(sseDone('failed')));
+    await press('Try again');
+    expect(await screen.findByText('Start with Ravi')).toBeTruthy();
+  });
+
+  test.each([
+    ['a redo', '/practice?redo=yes', 'share'],
+    ['someone past the practice step', '/practice', 'practice'],
+  ])('%s is not pulled into a running date', async (_name, url, onboarding_step) => {
+    serve({ 'GET /me': running({ onboarding_step }) });
+    await start(url);
+    expect(await screen.findByText('Start with Ravi')).toBeTruthy();
+    await tick(1000);
+    expect(liveStreams()).toHaveLength(0);
+  });
+
+  test('without knowing whether a date is running, none can be started', async () => {
+    let down = true;
+    serve({ 'GET /me': () => (down ? [500, {}] : me({ onboarding_step: 'share' })) });
+    await start('/practice');
+    await fireEvent.press(await screen.findByText('Retry'));
+    expect(screen.queryByText('Start with Ravi')).toBeNull();
+    down = false;
+    await fireEvent.press(await screen.findByText('Retry'));
+    expect(await screen.findByText('Start with Ravi')).toBeTruthy();
   });
 
   test('a failed date can be tried again', async () => {

@@ -2,6 +2,7 @@
 import { router, type Href } from 'expo-router';
 
 import { api } from '../api/client';
+import type { components } from '../api/schema';
 
 export const ONBOARDING_STEPS = [
   'consents',
@@ -33,13 +34,7 @@ export function nextStep(current: Step, state: FlowState): Step {
 
 export const go = (step: Step) => router.replace(`/${step}` as Href);
 
-export type Me = {
-  id: number;
-  ai_mode: string;
-  photo_analysis: boolean;
-  onboarding_step: string | null;
-  onboarding_complete: boolean;
-};
+export type Me = components['schemas']['Me'];
 
 /** `GET /me`, with what the flow needs to know about the user's choices. */
 export async function loadMe(): Promise<{ me: Me; state: FlowState }> {
@@ -51,6 +46,21 @@ export async function loadMe(): Promise<{ me: Me; state: FlowState }> {
 /** The screen to open for a user whose furthest finished step is `done`. */
 export function resumeStep(done: string | null, state: FlowState): Step {
   return done ? nextStep(done as Step, state) : 'consents';
+}
+
+export type PracticeDate = { id: number; persona: { first_name: string; is_synthetic: boolean } };
+
+/**
+ * The practice date to go back to, if one is still running and is what onboarding waits for.
+ * A finished user can have one running too (a redo): they are left alone.
+ */
+export function runningPractice(me: Me, state: FlowState): PracticeDate | null {
+  if (me.practice_date_id === null || resumeStep(me.onboarding_step, state) !== 'practice') {
+    return null;
+  }
+  // Practice partners are always AI personas, so one the server did not name is badged too.
+  const persona = me.practice_persona ?? { first_name: '', is_synthetic: true };
+  return { id: me.practice_date_id, persona };
 }
 
 export async function goNext(current: Step): Promise<void> {
