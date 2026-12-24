@@ -513,3 +513,91 @@ def test_address_separators_and_country(text):
     assert not OutputChecker(det()).check(text, []).ok
     clean = check_entry(text, det(), inj(0), tox(0)).clean
     assert not any(c.isdigit() for c in clean[-8:])
+
+
+# --- contact formats the review found missing (A-I2) ---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The review's misses, every one.
+        ("find me at Instagram.Com/asha", ("url", "Instagram.Com/asha")),
+        ("insta: tanvi_bakes, cakes and chaos", ("handle", "tanvi_bakes")),
+        ("mail me at karan dot mehta at gmail dot com, ok",
+         ("email", "karan dot mehta at gmail dot com")),
+        ("call 987-654-3210 tonight", ("phone", "987-654-3210")),
+        ("call 98765.43210 tonight", ("phone", "98765.43210")),
+        ("call 0919876543210 tonight", ("phone", "0919876543210")),
+        ("pay me at asha@okaxis", ("email", "asha@okaxis")),
+        ("write to asha@gmail please", ("email", "asha@gmail")),
+        ("all my links: linktr.ee/asha", ("url", "linktr.ee/asha")),
+        ("my snap is asha.k99", ("handle", "asha.k99")),
+        # More of the same shapes.
+        ("neha [at] gmail [dot] com for cat photos", ("email", "neha [at] gmail [dot] com")),
+        ("neha (at) yahoo (dot) co (dot) in", ("email", "neha (at) yahoo (dot) co (dot) in")),
+        ("ravi at gmail.com", ("email", "ravi at gmail.com")),
+        ("UPI: ravi.k@ybl", ("email", "ravi.k@ybl")),
+        ("gpay ravi@paytm", ("email", "ravi@paytm")),
+        ("try 987 654 3210", ("phone", "987 654 3210")),
+        ("try 987.654.3210", ("phone", "987.654.3210")),
+        ("try 0091 98765 43210", ("phone", "0091 98765 43210")),
+        ("try 091-98765-43210", ("phone", "091-98765-43210")),
+        ("try 98765 43210", ("phone", "98765 43210")),
+        ("ig - asha_k", ("handle", "asha_k")),
+        ("telegram id asha_kul", ("handle", "asha_kul")),
+        ("twitter handle rohanwrites", ("handle", "rohanwrites")),
+        ("insta pe ashakul", ("handle", "ashakul")),
+        ("my insta tanvi.bakes", ("handle", "tanvi.bakes")),
+        ("LinkedIn: priya-s", ("handle", "priya")),
+    ],
+)
+def test_more_contact_formats(text, expected):
+    assert expected in found(text)
+
+
+def test_devanagari_digits_are_a_phone_number():
+    text = "मेरा नंबर ९८७६५४३२१० है"
+    assert found(text) == [("phone", "९८७६५४३२१०")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I love insta reels more than I should.",
+        "X marks the spot on the treasure map.",
+        "My insta is private these days.",
+        "My snap is mostly food.",
+        "I deleted Instagram last year and felt free.",
+        "Facebook is for my parents.",
+        "I'm at home. Then we went out for chai.",
+        "We met at college and talked for hours.",
+        "Meet me at the station at 9.",
+        "I work at Google, the commute is fine.",
+        "Sold 100 x 3 boxes at the fair.",
+        "My score was 987 out of 1000.",
+        "I saved 100000 rupees in 2024",
+    ],
+)
+def test_ordinary_sentences_stay_clean(text):
+    assert found(text) == []
+
+
+def test_address_search_looks_back_120_characters_at_most(monkeypatch):
+    from pebblin_core.guards import pii
+
+    windows: list[int] = []
+    real = pii._CLAUSE_END
+
+    class Spy:
+        """Records how far back each search for a clause end reaches."""
+
+        def finditer(self, text, pos=0, endpos=None):
+            windows.append((len(text) if endpos is None else endpos) - pos)
+            return real.finditer(text, pos, len(text) if endpos is None else endpos)
+
+    monkeypatch.setattr(pii, "_CLAUSE_END", Spy())
+    text = "We talked. " * 2000 + "I live at 12, MG Road, Bengaluru 560001."
+    spans = det().find(text)
+    assert [(s.kind, s.text) for s in spans] == [("address", "12, MG Road, Bengaluru 560001")]
+    assert windows and max(windows) <= 120

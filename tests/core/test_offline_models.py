@@ -62,7 +62,8 @@ def test_every_model_is_pinned_to_a_commit():
 
 def test_snapshot_dir(tmp_path):
     model = "knowledgator/gliner-pii-base-v1.0"
-    path = tmp_path / "models--knowledgator--gliner-pii-base-v1.0" / "snapshots" / HF_REVISIONS[model]
+    path = tmp_path / "models--knowledgator--gliner-pii-base-v1.0" / "snapshots"
+    path = path / HF_REVISIONS[model]
     with pytest.raises(ModelMissing, match="fetch_models.py"):
         snapshot_dir(model, tmp_path)
     path.mkdir(parents=True)
