@@ -506,6 +506,59 @@ def test_one_sided_words_pass_without_a_pair_word():
         assert unsupported_claims(f"Ravi likes {word}.", A_chai, B_chai, T) == [], word
 
 
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        # The pair clause comes first and the claim sits in a joined clause about a thing,
+        # not about one person: still the pair's claim (A33 e3). All b's side only.
+        ("You both agree \u2014 pineapple belongs on pizza.", "pineapple"),
+        ("You both agree: pineapple belongs on pizza.", "pineapple"),
+        ("You both agree; pineapple belongs on pizza.", "pineapple"),
+        ("You two agree on one thing \u2014 pineapple belongs on pizza.", "pizza"),
+        ("You both lit up \u2014 cricket will do that.", "cricket"),
+        ("You both lit up, cricket does that.", "cricket"),
+        ("You both feel the same way \u2014 cricket is everything.", "cricket"),
+        ("You two clearly agree \u2014 the sunrise beats everything.", "sunrise"),
+        ("You both said it \u2014 the mountains win.", "mountains"),
+        ("You both lit up \u2014 that's cricket for you.", "cricket"),
+        # A question about the pair is answered by the sentence after it.
+        ("The one thing you both agree on? Pineapple on pizza.", "pizza"),
+        ("What do you both love? Cricket.", "Cricket"),
+    ],
+)
+def test_pair_rule_covers_a_joined_clause_about_a_thing(sentence, word):
+    assert word in unsupported_claims(sentence, A_chai, B_chai, T)
+    assert unsupported_claims(f"Ravi likes {word}.", A_chai, B_chai, T) == []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # The same shapes with chai, which each side has.
+        "You both lit up \u2014 chai will do that.",
+        "You both lit up, chai does that.",
+        "What do you both love? Chai.",
+        "You both love chai? Of course \u2014 Ravi too.",
+        # A question without a pair word leaves its answer alone.
+        "What does Ravi love? Cricket.",
+    ],
+)
+def test_pair_rule_passes_a_joined_clause_each_side_supports(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+
+
+async def test_why_click_checks_a_pair_question_with_its_answer():
+    # The editor checks sentence by sentence; a pair question and its answer go together.
+    asked = await make_trailer(fake([trailer(why="What do you both love? Cricket.")] * 2))
+    assert asked.trailer.why_click == "You both mentioned chai."
+    kept = await make_trailer(fake([trailer(why="What do you both love? Chai.")]))
+    assert kept.trailer.why_click == "What do you both love? Chai."
+    # Never half of the two: with a sentence before them, they are both left out.
+    three = "You both like chai. What do you both love? Chai."
+    cut = await make_trailer(fake([trailer(why=three)]))
+    assert cut.trailer.why_click == "You both like chai."
+
+
 def test_output_models_are_light():
     # The API's views may import them (A10, A33): no language-model package, no spaCy.
     code = (

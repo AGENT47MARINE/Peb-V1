@@ -342,12 +342,21 @@ def _clause(verb, names: set[str]) -> set[int]:
     return kept
 
 
-def _is_inside(verb) -> bool:
-    """Whether `verb`'s clause sits inside the one above it. A reported clause counts only
-    after its head ("Asha says you both love cricket"): the parser also calls the first of
-    two clauses joined by a semicolon, dash or comma a complement of the second, and those
-    stay apart (A33 e2)."""
-    return verb.dep_ in _INSIDE or (verb.dep_ == "ccomp" and verb.i > verb.head.i)
+def _is_inside(verb, names: set[str]) -> bool:
+    """Whether `verb`'s clause sits inside the one above it, so that a pair word in it covers
+    that one too. A reported clause after its head does ("Asha says you both love cricket").
+    Before its head, it is the parser's reading of two clauses joined by a semicolon, dash
+    or comma: the second stays apart only when it is about one person ("you both love
+    trekking; Asha is planning a trip"), not a thing ("you both agree: pineapple belongs
+    on pizza") (A33 e2, e3)."""
+    if verb.dep_ in _INSIDE:
+        return True
+    if verb.dep_ != "ccomp":
+        return False
+    if verb.i > verb.head.i:
+        return True
+    head = _head_verb(verb.head)
+    return head is not None and not _about_one_person(head, names)
 
 
 def _shared_modifier(token) -> bool:
@@ -361,7 +370,7 @@ def _pair_clause(token, names: set[str]) -> set[int] | None:
     one it sits in ("cricket is something you both love"). A modifier's clause is the one
     governing its noun. None when the parse gives no verb to hang it on."""
     verb = _head_verb(token.head if _shared_modifier(token) else token)
-    while verb is not None and _is_inside(verb):
+    while verb is not None and _is_inside(verb, names):
         verb = _head_verb(verb.head)
     return None if verb is None else _clause(verb, names)
 
@@ -386,6 +395,25 @@ def _pair_scope(doc, names: set[str]) -> set[int]:
             return set(range(len(doc)))
         scope |= clause
     return scope
+
+
+def _first_names(card_a: DateCard, card_b: DateCard) -> set[str]:
+    return {w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)}
+
+
+def _units(text: str, names: set[str]) -> list[list[str]]:
+    """The sentences of `text`, each on its own, but a question about the pair together with
+    the sentence that answers it ("What do you both love? Cricket.") (A33 e3)."""
+    units: list[list[str]] = []
+    asked = False
+    for sentence in _sentences(text):
+        if asked:
+            units[-1].append(sentence)
+            asked = False
+        else:
+            units.append([sentence])
+            asked = sentence.endswith("?") and bool(_pair_scope(_nlp()(sentence), names))
+    return units
 
 
 def _claims(doc, skip: set[str]) -> list:
@@ -416,9 +444,10 @@ def unsupported_claims(
     of you", "the two of you", "neither", "in common", "common ground", "mutual", "share",
     "shared", "Asha and Ravi"), it must be on each side's own card or in its own lines. A
     sub-clause leaves the pair only when its subject names one person (A33 b2); so does a
-    one-person clause joined on by a semicolon, dash or comma (A33 e2). Whether the word is meant the same way ("you both hate chai") is
-    not checked."""
-    names = {w.casefold() for c in (card_a, card_b) for w in re.findall(r"\w+", c.first_name)}
+    clause joined on by a semicolon, dash or comma (A33 e2, e3). The sentence answering a
+    question about the pair is about the pair throughout (A33 e3). Whether the word is
+    meant the same way ("you both hate chai") is not checked."""
+    names = _first_names(card_a, card_b)
     skip = {"a", "b"} | names
     card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}
     said = {s: _Evidence(*(t.response for t in turns if t.speaker == s)) for s in ("a", "b")}
@@ -430,12 +459,14 @@ def unsupported_claims(
         return both_cards or said["a"].has(token) or said["b"].has(token)
 
     found: list[str] = []
-    for sentence in _sentences(why_click):
-        doc = _nlp()(sentence)
-        paired = _pair_scope(doc, names)
-        for token in _claims(doc, skip):
-            if not supported(token, token.i in paired) and token.text not in found:
-                found.append(token.text)
+    for unit in _units(why_click, names):
+        for sentence in unit:
+            doc = _nlp()(sentence)
+            answers = sentence is not unit[0]
+            paired = set(range(len(doc))) if answers else _pair_scope(doc, names)
+            for token in _claims(doc, skip):
+                if not supported(token, token.i in paired) and token.text not in found:
+                    found.append(token.text)
     return found
 
 
@@ -524,18 +555,23 @@ class _Date:
         return Quote(turn=drafted.turn, speaker=line.turn.speaker, text=said)
 
     def why_click(self, drafted: str, allowed: list[int]) -> tuple[str | None, str | None]:
-        """The supported sentences, at most two, or None; and a retry note if any were cut."""
+        """The supported sentences, at most two, or None; and a retry note if any were cut.
+        A question about the pair and its answer are checked, kept and cut together."""
         evidence = [self.turns[i] for i in allowed]
-        sentences = _sentences(self.named(drafted))
+        units = _units(self.named(drafted), _first_names(self.card_a, self.card_b))
         kept: list[str] = []
         unsupported: list[str] = []
-        for sentence in sentences:
-            words = unsupported_claims(sentence, self.card_a, self.card_b, evidence)
+        whole = True
+        for unit in units:
+            text = " ".join(unit)
+            words = unsupported_claims(text, self.card_a, self.card_b, evidence)
             unsupported += [w for w in words if w not in unsupported]
-            if not words and not _BANNED.search(sentence) and self.text_ok(sentence):
-                kept.append(sentence)
-        if sentences and len(kept) == len(sentences):
-            return " ".join(kept[:2]), None
+            ok = not words and not _BANNED.search(text) and all(self.text_ok(s) for s in unit)
+            whole = whole and ok
+            if ok and len(kept) + len(unit) <= 2:
+                kept += unit
+        if units and whole:
+            return " ".join(kept), None
         # The words give the model something to change; each passes the checks first.
         listed = [w for w in unsupported if self.text_ok(w)]
         note = _NOTES["why_click"] + (f" Not supported: {', '.join(listed)}." if listed else "")
