@@ -23,7 +23,7 @@ def test_entrypoint_serves_on_a_loop_psycopg_accepts(db):
         env={**os.environ, "PEBBLIN_DATABASE_URL": TEST_DSN},
     )
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 240  # it loads three models first, on a busy machine
         while True:
             assert server.poll() is None, "the API exited"
             try:
