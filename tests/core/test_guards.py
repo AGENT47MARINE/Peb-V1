@@ -583,6 +583,57 @@ def test_ordinary_sentences_stay_clean(text):
     assert found(text) == []
 
 
+# --- contact-detail false positives (C3) ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Insta: love it",
+        "LinkedIn - cringe",
+        "ig 5pm works",
+        "1920 x 1080",
+        "3 x 250g butter",
+        "Gen X 90s kid",
+        "insta pe bahut time waste hota hai",
+        "fb pe nahi hoon",
+        "Twitter is 2.0",
+        "I work at Outlook.com",
+        "Meet me at live.music",
+        # More of the same shapes.
+        "insta par kabhi kabhi",
+        "Instagram: _123",
+        "write to me at gmail dot com",
+        "contact at gmail dot com",
+        "I work at gmail.com, the commute is fine",
+    ],
+)
+def test_contact_false_positives_are_not_detected(text):
+    assert found(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ig: asha_k99", ("handle", "asha_k99")),
+        ("ig id asha.k", ("handle", "asha.k")),
+        ("x handle rohanwrites", ("handle", "rohanwrites")),
+        ("X - tanvi_bakes", ("handle", "tanvi_bakes")),
+        ("insta: _the.arjun", ("handle", "_the.arjun")),
+        ("Insta: wanderlust_asha", ("handle", "wanderlust_asha")),
+        ("insta pe bahut_active", ("handle", "bahut_active")),
+        ("ravi dot k at outlook dot com", ("email", "ravi dot k at outlook dot com")),
+        ("neha at outlook.com", ("email", "neha at outlook.com")),
+    ],
+)
+def test_contacts_near_the_false_positives_are_still_found(text, expected):
+    assert expected in found(text)
+
+
+def test_ig_and_x_need_a_strong_connector():
+    assert found("ig asha_k99") == [] and found("x asha.k") == []
+
+
 def test_address_search_looks_back_120_characters_at_most(monkeypatch):
     from pebblin_core.guards import pii
 

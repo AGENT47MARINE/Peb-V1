@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from pebblin_core.guards.common_words import is_common
 from pebblin_core.guards.places import PLACES
 from pebblin_core.models import hub_cache, snapshot_dir
 
@@ -161,6 +162,7 @@ _AT = r"(?:\s*[\[(]\s*at\s*[\])]\s*|\s+at\s+)"
 _MAIL_HOSTS = (
     r"(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|rediffmail|icloud|proton(?:mail)?)"
 )
+_MAIL_TLDS = r"(?:com|in|net|org|co|uk|me|io|edu|ac)"
 _UPI = r"(?:ok\w+|ybl|paytm|upi|apl|ibl|axl)"
 _TLDS = "com|in|me|io|co|org|net|app|ly|gg|ee"
 # 91, 0091, 091 or 0 before an Indian mobile number.
@@ -168,14 +170,6 @@ _PHONE_PREFIX = r"(?:\+?91[\s.-]?|0091[\s.-]?|091[\s.-]?|0)?"
 
 _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ("email", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
-    (
-        "email",  # spelled out: "karan dot mehta at gmail dot com", "neha [at] gmail [dot] com"
-        re.compile(
-            rf"(?i:[\w+-]+(?:{_DOT}[\w+-]+|\.[\w+-]+)*{_AT}[\w-]+(?:{_DOT}[\w-]+)*{_DOT}"
-            r"(?:com|in|net|org|co|io|me|edu|ac))\b"
-        ),
-    ),
-    ("email", re.compile(rf"(?i:[\w.+-]+{_AT}{_MAIL_HOSTS}(?:\.[a-z]{{2,}})+)\b")),
     # A UPI id ("asha@okaxis") or a mail host with no ending ("asha@gmail").
     ("email", re.compile(rf"(?i:[\w.+-]+@(?:{_UPI}|{_MAIL_HOSTS}))\b(?!\.\w)")),
     ("handle", re.compile(r"(?<![\w.@])@\w(?:[\w.]*\w)")),
@@ -191,30 +185,78 @@ _PATTERNS: list[tuple[PiiKind, re.Pattern]] = [
     ("phone", re.compile(r"\+[1-9](?:[\s-]?\d){7,14}(?!\d)")),
 ]
 
+# Emails with " at " for "@" (C3). The local part must not be an everyday word, and the
+# host must be a mail provider or hold a spelled-out "dot".
+_SPELLED_EMAILS = [
+    # "karan dot mehta at gmail dot com", "neha [at] gmail [dot] com"
+    re.compile(
+        rf"(?i:(?P<local>[\w+-]+(?:{_DOT}[\w+-]+|\.[\w+-]+)*){_AT}[\w-]+(?:{_DOT}[\w-]+)*"
+        rf"{_DOT}{_MAIL_TLDS})\b"
+    ),
+    # "ravi at gmail.com"; not "Meet me at live.music"
+    re.compile(rf"(?i:(?P<local>[\w.+-]+){_AT}{_MAIL_HOSTS}(?:\.{_MAIL_TLDS})+)\b"),
+]
+_NOT_LOCAL = frozenset("i me us him her them you it".split())
+"""Short words that are no mail name: "write to me at gmail dot com"."""
+# A mail provider's own site names nobody: "I work at Outlook.com".
+_PROVIDER_SITE = re.compile(rf"(?i:{_MAIL_HOSTS}(?:\.{_MAIL_TLDS})+)")
+
+
+def _spelled_emails(text: str):
+    """(start, end) of each email written with " at ", where the part before "at" is not
+    one everyday word ("I work at Outlook.com")."""
+    for pattern in _SPELLED_EMAILS:
+        pos = 0
+        while m := pattern.search(text, pos):
+            local = m["local"]
+            if is_common(local) or local.casefold() in _NOT_LOCAL:
+                pos = m.end("local")  # an email may still start after it
+                continue
+            yield m.start(), m.end()
+            pos = m.end()
+
+
 # A handle with no "@", after the name of where it lives: "insta: tanvi_bakes".
 _HANDLE_AFTER_PLATFORM = re.compile(
-    r"(?i:\b(?:insta(?:gram)?|ig|snap(?:chat)?|twitter|x|telegram|tg|fb|facebook|linkedin)\b)"
+    r"(?P<platform>(?i:\b(?:insta(?:gram)?|ig|snap(?:chat)?|twitter|x|telegram|tg|fb|facebook"
+    r"|linkedin)\b))"
     r"(?P<link>(?:\s*(?:(?i:\b(?:id|handle|pe|par|is)\b)|[:=-]))*)\s*"
-    r"(?P<handle>[A-Za-z0-9_][A-Za-z0-9_.]{1,28}[A-Za-z0-9_])(?![\w@])"
+    r"(?P<handle>[A-Za-z_][A-Za-z0-9_.]{1,28}[A-Za-z0-9_])(?![\w@])"
 )
 _STRONG_LINK = re.compile(r"(?i:\b(?:id|handle|pe|par)\b)|[:=-]")
+# "ig 5pm" and "1920 x 1080" are no handles: these two need a mark or a word before one.
+_SHORT_PLATFORMS = frozenset({"ig", "x"})
+_SHORT_PLATFORM_LINK = re.compile(r"(?i:\b(?:id|handle)\b)|[:-]")
 _NOT_HANDLES = frozenset(
     "the and for not off too also only just mostly private public dead inactive deleted "
     "same here there below above pics photos reels stories posts account profile link bio "
     "none nothing mine please pls dm message msg".split()
 )
+_HINGLISH = frozenset(
+    "bahut nahi nahin hai hain hoon hu mat kya toh bhi bas sirf accha acha theek thik abhi "
+    "kabhi zyada jyada kam".split()
+)
+"""Hinglish words that follow "pe" or "par" in ordinary talk: "insta pe bahut time"."""
 
 
 def _handles_after_platforms(text: str):
-    """(start, end) of each handle named after its platform. After ":", "-", "id",
-    "handle", "pe" or "par" any name counts, bar a few ordinary words; after "is" or
-    nothing, only one that has a digit, "_" or "." ("my snap is asha.k99", not
-    "my insta is private")."""
+    """(start, end) of each handle named after its platform. A handle starts with a letter
+    or "_" and holds a letter. After ":", "-", "id", "handle", "pe" or "par" any name counts,
+    bar a few ordinary words, one everyday word ("Insta: love it") and Hinglish; after "is"
+    or nothing, only one that has a digit, "_" or "." ("my snap is asha.k99", not "my insta
+    is private"). "ig" and "x" need ":", "-", "id" or "handle" ("ig 5pm", "Gen X 90s")."""
     for m in _HANDLE_AFTER_PLATFORM.finditer(text):
-        handle = m["handle"]
-        if handle.casefold() in _NOT_HANDLES:
+        handle, link = m["handle"], m["link"]
+        folded = handle.casefold()
+        marked = re.search(r"[\d_.]", handle) is not None
+        if folded in _NOT_HANDLES or folded in _HINGLISH or not any(c.isalpha() for c in handle):
             continue
-        if _STRONG_LINK.search(m["link"]) or re.search(r"[\d_.]", handle):
+        if is_common(handle) and not marked:
+            continue
+        if m["platform"].casefold() in _SHORT_PLATFORMS:
+            if _SHORT_PLATFORM_LINK.search(link):
+                yield m.start("handle"), m.end("handle")
+        elif _STRONG_LINK.search(link) or marked:
             yield m.start("handle"), m.end("handle")
 
 
@@ -233,7 +275,9 @@ class RegexPiiDetector:
             _span(text, kind, m.start(), m.end())
             for kind, pattern in _PATTERNS
             for m in pattern.finditer(plain)
+            if not (kind == "url" and _PROVIDER_SITE.fullmatch(m[0]))
         ]
+        spans += [_span(text, "email", *where) for where in _spelled_emails(plain)]
         spans += [_span(text, "handle", *where) for where in _handles_after_platforms(plain)]
         spans += [_span(text, "address", start, end) for start, end in _addresses(plain)]
         return _dedupe(spans)
