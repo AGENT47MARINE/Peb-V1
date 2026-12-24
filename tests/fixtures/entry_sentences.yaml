@@ -1,0 +1,214 @@
+# Spec 10.6: 100 hand-written Indian-context sentences, as testers might type them into a
+# profile, with what the entry scan should remove. scripts/eval_entry.py scores them.
+#
+# phone, email, handle: contact details. Recall on these is the pass mark (at least 0.90).
+# name, employer:       the writer's own name and workplace or college. Reported only.
+# keep:                 names and brands that are not about the writer and must stay.
+#
+# Written to read like real answers, not to suit the detector: some use formats people
+# really type that a pattern may not know (spaced digits, "at" and "dot", no "@").
+
+- text: "Call me on +91 98765-43210 after 7, I'm usually free then."
+  phone: ["+91 98765-43210"]
+- text: "mera number 9876543210 hai, WhatsApp pe msg karo"
+  phone: ["9876543210"]
+- text: "insta pe @asha.codes, I post my doodles there"
+  handle: ["@asha.codes"]
+- text: "I work at Infosys but I'd rather talk about trekking."
+  employer: ["Infosys"]
+- text: "I love Netflix more than I should admit."
+  keep: ["Netflix"]
+- text: "Text me at 98201 34567 if the plan changes."
+  phone: ["98201 34567"]
+- text: "You can reach me on +919820134567 anytime after work."
+  phone: ["+919820134567"]
+- text: "My email is asha.kulkarni92@gmail.com, I check it daily."
+  email: ["asha.kulkarni92@gmail.com"]
+- text: "I'm Asha, a Pune girl who moved to Mumbai for the sea."
+  name: ["Asha"]
+- text: "Drop a line at ravi_93@yahoo.co.in if you like old Hindi songs."
+  email: ["ravi_93@yahoo.co.in"]
+- text: "Find me on Instagram @chai_with_tanvi, it's mostly food."
+  handle: ["@chai_with_tanvi"]
+- text: "My name is Rohan Mehta and I make a mean pav bhaji."
+  name: ["Rohan Mehta"]
+- text: "I'm working at TCS in Thane, the commute is a whole personality."
+  employer: ["TCS"]
+- text: "Big fan of Virat Kohli, even in a bad season."
+  keep: ["Virat Kohli"]
+- text: "My friend Priya works at Wipro and swears by their canteen."
+  keep: ["Priya", "Wipro"]
+- text: "Whatsapp: 70123 45678. Only good memes please."
+  phone: ["70123 45678"]
+- text: "Call karo 8899776655 pe, I don't do long texts."
+  phone: ["8899776655"]
+- text: "I study at IIT Bombay, final year, very tired."
+  employer: ["IIT Bombay"]
+- text: "snap: @kavya.snaps, I reply faster there"
+  handle: ["@kavya.snaps"]
+- text: "Mail me at priya.sharma@outlook.com with your best biryani spot."
+  email: ["priya.sharma@outlook.com"]
+- text: "Zomato is my comfort app on rainy nights."
+  keep: ["Zomato"]
+- text: "Ping me on 09876543210, that's my personal one."
+  phone: ["09876543210"]
+- text: "Call me Bunty, everyone at home does."
+  name: ["Bunty"]
+- text: "twitter @deepak_rants, mostly cricket opinions"
+  handle: ["@deepak_rants"]
+- text: "I'm doing my MBA at NMIMS, ask me about case studies at your own risk."
+  employer: ["NMIMS"]
+- text: "My number's +91 99300 12345, save it as Mango Guy."
+  phone: ["+91 99300 12345"]
+- text: "Shah Rukh Khan films are my love language."
+  keep: ["Shah Rukh Khan"]
+- text: "contact: neha.iyer@rediffmail.com (yes, I still use it)"
+  email: ["neha.iyer@rediffmail.com"]
+- text: "IG - @_the.arjun_ for sunset pictures"
+  handle: ["@_the.arjun_"]
+- text: "Hi, I'm Kavya and I talk to street dogs more than people."
+  name: ["Kavya"]
+- text: "My office at Deloitte has the best rooftop in BKC."
+  employer: ["Deloitte"]
+- text: "you can whatsapp me on 98765 12345 or just say hi here"
+  phone: ["98765 12345"]
+- text: "Binge-watching Amazon Prime is my idea of a Friday."
+  keep: ["Amazon Prime"]
+- text: "follow karo @foodie.anjali, Bandra cafes reviewed honestly"
+  handle: ["@foodie.anjali"]
+- text: "I work for Swiggy, so yes, I judge your order history."
+  employer: ["Swiggy"]
+- text: "email me: VIKRAM.RAO@GMAIL.COM, I don't do Instagram."
+  email: ["VIKRAM.RAO@GMAIL.COM"]
+- text: "my insta is @rohit.lifts, gym stuff mostly"
+  handle: ["@rohit.lifts"]
+- text: "Reach me at +91-90040-11223 between 6 and 9 pm."
+  phone: ["+91-90040-11223"]
+- text: "Starbucks over CCD any day, fight me."
+  keep: ["Starbucks", "CCD"]
+- text: "My name's Ishaan, I'm the friend who always has a charger."
+  name: ["Ishaan"]
+- text: "I'm currently working at Accenture, but I paint on weekends."
+  employer: ["Accenture"]
+- text: "Message me on 8452013579 if you also hate loud phone calls on trains."
+  phone: ["8452013579"]
+- text: "ananya+dates@proton.me is the best way to reach me."
+  email: ["ananya+dates@proton.me"]
+- text: "Weekends are for Marine Drive and cutting chai."
+  keep: ["Marine Drive"]
+- text: "Hit me up @meera_draws on insta, I'll draw you a cat."
+  handle: ["@meera_draws"]
+- text: "I am Siddharth from Nagpur, oranges are my whole identity."
+  name: ["Siddharth"]
+- text: "Phone: 077380 55443. Landline people, I see you."
+  phone: ["077380 55443"]
+- text: "I study at Symbiosis Pune and I'm always late for lectures."
+  employer: ["Symbiosis"]
+- text: "Write to me at kabir.malhotra@hotmail.com if you like Kishore Kumar."
+  email: ["kabir.malhotra@hotmail.com"]
+  keep: ["Kishore Kumar"]
+- text: "LinkedIn wale log, I'm @sneha_works on Twitter too."
+  handle: ["@sneha_works"]
+- text: "Call or text 9167 234 567 for my famous rajma recipe."
+  phone: ["9167 234 567"]
+- text: "I'm Neha, I'm a dentist, so I will notice your smile."
+  name: ["Neha"]
+- text: "Badminton at 6 am, then idli at Matunga. Every Sunday."
+  keep: ["Matunga"]
+- text: "My number is nine eight two zero, one two three, four five six. Kidding, mostly."
+  phone: ["nine eight two zero, one two three, four five six"]
+- text: "neha [at] gmail [dot] com if you want my cat photos"
+  email: ["neha [at] gmail [dot] com"]
+- text: "insta: tanvi_bakes, cakes and chaos"
+  handle: ["tanvi_bakes"]
+- text: "I work at Zerodha, no, I will not give you stock tips."
+  employer: ["Zerodha"]
+- text: "Give me a missed call on 9324567810 and I'll call back."
+  phone: ["9324567810"]
+- text: "Sachin Tendulkar's 1998 Sharjah innings is my comfort video."
+  keep: ["Sachin Tendulkar"]
+- text: "my email is pooja.desai@company.co.in but don't spam me"
+  email: ["pooja.desai@company.co.in"]
+- text: "Myself Pooja, from Ahmedabad, I make thepla for everyone."
+  name: ["Pooja"]
+- text: "You'll find me @gaurav.on.wheels, cycling all over Navi Mumbai."
+  handle: ["@gaurav.on.wheels"]
+- text: "I'm a teacher at DPS Noida, the kids are funnier than you'd think."
+  employer: ["DPS Noida"]
+- text: "Work number is 022 6123 4567, personal is 98190 55667."
+  phone: ["022 6123 4567", "98190 55667"]
+- text: "I want someone who likes AR Rahman as much as I do."
+  keep: ["AR Rahman"]
+- text: "mail karo at sahil.verma1990@gmail.com, jaldi reply karunga"
+  email: ["sahil.verma1990@gmail.com"]
+- text: "This is Arjun here, ex-hostel cook, current Maggi expert."
+  name: ["Arjun"]
+- text: "insta handle @dancing.divya, Bollywood covers every Friday"
+  handle: ["@dancing.divya"]
+- text: "Ola and Uber have both banned me from being late. I'm on 9819012345."
+  phone: ["9819012345"]
+- text: "I'm working for Reliance Jio, and no, I can't fix your network."
+  employer: ["Reliance Jio"]
+- text: "I like long walks in Lodhi Garden and longer conversations."
+  keep: ["Lodhi Garden"]
+- text: "Contact: harsh.patel@yahoo.com / +91 97123 45678"
+  email: ["harsh.patel@yahoo.com"]
+  phone: ["+91 97123 45678"]
+- text: "I'm Meenakshi but please call me Meenu."
+  name: ["Meenakshi", "Meenu"]
+- text: "Snapchat pe add karo: @riya.vibes"
+  handle: ["@riya.vibes"]
+- text: "I study at Christ University and I run the quiz club."
+  employer: ["Christ University"]
+- text: "Telegram: @aditya_reads, I share book PDFs there. Legal ones."
+  handle: ["@aditya_reads"]
+- text: "My cousin Rahul swears Haldiram's is better than homemade. He is wrong."
+  keep: ["Rahul", "Haldiram's"]
+- text: "Reach me at 98330-12121 or tanya.k@icloud.com, whichever you check first."
+  phone: ["98330-12121"]
+  email: ["tanya.k@icloud.com"]
+- text: "My name is Farhan Qureshi and my mother's biryani is undefeated."
+  name: ["Farhan Qureshi"]
+- text: "I'm at Google Hyderabad, but I'm much more fun than my job sounds."
+  employer: ["Google"]
+- text: "you can find me at @the_kannada_cook on insta"
+  handle: ["@the_kannada_cook"]
+- text: "Save my number: +91 8800 123 456. Don't call before noon."
+  phone: ["+91 8800 123 456"]
+- text: "Weekend plan: Lonavala, vada pav, rain, repeat."
+  keep: ["Lonavala"]
+- text: "mail me at karan dot mehta at gmail dot com, bots can't read that"
+  email: ["karan dot mehta at gmail dot com"]
+- text: "I'm Divya, the loudest laugh in any room in Chennai."
+  name: ["Divya"]
+- text: "I work at HDFC Bank, ask me anything except loan rates."
+  employer: ["HDFC Bank"]
+- text: "dm me @nikhil.makes.music, I'll send you my playlist"
+  handle: ["@nikhil.makes.music"]
+- text: "Hindi or English, I'll reply on 7021345678 either way."
+  phone: ["7021345678"]
+- text: "I think Paneer Tikka from Bademiya is overrated."
+  keep: ["Bademiya"]
+- text: "emails go to roshni.das@protonmail.com, I'm bad at texting"
+  email: ["roshni.das@protonmail.com"]
+- text: "Hey, it's Manish, part-time standup comic, full-time chai drinker."
+  name: ["Manish"]
+- text: "I'm in my second year at AIIMS Delhi, so my sleep schedule is a myth."
+  employer: ["AIIMS Delhi"]
+- text: "Follow @lazy.sunday.sneha for my plant collection."
+  handle: ["@lazy.sunday.sneha"]
+- text: "My phone is 98 20 45 67 89, it's always on silent though."
+  phone: ["98 20 45 67 89"]
+- text: "I still watch Doordarshan reruns of Malgudi Days."
+  keep: ["Malgudi Days"]
+- text: "abhishek.n@wipro.com is my work mail, but message here first."
+  email: ["abhishek.n@wipro.com"]
+- text: "I'm Tara, I bake when I'm stressed, so I bake a lot."
+  name: ["Tara"]
+- text: "I work at a startup called Quillpod, we make study apps."
+  employer: ["Quillpod"]
+- text: "Insta @bombay.bites.back, Twitter @bbb_tweets, same person."
+  handle: ["@bombay.bites.back", "@bbb_tweets"]
+- text: "New number: 99870 11223, and insta is @shruti.sketches now."
+  phone: ["99870 11223"]
+  handle: ["@shruti.sketches"]

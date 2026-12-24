@@ -28,3 +28,12 @@ Each persona's profile is generated from one record of:
   <https://www.dicebear.com/styles/lorelei/>,
   [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), drawn on the phone with the
   [DiceBear](https://github.com/dicebear/dicebear) library (MIT).
+
+## Tag-safety test images (`tests/fixtures/sensitive/`)
+
+31 photos used only by the tag-safety eval (`scripts/eval_tags.py`), never shipped in the app.
+Each is CC0 or CC BY (2.0, 3.0 or 4.0), from Wikimedia Commons or from Flickr through
+Openverse, re-encoded as a JPEG of at most 1024 px with metadata removed. The title, author,
+licence and source page of every file are listed in
+[`tests/fixtures/sensitive/SOURCES.md`](tests/fixtures/sensitive/SOURCES.md). The authors do
+not endorse PEBBLIN.
