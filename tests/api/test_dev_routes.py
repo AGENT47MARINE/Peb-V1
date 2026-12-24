@@ -210,8 +210,9 @@ async def _references(db, user_id: int, ids: dict[str, list[int]]) -> dict[str, 
     [(found["abuse_reports"],)] = await all_(
         db,
         "SELECT count(*) FROM abuse_reports WHERE (target_kind = 'user' AND target_id = %s) "
-        "OR (target_kind = 'message' AND target_id = ANY(%s))",
-        (user_id, ids["messages"]),
+        "OR (target_kind = 'message' AND target_id = ANY(%s)) "
+        "OR (target_kind = 'recap' AND target_id = ANY(%s))",
+        (user_id, ids["messages"], ids["dates"]),
     )
     for table in ("dates", "chats", "messages"):
         [(found[table],)] = await all_(
@@ -283,6 +284,14 @@ async def test_delete_user_data_leaves_no_rows_or_files(db, make_users, settings
         (d, ravi),
     )
     await db.execute("INSERT INTO recaps (date_id, moments) VALUES (%s, '[]')", (d,))
+    await db.execute(
+        "INSERT INTO abuse_reports (reporter_id, target_kind, target_id, reason) VALUES "
+        "(%s, 'recap', %s, 'r')", (ravi, d),
+    )
+    await db.execute(
+        "INSERT INTO premiere_finishes (date_id, user_id) VALUES (%s, %s), (%s, %s)",
+        (d, tess, d, ravi),
+    )
     await db.execute(
         "INSERT INTO premiere_reviews (date_id, default_moments) VALUES (%s, '{0}')", (d,)
     )

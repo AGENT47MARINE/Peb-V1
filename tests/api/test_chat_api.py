@@ -136,14 +136,39 @@ async def test_chat_list_and_detail(
     response = await detail(client, token, with_ravi)
     assert response.json() == {
         "icebreaker": "Did the kite come down?", "status": "open", "other": ravi_view,
-        "is_practice": False,
+        "is_practice": False, "trailer_id": None,
     }
     response = await detail(client, token, with_kabir)
     assert response.json() == {
         "icebreaker": None, "status": "open", "other": kabir_view, "is_practice": True,
+        "trailer_id": None,
     }
     response = await detail(client, token, with_meera)  # still readable, but ended
     assert response.json()["status"] == "closed"
+
+
+async def test_a_chat_names_the_trailer_its_icebreaker_came_from(
+    client, db, token, tester_id, chat_partner, make_users
+):
+    """Contract 5 (final review D minor 2): the phone puts "Report" beside the icebreaker."""
+    ravi = chat_partner
+    [meera] = await make_users(1)
+    # Another pair's trailer with the same icebreaker ("Hi") is not theirs.
+    await insert_trailer(db, await insert_date(db, "short", ravi, meera, turns=2))
+    trailer = await insert_trailer(db, await insert_date(db, "short", ravi, tester_id, turns=2))
+    await insert_trailer(db, await insert_date(db, "short", tester_id, meera, turns=2))
+    chat = await open_chat(db, tester_id, ravi, icebreaker="Hi")
+
+    for viewer in (token, await session_for(db, ravi)):
+        assert (await detail(client, viewer, chat)).json()["trailer_id"] == trailer
+    response = await client.post(
+        "/reports", headers=auth(token),
+        json={"target_kind": "trailer", "target_id": trailer, "reason": "Felt off"},
+    )
+    assert response.status_code == 201
+
+    await db.execute("UPDATE chats SET icebreaker = 'Something else' WHERE id = %s", (chat,))
+    assert (await detail(client, token, chat)).json()["trailer_id"] is None
 
 
 @pytest.mark.parametrize(
@@ -479,6 +504,48 @@ async def test_report_ai_message_kinds(
         response = await client.post("/reports", headers=auth(token), json=bad)
         assert response.status_code == 422, bad
     assert len(await all_(db, "SELECT id FROM abuse_reports")) == len(reported)
+
+
+async def test_a_recap_can_be_reported_by_its_participants(
+    client, db, token, tester_id, chat_partner, make_users
+):
+    """Contract 4 (final review D minor 2): `recap`, with the premiere's date id, for a
+    participant of a premiere whose recap exists; the same 404 as any kind otherwise."""
+    ravi = chat_partner
+    [meera] = await make_users(1, first_name="Meera")
+    with_ravi = await open_chat(db, tester_id, ravi)
+    await insert_premiere(db, with_ravi, tester_id, ravi, status="done", reviewed=True)
+    [(premiere,)] = await all_(db, "SELECT id FROM dates WHERE kind = 'premiere'")
+    theirs = await open_chat(db, ravi, meera)
+    await insert_premiere(db, theirs, ravi, meera, status="done", reviewed=True)
+    [(their_premiere,)] = await all_(
+        db, "SELECT id FROM dates WHERE kind = 'premiere' AND id <> %s", (premiere,)
+    )
+    short = await insert_date(db, "short", tester_id, ravi, turns=2)
+
+    async def report(target: int):
+        return await client.post(
+            "/reports", headers=auth(token),
+            json={"target_kind": "recap", "target_id": target, "reason": "Felt off"},
+        )
+
+    assert (await report(premiere)).status_code == 404  # no recap yet
+    for date_id in (premiere, their_premiere):
+        await db.execute(
+            "INSERT INTO recaps (date_id, moments, ask_in_person) VALUES (%s, '[]', NULL)",
+            (date_id,),
+        )
+    await db.execute(
+        "INSERT INTO recaps (date_id, moments, ask_in_person) VALUES (%s, '[]', NULL)",
+        (short,),
+    )
+    for target in (their_premiere, short, premiere + 999):
+        assert (await report(target)).status_code == 404, target
+    response = await report(premiere)
+    assert response.status_code == 201
+    assert await all_(db, "SELECT reporter_id, target_kind, target_id FROM abuse_reports") == [
+        (tester_id, "recap", premiere)
+    ]
 
 
 async def test_report_needs_sign_in(client):

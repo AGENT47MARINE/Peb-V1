@@ -74,7 +74,8 @@ async def delete_user_data(conn: AsyncConnection, settings: Settings, user_id: i
             "OR (target_kind = 'turn' AND target_id IN "
             "(SELECT id FROM date_turns WHERE date_id::text = ANY(%(dates)s))) "
             "OR (target_kind = 'trailer' AND target_id IN "
-            "(SELECT id FROM trailers WHERE date_id::text = ANY(%(dates)s)))",
+            "(SELECT id FROM trailers WHERE date_id::text = ANY(%(dates)s))) "
+            "OR (target_kind = 'recap' AND target_id::text = ANY(%(dates)s))",
             ids,
         )
         await cur.execute(

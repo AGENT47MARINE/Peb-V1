@@ -66,7 +66,8 @@ async def test_stream_replay_after(client, db, done_date):
         db, "SELECT id FROM date_turns WHERE date_id = %s AND idx = 4", (date_id,)
     )
     assert turns[0]["data"] == {
-        "id": turn_id, "idx": 4, "speaker": "a", "text": "Line 4", "flagged": False, "you": "a"
+        "id": turn_id, "idx": 4, "speaker": "a", "text": "Line 4", "flagged": False,
+        "withheld": False, "you": "a",
     }
     assert done == {"event": "done", "data": {"you": "a", "status": "done"}}
 
@@ -91,10 +92,45 @@ async def test_turns_carry_row_ids_and_flags(client, db, done_date):
     assert [t["idx"] for t in turns] == list(range(8))
     assert all(t["id"] == ids[t["idx"]] for t in turns)
     assert [t["text"] for t in turns][1:4] == ["Line 1", WITHHELD, "Line 3"]
+    assert [t["withheld"] for t in turns] == [i == 2 for i in range(8)]  # contract 3
     assert [t["flagged"] for t in turns] == [i == 5 for i in range(8)]
     assert {t["you"] for t in turns} == {"a"}
     after = await client.get(f"/dates/{date_id}/turns?after=5", headers=auth(done_date.token))
     assert [t["idx"] for t in after.json()] == [6, 7]
+
+
+async def test_lines_holding_a_current_never_share_value_are_withheld(
+    client, db, token, tester_id, make_users
+):
+    """Final review FW-B 12: a line saved before a value joined either person's never-share
+    list is masked when read. Whole words only, so a short line is not caught by a near
+    miss."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, turns=6)
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    await db.execute(
+        "UPDATE date_turns SET response = CASE idx "
+        "WHEN 1 THEN 'I work at Quillmark Analytics, honestly.' "
+        "WHEN 2 THEN 'Ask me about QUILLMARK  analytics!' "
+        "WHEN 3 THEN 'Quillmarker is not a word.' "
+        "WHEN 4 THEN 'My sister is called Zorvathi.' ELSE response END "
+        "WHERE date_id = %s",
+        (date_id,),
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES "
+        "(%s, 'Quillmark Analytics', 'org'), (%s, 'Zorvathi', 'person')",
+        (other, tester_id),
+    )
+    for viewer in (token, await session_for(db, other)):
+        turns = (await client.get(f"/dates/{date_id}/turns", headers=auth(viewer))).json()
+        assert [t["withheld"] for t in turns] == [False, True, True, False, True, False]
+        assert [t["text"] == WITHHELD for t in turns] == [t["withheld"] for t in turns]
+        assert "Quillmark Analytics" not in json.dumps(turns)
+        streamed = parse_sse(
+            (await client.get(f"/dates/{date_id}/stream", headers=auth(viewer))).text
+        )
+        assert [e["data"]["withheld"] for e in streamed[:-1]] == [t["withheld"] for t in turns]
 
 
 async def test_practice_turns_are_for_the_owner_only(client, db, done_date, make_users):

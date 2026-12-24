@@ -32,7 +32,7 @@ Action = Literal["like", "interested", "pass"]
 Intent = Literal["sent_agent", "interested", "passed"]
 LIKES = ("sent_agent", "interested")
 OPEN_ITEMS = ["preparing", "plain", "trailer"]
-ReportKind = Literal["user", "message", "turn", "trailer", "persona_reply"]
+ReportKind = Literal["user", "message", "turn", "trailer", "persona_reply", "recap"]
 
 # The two orders of a pair, for `(x, y) IN (...)`.
 _PAIR = "((%(a)s, %(b)s), (%(b)s, %(a)s))"
@@ -355,6 +355,12 @@ _REPORTABLE: dict[str, str] = {
     "persona_reply": _IN_THEIR_CHAT + " AND x.is_ai",
     "turn": _IN_THEIR_DATE.format("date_turns"),
     "trailer": _IN_THEIR_DATE.format("trailers"),
+    # A premiere's recap, named by the premiere's date id (contract 4).
+    "recap": (
+        "SELECT 1 FROM recaps x JOIN dates d ON d.id = x.date_id "
+        "WHERE x.date_id = %(target)s AND d.kind = 'premiere' "
+        "AND %(reporter)s IN (d.user_a, d.user_b)"
+    ),
 }
 
 

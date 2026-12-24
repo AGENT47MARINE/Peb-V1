@@ -391,9 +391,52 @@ async def test_recap_after_the_first_finish_and_on_each_reaction(
     # Ravi's reactions, later, move his moment up for both of them.
     await react(client, date_id, p.other_token, 9, "love")
     await react(client, date_id, p.other_token, 9, "laugh")
-    recap = (await client.get(recap_url, headers=auth(p.other_token))).json()
+    recap = (await client.get(recap_url, headers=auth(p.token))).json()
     assert [m["turn_idx"] for m in recap["moments"]] == [9, 7, 2]
     assert recap["moments"][0]["reactions"] == {"love": 1, "laugh": 1}
+
+
+async def test_the_recap_shows_reactions_only_to_who_has_finished(
+    client, db, premiere_pair, ready_premiere
+):
+    """Contract 2 (final review D-I1): until the caller has watched to the end, every
+    moment comes with `reactions: {}`, so the other side's reactions cannot spoil it. The
+    text, the order and the question are the same for both."""
+    p, date_id = premiere_pair, ready_premiere.params["date_id"]
+    recap_url = f"/premieres/{date_id}/recap"
+    await react(client, date_id, p.token, 7, "laugh")
+    tess = (await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))).json()
+    assert tess["moments"][0]["reactions"] == {"laugh": 1}
+
+    ravi = (await client.get(recap_url, headers=auth(p.other_token))).json()
+    assert ravi == {
+        "moments": [{**m, "reactions": {}} for m in tess["moments"]],
+        "ask_in_person": ASK,
+    }
+    assert (await client.get(recap_url, headers=auth(p.token))).json() == tess
+
+    finished = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.other_token))
+    assert finished.json() == tess
+    assert (await client.get(recap_url, headers=auth(p.other_token))).json() == tess
+    assert await all_(
+        db, "SELECT user_id FROM premiere_finishes WHERE date_id = %s ORDER BY finished_at",
+        (date_id,),
+    ) == [(p.tester,), (p.other,)]
+    # Finishing again changes nothing.
+    again = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))
+    assert again.json() == tess
+    assert len(await all_(db, "SELECT 1 FROM premiere_finishes")) == 2
+
+
+async def test_premiere_turns_say_which_are_withheld(client, db, premiere_pair, ready_premiere):
+    """Contract 3: the phone hides the reaction bar on a withheld line."""
+    p, date_id = premiere_pair, ready_premiere.params["date_id"]
+    await db.execute(
+        "UPDATE date_turns SET withheld_input = true WHERE date_id = %s AND idx = 4", (date_id,)
+    )
+    solo = (await client.post(f"/premieres/{date_id}/solo", headers=auth(p.token))).json()
+    assert [t["withheld"] for t in solo["turns"]] == [t["idx"] == 3 for t in solo["turns"]]
+    assert (await react(client, date_id, p.token, 3, "love")).status_code == 422
 
 
 # --- a closed chat or a stopped premiere ---
