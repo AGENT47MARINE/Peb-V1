@@ -401,19 +401,24 @@ async def test_the_recap_shows_reactions_only_to_who_has_finished(
     client, db, premiere_pair, ready_premiere
 ):
     """Contract 2 (final review D-I1): until the caller has watched to the end, every
-    moment comes with `reactions: {}`, so the other side's reactions cannot spoil it. The
-    text, the order and the question are the same for both."""
+    moment comes with `reactions: {}`, so the other side's reactions cannot spoil it. Nor
+    can the order: the moments come in line order, not by reaction count. The text and the
+    question are the same for both."""
     p, date_id = premiere_pair, ready_premiere.params["date_id"]
     recap_url = f"/premieres/{date_id}/recap"
     await react(client, date_id, p.token, 7, "laugh")
     tess = (await client.post(f"/premieres/{date_id}/finished", headers=auth(p.token))).json()
     assert tess["moments"][0]["reactions"] == {"laugh": 1}
+    assert [m["turn_idx"] for m in tess["moments"]] == [7, 2, 5]  # the most reacted first
 
     ravi = (await client.get(recap_url, headers=auth(p.other_token))).json()
     assert ravi == {
-        "moments": [{**m, "reactions": {}} for m in tess["moments"]],
+        "moments": sorted(
+            ({**m, "reactions": {}} for m in tess["moments"]), key=lambda m: m["turn_idx"]
+        ),
         "ask_in_person": ASK,
     }
+    assert [m["turn_idx"] for m in ravi["moments"]] == [2, 5, 7]
     assert (await client.get(recap_url, headers=auth(p.token))).json() == tess
 
     finished = await client.post(f"/premieres/{date_id}/finished", headers=auth(p.other_token))

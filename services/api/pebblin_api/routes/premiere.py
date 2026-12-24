@@ -334,16 +334,20 @@ async def stream(
 async def _for_viewer(
     conn: AsyncConnection, recap: RecapView, date_id: int, user_id: int
 ) -> RecapView:
-    """The recap as `user_id` may see it: every moment's reactions are left out until they
-    have watched to the end themselves, so the other side's cannot spoil it (contract 2).
-    The moments, their order and the question stay."""
+    """The recap as `user_id` may see it: until they have watched to the end themselves,
+    every moment's reactions are left out and the moments come in line order, so neither
+    the counts nor a ranking by them can spoil it (contract 2). The moments' text and the
+    question stay."""
     cur = await conn.execute(
         "SELECT 1 FROM premiere_finishes WHERE date_id = %s AND user_id = %s", (date_id, user_id)
     )
     if await cur.fetchone() is not None:
         return recap
     return RecapView(
-        moments=[m.model_copy(update={"reactions": {}}) for m in recap.moments],
+        moments=[
+            m.model_copy(update={"reactions": {}})
+            for m in sorted(recap.moments, key=lambda m: m.turn_idx)
+        ],
         ask_in_person=recap.ask_in_person,
     )
 
