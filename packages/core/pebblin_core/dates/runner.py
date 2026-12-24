@@ -213,14 +213,16 @@ async def _wait_for_cards(conn: AsyncConnection, date: dict, wait: int) -> None:
         log.warning("date %s failed: no fresh date cards after %s waits", date["id"], wait)
 
 
-async def _cards_by_id(conn: AsyncConnection, *ids: int) -> list[DateCard]:
+async def cards_by_id(conn: AsyncConnection, *ids: int) -> list[DateCard]:
+    """The cards with these row ids, in the same order."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute("SELECT id, card FROM date_cards WHERE id = ANY(%s)", (list(ids),))
     by_id = dict(await cur.fetchall())
     return [DateCard.model_validate(by_id[card_id]) for card_id in ids]
 
 
-async def _load_turns(conn: AsyncConnection, date_id: int) -> list["StoredTurn"]:
+async def load_turns(conn: AsyncConnection, date_id: int) -> list["StoredTurn"]:
+    """A date's saved turns in order, as the engine and the editor read them."""
     from pebblin_core.dates.engine import StoredTurn
 
     cur = conn.cursor(row_factory=dict_row)
@@ -309,7 +311,7 @@ async def run_turn(
         date = await cur.fetchone()
         if date is None or date["status"] not in LIVE:
             return
-        history = await _load_turns(conn, date_id)
+        history = await load_turns(conn, date_id)
         if idx != len(history):
             return  # a retry or a duplicate of a turn already saved
         spec = DateSpec.model_validate(date["spec"])
@@ -323,7 +325,7 @@ async def run_turn(
             energies = {"a": energy_for(card_a), "b": energy_for(card_b)}
             spec = spec.model_copy(update={"energies": energies})
         else:
-            card_a, card_b = await _cards_by_id(conn, date["card_a_id"], date["card_b_id"])
+            card_a, card_b = await cards_by_id(conn, date["card_a_id"], date["card_b_id"])
         ns_a = await never_share_for(conn, date["user_a"])
         ns_b = await never_share_for(conn, date["user_b"])
 
