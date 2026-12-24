@@ -42,6 +42,11 @@ ACCESS_CASES: list[AccessCase] = [
         body=[{"turn_idx": 0, "reason": "too_formal"}],
     ),
     AccessCase("DELETE", "/me/style-notes/{i}", "owned_style_note", scope="self"),
+    AccessCase("GET", "/chats/{chat_id}", "owned_chat"),
+    AccessCase("GET", "/chats/{chat_id}/messages", "owned_chat"),
+    AccessCase("POST", "/chats/{chat_id}/messages", "owned_chat", body={"body": "Hello!"}),
+    AccessCase("POST", "/chats/{chat_id}/unmatch", "owned_chat"),
+    AccessCase("POST", "/users/{user_id}/block", "blockable_user", scope="any_user"),
 ]
 
 

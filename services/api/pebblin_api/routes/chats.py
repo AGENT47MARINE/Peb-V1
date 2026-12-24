@@ -1,0 +1,222 @@
+"""Chats: open once both people are interested, for the two of them only.
+
+Every message a person sends passes the entry checks before it is stored. In a chat with an
+AI persona, the worker writes the persona's replies; the app badges it "AI persona" and
+says the chat is practice.
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from pydantic import BaseModel, StringConstraints
+
+from pebblin_api.deps import Conn, CurrentUser
+from pebblin_api.entry_guards import EntryGuards, get_guards
+from pebblin_api.routes.me import _REJECTIONS, EntryRejected
+from pebblin_core.chat import MAX_BODY, ChatClosed, send_message, tell, tidy, unmatch
+from pebblin_core.dates.scenarios import load_scenarios
+from pebblin_core.guards.entry import removal_notice
+from pebblin_core.photos.store import photo_url
+
+router = APIRouter(prefix="/chats")
+
+Guards = Annotated[EntryGuards, Depends(get_guards)]
+
+
+class Other(BaseModel):
+    """The other person in the chat."""
+
+    id: int
+    first_name: str | None
+    is_synthetic: bool
+    """The app shows the "AI persona" badge."""
+    avatar_seed: str | None
+    """Set when there is no `photo_url`."""
+    photo_url: str | None
+
+
+class MessageView(BaseModel):
+    id: int
+    sender: Literal["me", "them"]
+    body: str
+    is_ai: bool
+    """Written by an AI persona: the app offers "Report this AI message"."""
+
+
+class Premiere(BaseModel):
+    status: str
+    title: str
+
+
+class ChatSummary(BaseModel):
+    chat_id: int
+    other: Other
+    last_message: MessageView | None
+    premiere: Premiere | None
+
+
+class ChatView(BaseModel):
+    icebreaker: str | None
+    status: Literal["open", "closed"]
+    other: Other
+    is_practice: bool
+    """The other side is an AI persona."""
+
+
+class NewMessage(BaseModel):
+    # Any Unicode, except the NUL that Postgres cannot store.
+    body: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_BODY, pattern=r"^[^\x00]*$"
+        ),
+    ]
+
+
+class SentMessage(MessageView):
+    removed_notice: list[str]
+    """What the entry checks cut out of the message, one line per kind."""
+
+
+# The caller's chats, each with the other person and their first profile photo.
+_CHATS = """
+SELECT c.id AS chat_id, c.status, c.icebreaker, m.created_at AS matched_at,
+       o.id AS other_id, o.first_name, o.is_synthetic, o.avatar_seed,
+       (SELECT p.path FROM profile_photos p WHERE p.user_id = o.id
+        ORDER BY p.position, p.id LIMIT 1) AS photo_path
+FROM chats c JOIN matches m ON m.id = c.match_id
+JOIN users o ON o.id = CASE WHEN m.user_a = %(me)s THEN m.user_b ELSE m.user_a END
+WHERE %(me)s IN (m.user_a, m.user_b)
+"""
+
+
+def _other(row: dict) -> Other:
+    # A closed chat's other person may have blocked the caller: no photo then.
+    photo = row["photo_path"] if row["status"] == "open" and not row["is_synthetic"] else None
+    return Other(
+        id=row["other_id"],
+        first_name=row["first_name"],
+        is_synthetic=row["is_synthetic"],
+        avatar_seed=None if photo else row["avatar_seed"],
+        photo_url=photo_url(photo) if photo else None,
+    )
+
+
+def _message(row: dict, me: int) -> MessageView:
+    return MessageView(
+        id=row["id"],
+        sender="me" if row["sender_id"] == me else "them",
+        body=row["body"],
+        is_ai=row["is_ai"],
+    )
+
+
+async def _chat(conn: AsyncConnection, chat_id: int, user_id: int) -> dict:
+    """The chat, if the caller is in it; else 404."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(f"{_CHATS} AND c.id = %(chat)s", {"me": user_id, "chat": chat_id})
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "Chat not found")
+    return row
+
+
+@router.get("")
+async def chats(user: CurrentUser, conn: Conn) -> list[ChatSummary]:
+    """Open chats, the most recently active first."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        SELECT x.*, lm.id, lm.sender_id, lm.body, lm.is_ai, pr.status AS premiere_status,
+               pr.scenario_id
+        FROM ({_CHATS} AND c.status = 'open') x
+        LEFT JOIN LATERAL (
+            SELECT id, sender_id, body, is_ai, created_at FROM messages
+            WHERE chat_id = x.chat_id ORDER BY id DESC LIMIT 1
+        ) lm ON true
+        LEFT JOIN LATERAL (
+            SELECT status, scenario_id FROM dates
+            WHERE kind = 'premiere' AND chat_id = x.chat_id ORDER BY id DESC LIMIT 1
+        ) pr ON true
+        ORDER BY coalesce(lm.created_at, x.matched_at) DESC, x.chat_id DESC
+        """,
+        {"me": user.id},
+    )
+    scenarios = load_scenarios()
+    return [
+        ChatSummary(
+            chat_id=row["chat_id"],
+            other=_other(row),
+            last_message=_message(row, user.id) if row["id"] is not None else None,
+            premiere=Premiere(
+                status=row["premiere_status"], title=scenarios[row["scenario_id"]].title
+            )
+            if row["premiere_status"]
+            else None,
+        )
+        for row in await cur.fetchall()
+    ]
+
+
+@router.get("/{chat_id}")
+async def chat(chat_id: int, user: CurrentUser, conn: Conn) -> ChatView:
+    row = await _chat(conn, chat_id, user.id)
+    return ChatView(
+        icebreaker=row["icebreaker"],
+        status=row["status"],
+        other=_other(row),
+        is_practice=row["is_synthetic"],
+    )
+
+
+@router.get("/{chat_id}/messages")
+async def messages(
+    chat_id: int, user: CurrentUser, conn: Conn, after_id: int = 0
+) -> list[MessageView]:
+    await _chat(conn, chat_id, user.id)
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        "SELECT id, sender_id, body, is_ai FROM messages WHERE chat_id = %s AND id > %s "
+        "ORDER BY id",
+        (chat_id, after_id),
+    )
+    return [_message(row, user.id) for row in await cur.fetchall()]
+
+
+@router.post("/{chat_id}/messages", status_code=201)
+async def post_message(
+    chat_id: int, body: NewMessage, user: CurrentUser, conn: Conn, guards: Guards
+) -> SentMessage:
+    """409 once the chat is closed. 422 `{field, message}` when the entry checks refuse it."""
+    if (await _chat(conn, chat_id, user.id))["status"] != "open":
+        raise HTTPException(409, "This chat has ended")
+    text = tidy(body.body)  # bounds the detectors' work, and is what is stored
+    [result] = await guards.check([text])
+    if result.rejected:
+        raise EntryRejected("body", _REJECTIONS[result.rejected])
+    if result.removed and not any(c.isalnum() for c in result.clean):
+        raise EntryRejected("body", ". ".join(removal_notice(result.removed)))
+    try:
+        sent = await send_message(conn, chat_id, user.id, result.clean)
+    except ChatClosed:  # closed while the checks ran
+        raise HTTPException(409, "This chat has ended") from None
+    await conn.commit()  # the message is saved before anyone hears of it
+    if sent.tell is not None:
+        await tell(conn, sent.tell, chat_id, sent.message_id)
+    return SentMessage(
+        id=sent.message_id,
+        sender="me",
+        body=result.clean,
+        is_ai=False,
+        removed_notice=removal_notice(result.removed),
+    )
+
+
+@router.post("/{chat_id}/unmatch", status_code=204)
+async def unmatch_chat(chat_id: int, user: CurrentUser, conn: Conn) -> None:
+    try:
+        await unmatch(conn, chat_id, user.id)
+    except LookupError:
+        raise HTTPException(404, "Chat not found") from None
