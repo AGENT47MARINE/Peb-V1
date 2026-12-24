@@ -41,7 +41,7 @@ class CountingGuards:
         self.pool = pool
         self.out: list[int] = []
 
-    async def check(self, texts: list[str]) -> list[EntryResult]:
+    async def check(self, texts: list[str], *, kind: str) -> list[EntryResult]:
         stats = self.pool.get_stats()
         self.out.append(stats["pool_size"] - stats["pool_available"])
         return [EntryResult(clean=text, removed=[], rejected=None) for text in texts]

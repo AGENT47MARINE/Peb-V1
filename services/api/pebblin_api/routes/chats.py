@@ -224,7 +224,7 @@ async def post_message(
     text, removed = body.body, []
     if chat["is_synthetic"]:
         text = tidy(text)  # bounds the detectors' work, and is what is stored
-        [result] = await guards.check([text])
+        [result] = await guards.check([text], kind="base")  # not a profile answer
         if result.rejected:
             raise EntryRejected("body", _REJECTIONS[result.rejected])
         if result.removed and not any(c.isalnum() for c in result.clean):

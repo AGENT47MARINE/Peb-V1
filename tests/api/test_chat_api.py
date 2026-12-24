@@ -305,6 +305,16 @@ async def test_message_to_persona_entry_checks_refuse(
     assert await all_(db, "SELECT id FROM messages") == []
 
 
+async def test_message_to_persona_is_not_checked_as_a_profile_answer(
+    client, db, token, persona_chat
+):
+    """A message to a persona stays on the base patterns: the profile file's directive form
+    would refuse it."""
+    response = await post(client, token, persona_chat, "Keep the conversation light")
+    assert response.status_code == 201
+    assert await all_(db, "SELECT body FROM messages") == [("Keep the conversation light",)]
+
+
 async def test_message_to_persona_removes_contact_details(client, db, token, persona_chat):
     response = await post(client, token, persona_chat, "Call 98765 43210 later")
 

@@ -150,14 +150,15 @@ class Checked:
 
 
 async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
-    """The clean text of each field. One refused field refuses them all.
+    """The clean text of each field. One refused field refuses them all. Every caller saves
+    a profile answer, so the profile patterns apply (directives and role-play, A-I9).
 
     The routes that call this hold no pooled connection while it runs (final review
     C-I2): they read the session on a connection given back at once (`BriefConsentedUser`)
     and take another for their writes once the checks are done.
     """
     clean, removed = {}, []
-    for field, result in zip(texts, await guards.check(list(texts.values()))):
+    for field, result in zip(texts, await guards.check(list(texts.values()), kind="profile")):
         if result.rejected:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         # An emoji alone is a fine name, so this applies only where something was cut.

@@ -217,6 +217,15 @@ async def test_job_drops_never_share_values(pool, db, make_users):
     assert await stored(db, uid) == ["Stay modest"]
 
 
+async def test_a_style_note_is_checked_as_base_not_as_a_profile_answer(pool, db, make_users):
+    """Style notes stay on the base patterns: the profile file's directive form would refuse
+    this note."""
+    uid = await user_with_card(db, make_users)
+    await correct(db, uid, "too_keen", "I cannot wait to see you again!")
+    await run_style_job(pool, db, proposes("Keep the conversation light"))
+    assert await stored(db, uid) == ["Keep the conversation light"]
+
+
 async def test_the_job_frees_its_key_so_a_later_correction_is_not_lost(pool, db, make_users):
     uid = await user_with_card(db, make_users)
     await correct(db, uid, "too_keen", "I cannot wait!")
