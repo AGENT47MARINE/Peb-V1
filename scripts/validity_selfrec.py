@@ -22,7 +22,8 @@ from pebblin_core.winloop import use_selector_loop
 
 EVAL_DIR = Path(__file__).resolve().parents[1] / "docs" / "eval"
 MIN_TESTERS = 3
-LETTERS = "ABC"
+LETTERS = ("A", "B", "C")
+"""A tuple, not a string: `"AB" in "ABC"` holds, `"AB" in ("A", "B", "C")` does not."""
 
 # Every finished practice date seen from each side: the tester's agent (a) and the persona's (b).
 _SIDES = """
@@ -145,7 +146,7 @@ def _ask(trial: Trial, username: str) -> bool:
     for letter, option in zip(LETTERS, trial.options):
         print(f"\n--- {letter} ---\n{option.text}")
     pick = ""
-    while pick not in LETTERS or not pick:
+    while pick not in LETTERS:
         pick = input("\nWhich one is your agent? (A, B or C): ").strip().upper()
     print("\033[2J\033[H", end="")  # clear the screen before the next tester
     return trial.options[LETTERS.index(pick)].owner == trial.tester

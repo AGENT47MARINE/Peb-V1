@@ -228,16 +228,50 @@ def _with_names(text: str, name_a: str, name_b: str) -> str:
 
 # --- unsupported claims ---
 
-_NOT_CLAIMS = frozenset(
+_PERSON_NOUNS = frozenset("person people guy pair couple type kind sort one fan lover".split())
+"""Not claims themselves, but a describing word on one describes a person ("adventurous
+people", "the outdoorsy kind"), so it stays a claim."""
+_NOT_CLAIMS = _PERSON_NOUNS | frozenset(
     # About the date, a liking or a person in general. The fact is in what they're about,
     # which is checked on its own: in "a soft spot for chai", only "chai" is a claim.
-    "thing lot bit kind sort way time day moment date conversation chat talk banter story "
-    "laugh joke question fan lover love taste spot interest sense ground vibe rhythm "
-    "person people guy pair couple type "
+    "thing lot bit way time day hour minute moment date conversation chat talk banter story "
+    "laugh joke question take reaction topic spark connection mix rest matter effect reason "
+    "love like enjoy prefer adore passion obsession weakness taste spot interest sense ground "
+    "vibe rhythm "
     # Evaluative words, not facts about a person.
     "same similar shared common mutual different other own good great nice fun lovely easy "
-    "real genuine interesting little big whole first next last new".split()
+    "real genuine interesting little big whole first next last new "
+    # Quantities: "over most things".
+    "most more many few several various".split()
 )
+_THING_WORDS = frozenset("it that this what which much everything something nothing".split())
+"""Subjects that are not a person: "it's clear", "that much was obvious"."""
+_DATE_NOUNS = frozenset(
+    "date conversation chat talk banter story laugh joke question answer take reaction topic "
+    "spark connection vibe rhythm chemistry exchange".split()
+)
+"""Words about the date itself: a describing word on one in this date ("a warm chat", "that
+silly joke", "her dark take") describes it, not a person. On one in general ("dark jokes",
+"deep conversations") or on any other word, even an empty one ("lazy days", "adventurous
+taste"), the describing word is the fact (A34 fix rounds 1 and 2)."""
+_IDIOMS = frozenset({("soft", "spot")})
+"""A describing word and its noun that only say someone likes something ("a soft spot for
+chai"): the thing liked is checked on its own."""
+_GENERIC_VERBS = frozenset(
+    "be have do get go come keep start stop try make take say tell talk chat ask mention "
+    "discuss circle bring turn head end happen find look feel think know see want".split()
+)
+"""Verbs whose -ing form is no activity of anyone's when what it is about follows: "kept
+coming back to chai". With only a particle or adverb ("going out", "getting up early"), or
+an empty object ("making things"), the -ing word is the activity, so it stays a claim."""
+_OBJECTS = ("dobj", "pobj", "attr", "oprd", "dative", "xcomp", "ccomp", "advcl", "pcomp")
+_SPEECH_VERBS = frozenset("say tell reply answer insist claim swear reckon joke".split())
+"""Verbs that report what someone says: an answer one person reports ("Cricket, says Ravi")
+is still the answer about the pair (A34 fix). Not "admit": "Ravi admits cricket wins" is
+Ravi's own view."""
+_ASPECTUAL = frozenset("keep start stop begin".split())
+"""Verbs of keeping, starting or stopping (and "end up"): a generic -ing word after one is
+no activity of its own ("kept coming back", "ended up going back and forth")."""
 _CLOSED_CLASS = frozenset(
     {"PRON", "DET", "AUX", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "NUM", "SYM", "INTJ", "SPACE"}
 )
@@ -293,22 +327,113 @@ def _is_gerund(token) -> bool:
     return token.tag_ == "VBG" and not any(c.dep_ in ("aux", "auxpass") for c in token.children)
 
 
-def _describes(token) -> bool:
-    """A describing adjective: a predicate or a modifier, or joined to one ("vegetarian
-    and adventurous")."""
+def _described(token):
+    """What a describing adjective describes, and whether through "be"; None if it is no
+    describing adjective. That is the noun a modifier is on, or the subject of a predicate
+    ("Ravi is funny"), through a relative pronoun to its noun ("people that are
+    adventurous"). An adjective joined to one ("vegetarian and adventurous") describes the
+    same."""
     while token.dep_ == "conj" and token.head.i != token.i:
         token = token.head
-    return token.dep_ in ("acomp", "amod")
+    if token.dep_ == "amod":
+        return token.head, False
+    if token.dep_ != "acomp":
+        return None
+    verb = token.head
+    subject = next((c for c in verb.children if c.dep_ in _SUBJECTS), None)
+    if subject is not None and subject.tag_ in ("WDT", "WP") and verb.dep_ == "relcl":
+        subject = verb.head
+    return (subject if subject is not None else verb), verb.lemma_.lower() == "be"
+
+
+def _describes_a_person(token) -> bool:
+    """A describing adjective that may be about a person: not one on a thing word ("it's
+    clear"), on a word about the date ("a warm chat", "the banter felt natural") or in an
+    idiom ("a soft spot") (A34). On an empty word it is the claim ("lazy days").
+    After "be" only a thing word lets it off: there the parser may tag a noun as an
+    adjective ("Your common ground is cricket")."""
+    described = _described(token)
+    if described is None:
+        return False
+    head, after_be = described
+    word, lemma = head.lower_, head.lemma_.lower()
+    if word in _THING_WORDS:
+        return False
+    if after_be or word in _PERSON_NOUNS or lemma in _PERSON_NOUNS:
+        return True
+    if (token.lower_, lemma) in _IDIOMS:
+        return False
+    return not _in_this_date(head)
+
+
+def _in_this_date(noun) -> bool:
+    """A word about the date that points at one thing in it: singular, with an article,
+    a possessive or a demonstrative ("a funny story", "that joke", "her take"). A bare
+    plural or mass use ("dark jokes", "long talks") is a taste in general."""
+    if noun.lower_ not in _DATE_NOUNS and noun.lemma_.lower() not in _DATE_NOUNS:
+        return False
+    return noun.tag_ == "NN" and any(c.dep_ in ("det", "poss") for c in noun.children)
+
+
+def _after_keeping(gerund) -> bool:
+    """The -ing word goes with keeping, starting or stopping: "kept coming back", "ended up
+    going back and forth"."""
+    head, lemma = gerund.head, gerund.head.lemma_.lower()
+    if gerund.dep_ == "xcomp" and lemma in _ASPECTUAL:
+        return True
+    ended_up = lemma == "end" and any(c.dep_ == "prt" and c.lower_ == "up" for c in head.children)
+    return ended_up and gerund.dep_ in ("xcomp", "advcl")
+
+
+def _activity(gerund, names: set[str]) -> bool:
+    """Whether a generic verb's -ing form is an activity in itself: it has no object that
+    says what it is about ("coming back to chai", "making plans"), only a particle, an
+    adverb or an empty object ("going out", "getting up early", "making things"). Not after
+    keeping, starting or stopping ("kept coming back"), nor when a thing does it ("chai
+    kept coming up"): a noun that is neither one of the pair's names nor a word for a
+    person."""
+    if _after_keeping(gerund):
+        return False
+    if gerund.dep_ == "xcomp":
+        doer = next((c for c in gerund.head.children if c.dep_ in _SUBJECTS), None)
+        if doer is not None and (
+            doer.lower_ in _THING_WORDS
+            or (
+                doer.pos_ in ("NOUN", "PROPN")
+                and doer.lower_ not in names
+                and doer.lemma_.lower() not in _PERSON_NOUNS
+            )
+        ):
+            return False
+    rest = [t for t in gerund.subtree if t.i != gerund.i]
+    objects = [t for t in rest if t.dep_ in _OBJECTS]
+    if any(t.lower_ not in _NOT_CLAIMS and t.lemma_.lower() not in _NOT_CLAIMS for t in objects):
+        return False
+    return bool(objects) or any(c.dep_ in ("prt", "advmod") for c in gerund.children)
 
 
 def _head_verb(token):
     """The verb that governs `token`, or None. A pair word on a noun ("both of you") climbs
-    through the noun to its verb."""
+    through the noun to its verb. At a root that is no verb, a "like" the parser took for a
+    preposition on it stands in ("You both like chai, but ...") (A34)."""
+    start = token
     while token.pos_ not in _VERBS:
         if token.head.i == token.i:  # the root; spaCy makes a new Token on each access
-            return None
+            return _like_as_verb(token, start)
         token = token.head
     return token
+
+
+def _like_as_verb(root, start):
+    """The "like" after `start` that the parser hung on `root` as a preposition, or None.
+    Never one whose object holds `start` ("people like you two"): that one is a preposition."""
+    for c in root.children:
+        if (
+            c.lower_ == "like" and c.pos_ in ("ADP", "SCONJ") and c.dep_ == "prep"
+            and c.i > start.i and not any(t.i == start.i for t in c.subtree)
+        ):
+            return c
+    return None
 
 
 def _joins_names(token, names: set[str]) -> bool:
@@ -356,7 +481,9 @@ def _is_inside(verb, names: set[str]) -> bool:
     if verb.i > verb.head.i:
         return True
     head = _head_verb(verb.head)
-    return head is not None and not _about_one_person(head, names)
+    # A head with no verb ("You both kept coming back to it: cricket.") is climbed to,
+    # and the pair word then covers the whole sentence (fail safe) (A34).
+    return head is None or not _about_one_person(head, names)
 
 
 def _shared_modifier(token) -> bool:
@@ -375,12 +502,29 @@ def _pair_clause(token, names: set[str]) -> set[int] | None:
     return None if verb is None else _clause(verb, names)
 
 
+def _both_and(token) -> bool:
+    """"both" in "both chai and cricket": it joins two things and says nothing of the pair
+    (A34). The parser marks it a preconjunction, or a determiner on the first of the two."""
+    if token.lower_ != "both":
+        return False
+    if token.dep_ == "preconj":
+        return True
+    head = token.head
+    return (
+        token.dep_ == "det" and head.i > token.i
+        and any(c.dep_ == "conj" for c in head.children)
+        and any(c.dep_ == "cc" for c in head.children)
+    )
+
+
 def _pair_scope(doc, names: set[str]) -> set[int]:
     """The token indices that pair words govern: empty without one, the whole sentence when
     the parse leaves one hanging (fail safe). `names` holds the words of both first names."""
     anchors = []
     for match in _PAIR_WORDS.finditer(doc.text):
         span = doc.char_span(match.start(), match.end(), alignment_mode="expand")
+        if span is not None and _both_and(span.root):
+            continue
         anchors.append(span.root if span is not None else None)
     anchors += [t for t in doc if _joins_names(t, names)]
     anchors += [
@@ -394,6 +538,18 @@ def _pair_scope(doc, names: set[str]) -> set[int]:
         if clause is None:
             return set(range(len(doc)))
         scope |= clause
+    return scope
+
+
+def _answer_scope(doc, names: set[str]) -> set[int]:
+    """The token indices of an answer to a question about the pair: all of it, less a
+    clause about one person ("Absolutely, and Ravi brings the cricket.") (A33 b2, A34). A
+    person reporting the answer ("Cricket, says Ravi") leaves it the pair's."""
+    scope: set[int] = set()
+    for sent in doc.sents:
+        root = sent.root
+        if root.lemma_.lower() in _SPEECH_VERBS or not _about_one_person(root, names):
+            scope |= _clause(root, names)
     return scope
 
 
@@ -418,17 +574,20 @@ def _units(text: str, names: set[str]) -> list[list[str]]:
 
 def _claims(doc, skip: set[str]) -> list:
     """Every word that states a fact: nouns and proper nouns (each word of a compound on
-    its own), gerunds, and describing adjectives. Not pronouns (A15), names or stop words."""
+    its own), gerunds of an activity, and adjectives describing a person (A33 b, A34). Not
+    pronouns (A15), names or stop words."""
 
     def is_claim(token) -> bool:
         if not token.is_alpha or token.lower_ in skip:
             return False
         if token.lower_ in _NOT_CLAIMS or token.lemma_.lower() in _NOT_CLAIMS:
             return False
-        if token.pos_ in ("NOUN", "PROPN") or _is_gerund(token):
+        if _is_gerund(token):
+            return token.lemma_.lower() not in _GENERIC_VERBS or _activity(token, skip)
+        if token.pos_ in ("NOUN", "PROPN"):
             return True
         if token.pos_ == "ADJ":
-            return _describes(token)
+            return _describes_a_person(token)
         # The small model sometimes tags a place name as a verb.
         return token.is_title and not token.is_sent_start and token.pos_ not in _CLOSED_CLASS
 
@@ -445,8 +604,9 @@ def unsupported_claims(
     "shared", "Asha and Ravi"), it must be on each side's own card or in its own lines. A
     sub-clause leaves the pair only when its subject names one person (A33 b2); so does a
     clause joined on by a semicolon, dash or comma (A33 e2, e3). The sentence answering a
-    question about the pair is about the pair throughout (A33 e3). Whether the word is
-    meant the same way ("you both hate chai") is not checked."""
+    question about the pair is about the pair, less any clause about one person, unless that
+    person only reports the answer ("Cricket, says Ravi") (A33 e3, A34). Whether the word
+    is meant the same way ("you both hate chai") is not checked."""
     names = _first_names(card_a, card_b)
     skip = {"a", "b"} | names
     card = {"a": _Evidence(_card_facts(card_a)), "b": _Evidence(_card_facts(card_b))}
@@ -460,10 +620,9 @@ def unsupported_claims(
 
     found: list[str] = []
     for unit in _units(why_click, names):
-        for sentence in unit:
+        for place, sentence in enumerate(unit):
             doc = _nlp()(sentence)
-            answers = sentence is not unit[0]
-            paired = set(range(len(doc))) if answers else _pair_scope(doc, names)
+            paired = _answer_scope(doc, names) if place else _pair_scope(doc, names)
             for token in _claims(doc, skip):
                 if not supported(token, token.i in paired) and token.text not in found:
                     found.append(token.text)

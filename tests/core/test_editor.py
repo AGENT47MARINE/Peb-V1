@@ -488,12 +488,12 @@ def test_pair_rule_still_covers_a_pair_clause_joined_to_one_about_one_person():
         # "shared" on a noun covers the clause governing that noun.
         ("There's a shared love of cricket here.", ["cricket"]),
         ("Your shared love of cricket stood out.", ["cricket"]),
-        # "one" is a noun to the parser, so a claim.
-        ("A shared love of the mountains runs through this one.", ["mountains", "one"]),
-        ("Expect a shared soft spot for pizza.", ["soft", "pizza"]),
+        # Noise words ("this one", "a soft spot", "for hours") are not claims (A34).
+        ("A shared love of the mountains runs through this one.", ["mountains"]),
+        ("Expect a shared soft spot for pizza.", ["pizza"]),
         ("You have a mutual love of cricket.", ["cricket"]),
         ("Your common ground is cricket.", ["cricket"]),
-        ("The two of you could talk about cricket for hours.", ["cricket", "hours"]),
+        ("The two of you could talk about cricket for hours.", ["cricket"]),
     ],
 )
 def test_pair_rule_more_pair_words(sentence, unsupported):
@@ -557,6 +557,201 @@ async def test_why_click_checks_a_pair_question_with_its_answer():
     three = "You both like chai. What do you both love? Chai."
     cut = await make_trailer(fake([trailer(why=three)]))
     assert cut.trailer.why_click == "You both like chai."
+
+
+# --- A34: claim tuning from Task 8's review. Chai is on each side; cricket on b's only. ---
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "You both have a soft spot for chai.",
+        "It's clear you both love chai.",
+        "You both love chai \u2014 that much was clear.",
+        "They had an easy, warm chat about chai.",
+        "It was an instant spark over chai.",
+    ],
+)
+def test_adjectives_about_a_thing_are_not_claims(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+
+
+def test_adjectives_about_a_person_are_still_claims():
+    # A person noun ("people", "one", "kind") keeps its describing word a claim.
+    assert unsupported_claims("You're both adventurous people.", A_chai, B_chai, T) == [
+        "adventurous"
+    ]
+    assert unsupported_claims("Ravi is the adventurous one.", A_chai, B_chai, T) == ["adventurous"]
+    assert unsupported_claims("You're both the outdoorsy kind.", A_chai, B_chai, T) == ["outdoorsy"]
+    assert unsupported_claims("Both love a lazy Sunday.", A_chai, B_chai, []) == ["lazy", "Sunday"]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        # A describing word on an empty head ("days", "time", "taste") is the claim itself;
+        # only words about the date ("a warm chat") and idioms ("a soft spot") let it off.
+        ("You both love lazy days.", "lazy"),
+        ("You both crave quiet time.", "quiet"),
+        ("You both live for spontaneous moments.", "spontaneous"),
+        ("You both enjoy a slow day.", "slow"),
+        ("You both have adventurous taste.", "adventurous"),
+        ("You both have a weakness for sweet things.", "sweet"),
+        ("You both love the early hours.", "early"),
+        ("You both have a dark sense of humour.", "dark"),
+        # A generic verb with a particle or adverb and no object is the activity itself.
+        ("You both love going out.", "going"),
+        ("You both love going out late.", "going"),
+        ("You both hate getting up early.", "getting"),
+        ("You both love making things.", "making"),
+        ("Neither of you minds going out.", "going"),
+    ],
+)
+def test_empty_heads_and_phrasal_gerunds_are_still_claims(sentence, word):
+    assert word in unsupported_claims(sentence, A_chai, B_chai, T)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        # A bare plural or mass word about talk states a taste in general: still a claim.
+        ("You both love scary stories.", "scary"),
+        ("You both love dark jokes.", "dark"),
+        ("You both tell silly jokes.", "silly"),
+        ("You both love deep conversations.", "deep"),
+        ("You both love long talks.", "long"),
+    ],
+)
+def test_a_describing_word_on_talk_in_general_is_a_claim(sentence, word):
+    assert word in unsupported_claims(sentence, A_chai, B_chai, T)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # One story or joke in this date ("a", "that", "her"): the describing word is about it.
+        "You both laughed at a silly joke.",
+        "Ravi told a funny story.",
+        "They had an easy, warm chat about chai.",
+    ],
+)
+def test_a_describing_word_on_something_said_in_this_date_is_not(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # Keeping, starting or stopping is no activity of its own (A34).
+        "You both kept coming back.",
+        "You two kept going back and forth.",
+        "You both kept coming back to the same topic.",
+        "You both kept circling back to the same thing.",
+        "You both ended up going back and forth.",
+    ],
+)
+def test_a_generic_verb_after_keep_start_or_stop_is_not_a_claim(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+    assert unsupported_claims("You both love going out.", A_chai, B_chai, T) == ["going"]
+
+
+def test_admitting_is_not_reporting_the_answer():
+    sentence = "What do you both love? Chai, though Ravi admits cricket wins."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["wins"]
+
+
+def test_a_topic_coming_up_is_no_ones_activity():
+    # "coming up" has a particle, but its subject is the topic, not a person.
+    assert unsupported_claims("Chai kept coming up.", A_chai, B_chai, T) == []
+    assert unsupported_claims("For you both, chai kept coming up.", A_chai, B_chai, T) == []
+    sentence = "For you both, cricket kept coming up."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["cricket"]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "You both kept enjoying chai.",
+        "You both kept liking chai more.",
+        "You both kept coming back to chai.",
+        "You both kept circling back to chai.",
+    ],
+)
+def test_liking_and_generic_verbs_are_not_claims(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+    # The thing liked is still checked, and an activity is still a claim.
+    assert unsupported_claims(sentence.replace("chai", "cricket"), A_chai, B_chai, T) == ["cricket"]
+
+
+def test_like_read_as_a_preposition_still_governs_its_clause():
+    # The parser takes this "like" for a preposition, so the pair word finds no verb.
+    assert unsupported_claims(
+        "You both like chai, but Ravi is more into cricket.", A_chai, B_chai, T
+    ) == []
+    assert unsupported_claims(
+        "You both like cricket, but Ravi is more into chai.", A_chai, B_chai, T
+    ) == ["cricket"]
+
+
+def test_both_before_and_is_not_a_pair_word():
+    # "both X and Y" joins two things; it says nothing about the pair.
+    assert unsupported_claims("Ravi loves both chai and cricket.", A_chai, B_chai, T) == []
+    assert unsupported_claims("Asha loves both chai and trekking.", A_chai, B_chai, TREK) == []
+    # The two first names joined still speak of the pair, and so does "you both".
+    assert unsupported_claims("Both Asha and Ravi love cricket.", A_chai, B_chai, T) == ["cricket"]
+    assert unsupported_claims("You both love both chai and cricket.", A_chai, B_chai, T) == [
+        "cricket"
+    ]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Do you both love chai? Absolutely \u2014 and Ravi brings the cricket.",
+        "Do you both love chai? Ravi definitely does, and he loves cricket too.",
+        "Can you both agree on chai? Sure, and Ravi adds the cricket.",
+    ],
+)
+async def test_an_answer_leaves_out_a_clause_about_one_person(sentence):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == []
+    r = await make_trailer(fake([trailer(why=sentence)]))
+    assert r.trailer.why_click == sentence
+
+
+def test_an_answer_about_a_thing_is_still_the_pairs():
+    assert unsupported_claims("What do you both love? Cricket.", A_chai, B_chai, T) == ["Cricket"]
+    sentence = "Do you both love chai? Absolutely \u2014 cricket too."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["cricket"]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "word"),
+    [
+        ("What do you both love? Cricket, says Ravi.", "Cricket"),
+        ("What do you both love? Asha says cricket.", "cricket"),
+        ("What do you two have in common? Ravi would say cricket.", "cricket"),
+    ],
+)
+def test_an_answer_one_person_reports_is_still_the_pairs(sentence, word):
+    # "says" reports the answer: what is said is about the pair, though one person says it.
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == [word]
+    assert unsupported_claims(sentence.replace(word, "chai"), A_chai, B_chai, T) == []
+
+
+def test_a_reported_clause_before_a_verbless_head_is_climbed():
+    # The parser makes "cricket" the root and the pair clause a ccomp before it.
+    sentence = "You both kept coming back to it \u2014 cricket."
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == ["cricket"]
+    assert unsupported_claims(sentence.replace("cricket", "chai"), A_chai, B_chai, T) == []
+
+
+def test_an_answer_is_told_by_its_place_not_its_identity(monkeypatch):
+    # The same string object twice: the second is still the answer.
+    import pebblin_core.dates.editor as editor
+
+    same = "Cricket?"
+    monkeypatch.setattr(editor, "_units", lambda text, names: [[same, same]])
+    assert unsupported_claims("ignored", A_chai, B_chai, T) == ["Cricket"]
 
 
 def test_output_models_are_light():
