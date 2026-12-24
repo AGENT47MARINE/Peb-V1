@@ -58,15 +58,28 @@ class Me(BaseModel):
     photo_analysis: bool
     onboarding_step: str | None
     onboarding_complete: bool
+    practice_date_id: int | None
+    """Their practice date while it is queued or running, for the app to go back to."""
 
 
 @router.get("")
 async def me(user: CurrentUser, conn: Conn) -> Me:
+    """Also records the practice step once a practice date of theirs is done: here, as the
+    worker that ends the date knows nothing of onboarding, and the app resumes from here."""
+    cur = await conn.execute(
+        "SELECT 1 FROM dates WHERE kind = 'practice' AND user_a = %s AND status = 'done' LIMIT 1",
+        (user.id,),
+    )
+    if await cur.fetchone() is not None:
+        await deps.advance_onboarding(conn, user.id, "practice")  # never back, never twice
     async with conn.cursor(row_factory=class_row(Me)) as cur:
         await cur.execute(
             "SELECT id, username, first_name, ai_mode, watch_together, "
             "coalesce((consents->>'photo_analysis')::boolean, false) AS photo_analysis, "
-            "onboarding_step, onboarding_complete FROM users WHERE id = %s",
+            "onboarding_step, onboarding_complete, "
+            "(SELECT d.id FROM dates d WHERE d.kind = 'practice' AND d.user_a = users.id "
+            "AND d.status IN ('queued', 'running') ORDER BY d.id DESC LIMIT 1) "
+            "AS practice_date_id FROM users WHERE id = %s",
             (user.id,),
         )
         return await cur.fetchone()
