@@ -10,6 +10,7 @@ Current paths and their values:
 - `style_notes`: `[text]`, at most 5; `style_notes_upto`: the last correction they cover
 """
 
+import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -20,6 +21,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
+from pebblin_core.guards.common_words import is_common
 from pebblin_core.guards.pii import PiiSpan
 
 _DATA_DIR = Path(__file__).resolve().parents[4] / "data"
@@ -55,10 +57,24 @@ async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
     return dict(await cur.fetchall())
 
 
+def _worth_listing(span: PiiSpan) -> bool:
+    """False for a span that would withhold ordinary talk if it were listed (C4): one
+    common word ("love" of a misread "Insta: love it", "@love" too), one with no letters,
+    or one under 3 characters. A phone number has no letters by nature and is listed."""
+    text = span.text.strip()
+    if len(text) < 3:
+        return False
+    if not any(c.isalpha() for c in text):
+        return span.kind == "phone"
+    words = re.findall(r"[^\W_]+|_", text)
+    return not (len(words) == 1 and is_common(words[0]))
+
+
 async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:
     """Add the values not already listed. They are for the output checker only, and never logged.
 
-    The user's own stored first name is left out, so that their agent can say it.
+    The user's own stored first name is left out, so that their agent can say it, and so is
+    a span `_worth_listing` refuses. Either way the span stays cut from what was typed.
     """
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
@@ -69,6 +85,8 @@ async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSp
         own = first_name.casefold() if first_name else None
         for span in spans:
             if span.kind == "person" and span.self_ref and span.text.casefold() == own:
+                continue
+            if not _worth_listing(span):
                 continue
             await conn.execute(
                 "INSERT INTO never_share (user_id, value, kind) SELECT %(user)s, %(value)s, %(kind)s "

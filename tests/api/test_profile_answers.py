@@ -102,6 +102,44 @@ async def test_contacts_removed(client, db, consented, uid, answer, removed):
     assert removed not in json.dumps(await current_fields(db, uid))
 
 
+class ReadsLoveAsAHandle:
+    """The wave's old regex: "Insta: love it" names the handle "love"."""
+
+    def find(self, text):
+        from pebblin_core.guards.pii import PiiSpan
+
+        at = text.find("love")
+        return [] if at < 0 else [PiiSpan("love", "handle", at, at + 4, False)]
+
+
+async def test_an_everyday_word_cut_as_a_contact_is_never_listed(app, client, db, consented, uid):
+    """C4: whatever the detector cuts, one common word is never saved as a never-share
+    value, so "I love chai" is still said after saving "Insta: love it"."""
+    from pebblin_api.entry_guards import EntryGuards, get_guards
+    from pebblin_core.guards.output import leaks
+    from pebblin_core.guards.pii import CompositePiiDetector, RegexPiiDetector
+
+    from conftest import WordScore
+
+    detector = CompositePiiDetector(RegexPiiDetector(), ReadsLoveAsAHandle())
+    guards = EntryGuards(lambda: (detector, WordScore("jailbreak"), WordScore("idiot")))
+    app.dependency_overrides[get_guards] = lambda: guards
+
+    (await put(client, consented, "prompts", p3("Insta: love it"))).raise_for_status()
+
+    listed = await never_share_for(db, uid)
+    assert "love" not in listed
+    assert not leaks("I love chai", listed, ["Asha"])
+
+
+async def test_insta_love_it_is_kept_whole(client, db, consented, uid):
+    """C3 + C4 with the real regexes: nothing is cut, nothing is listed."""
+    r = await put(client, consented, "prompts", p3("Insta: love it"))
+    assert r.json() == {"removed_notice": []}
+    assert await never_share_for(db, uid) == []
+    assert (await current_fields(db, uid))["prompts"][0]["answer"] == "Insta: love it"
+
+
 async def test_own_workplace_removed_but_brand_kept(client, db, consented, uid):
     body = prompts("I work at Infosys", "I love Netflix", "Someone curious")
     (await put(client, consented, "prompts", body)).raise_for_status()

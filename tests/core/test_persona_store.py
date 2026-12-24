@@ -75,6 +75,26 @@ async def test_never_share_skips_only_a_person_span_of_the_first_name(db, make_u
     assert await never_share_for(db, uid) == ["Asha Rao", "Asha"]
 
 
+async def test_never_share_skips_spans_that_would_withhold_everyday_words(db, make_users):
+    """C4: a cut span that is one common word, has no letters or is under 3 characters is
+    never listed, so a misread "Insta: love it" cannot withhold "love" everywhere. Phone
+    numbers, which have no letters by nature, are still listed."""
+    from pebblin_core.guards.output import leaks
+
+    [uid] = await make_users(first_name="Asha")
+    spans = [PiiSpan(text, kind, 0, len(text), True) for text, kind in [
+        ("love", "handle"), ("@Love", "handle"), ("work", "org"), ("1080", "handle"),
+        ("2.0", "handle"), ("ab", "person"), ("Mo", "org"), ("  park  ", "address"),
+        ("9876543210", "phone"), ("asha_k", "handle"), ("Zorvathi", "person"),
+        ("Hiranandani Park", "address"), ("love_it", "handle"),
+    ]]
+    await add_never_share(db, uid, spans)
+    listed = await never_share_for(db, uid)
+    assert listed == ["9876543210", "asha_k", "Zorvathi", "Hiranandani Park", "love_it"]
+    assert not leaks("I love chai", listed, ["Asha"])
+    assert not leaks("Let's get to work, then the park", listed, ["Asha"])
+
+
 def test_prompt_bank():
     assert list(load_prompts()) == [
         "perfect_sunday",
