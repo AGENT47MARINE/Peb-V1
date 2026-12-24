@@ -233,7 +233,15 @@ async def test_a_long_job_with_its_heartbeat_is_not_recovered(pool, db, deps, mo
             "UPDATE jobs SET updated_at = now() - %s::interval WHERE id = %s",
             (jobs.STALE_AFTER + timedelta(minutes=1), job.id),
         )
-        await asyncio.sleep(0.3)  # beats meanwhile
+        # Beats meanwhile: wait for one, however busy the machine.
+        for _ in range(250):
+            [(fresh,)] = await all_(
+                db, "SELECT now() - updated_at < interval '1 minute' FROM jobs WHERE id = %s",
+                (job.id,),
+            )
+            if fresh:
+                break
+            await asyncio.sleep(0.02)
         await recover_stale(db)
         seen.append((await _job(db, job.id))[0])
 
@@ -253,7 +261,14 @@ async def test_a_job_whose_heartbeat_stopped_is_recovered(pool, db):
     stop = asyncio.Event()
     beat = asyncio.create_task(main.beat(pool, job_id, stop, every=0.05))
     await running_for(db, 6)
-    await asyncio.sleep(0.2)
+    for _ in range(250):  # until a beat lands, however busy the machine
+        [(fresh,)] = await all_(
+            db, "SELECT now() - updated_at < interval '1 minute' FROM jobs WHERE id = %s",
+            (job_id,),
+        )
+        if fresh:
+            break
+        await asyncio.sleep(0.02)
     await recover_stale(db)
     assert (await _job(db, job_id))[0] == "running"  # beaten fresh
 
@@ -296,7 +311,10 @@ async def test_the_heartbeat_stops_before_complete_or_fail(pool, db, deps, monke
         await real_fail(conn, job_id, error)
 
     async def handler(conn, job, got_deps):
-        await asyncio.sleep(0.2)
+        for _ in range(250):  # until it has beaten twice, however busy the machine
+            if events.count("beat") >= 2:
+                break
+            await asyncio.sleep(0.02)
         if outcome == "fail":
             raise RuntimeError("boom")
 
