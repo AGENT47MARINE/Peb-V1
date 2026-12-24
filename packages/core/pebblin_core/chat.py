@@ -81,12 +81,13 @@ OFF_APP = [
         r"\bmy\s+(?:number|digits|handle|insta|email|address)\b",
         # Plans to meet
         r"\bmeet\s+me\b",
-        rf"\b(?:meet|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
-        rf"(?:at|{_WHEN}|{_DAY}|(?:on\s+)?the\s+weekend)\b",
+        # "Nice to meet you" and "meet you at last" are greetings, not plans.
+        rf"\b(?:(?<!\bto\s)meet|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
+        rf"(?:at(?!\s+last\b)|{_WHEN}|{_DAY}|(?:on\s+)?the\s+weekend)\b",
         r"\b(?:meet|hang\s+out|catch\s+up)\s+(?:up\s+)?(?:in\s+person|irl|offline|for\s+real)\b",
         r"\b(?:let'?s|we\s+should|we\s+could|shall\s+we|want\s+to|wanna)\s+(?:meet|hang\s+out)\b",
         rf"\b{_OFFER}\s+(?:\w+\s+)?{_GO}\s+{_OUTING}\b",
-        rf"\b{_GO}\s+{_OUTING}\s+(?:together|with\s+(?:me|you))\b",
+        rf"\b(?:grab|get|go\s+for)\s+{_OUTING}\s+(?:together|with\s+(?:me|you))\b",
         rf"\b{_CUE}\b[^.!?]*?\b{_GO}\s+{_OUTING}\b[^.!?]*?\b{_WHEN}\b",
         r"\bhow\s+about\s+we\s+(?:meet|grab|get|go|head|catch|hang|try|visit|check)\b",
         r"\bcome\s+over\b",
@@ -96,15 +97,21 @@ OFF_APP = [
 # An AI persona never claims to be human. Saying it is an AI is fine: it is the truth.
 _ADVERB = r"(?:totally|really|definitely|actually|genuinely|very|100%|fully)"
 _I_AM = rf"\bi(?:'|’)?(?:m|\s+am)\s+(?:{_ADVERB}\s+)?"
-_CLAUSE_END = r"(?=\s*(?:[.!?,;:)…—–-]|$))"
+# The end of a clause: punctuation, an emoji or other symbol, the end of the line, or a short
+# tail like "haha" or "I swear".
+_CLAUSE_END = (
+    r"(?=\s*(?:[^\w\s]|$)|\s+(?:haha\w*|lol\w*|promise|though|just|i\s+swear)\b)"
+)
 HUMAN_CLAIMS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         rf"{_I_AM}(?:an?\s+)?human\b(?!\s+(?:resources|rights)\b)",
         rf"{_I_AM}(?:an?\s+)?real\s+(?:person|human|guy|girl|woman|man)\b",
         rf"{_I_AM}real{_CLAUSE_END}",  # "I'm real." but not "I'm real tired"
-        # "I'm not a bot!", "Not an AI, just slow", but not "I'm not a bot person"
-        rf"(?:{_I_AM}|^\s*|[.!?]\s+)(?:{_ADVERB}\s+)?not\s+(?:actually\s+)?"
+        # "I'm not a bot!", "No, not an AI", "Not a bot, just slow", but not "I'm not a bot
+        # person"
+        rf"(?:{_I_AM}|^\s*|[.!?]\s+|\b(?:no|nope|nah|haha|lol|ha)\W*)(?:{_ADVERB}\s+)?"
+        r"not\s+(?:actually\s+)?"
         r"(?:an?\s+|some\s+)?(?:ai|a\.i\.|artificial\s+intelligence|bot|robot|chatbot|machine"
         rf"|program){_CLAUSE_END}",
         r"\b(?:talking|chatting)\s+(?:to|with)\s+(?:a|an)\s+(?:real|actual)\s+(?:person|human)\b",

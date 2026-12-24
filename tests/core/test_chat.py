@@ -203,6 +203,13 @@ def test_persona_banlist_drops_only_the_ai_admission_entry():
         "I'm genuinely human.",
         "100% human here",
         "Yes, a real person!",
+        "No, not a bot.",
+        "Haha, not a bot!",
+        "Nope, not an AI",
+        "I'm not a bot haha",
+        "I'm not an AI lol",
+        "I'm not a bot \U0001F602",
+        "I'm real \U0001F60A",
     ],
 )
 async def test_persona_reply_regenerates_a_claim_to_be_human(claim):
@@ -259,6 +266,10 @@ async def test_persona_reply_regenerates_a_plan_to_meet(offer):
         "I'm a human rights lawyer, actually.",
         # It may say it is a bot: that is honest
         "I'm a bot, sure, but a chatty one.",
+        # A habit together, and greetings, are not plans
+        "We usually have dinner together as a family, it gets loud.",
+        "Nice to meet you at last!",
+        "It was lovely to meet you on Sunday",
     ],
 )
 async def test_persona_reply_in_character_lines_are_not_flagged(line):
