@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -547,6 +548,7 @@ class Session:
     async def __aenter__(self) -> "Session":
         from pebblin_core.llm.gateway import OllamaGateway
 
+        keep_awake(True)
         self.http = httpx.AsyncClient()
         self.llm = RetryingLLM(OllamaGateway(self.settings, self.http))
         say(f"models: agent {self.models[0]}, editor {self.models[1]}; runs in {self.out}")
@@ -555,6 +557,7 @@ class Session:
     async def __aexit__(self, *exc: Any) -> None:
         if self.http is not None:
             await self.http.aclose()
+        keep_awake(False)
 
     def guards(self) -> TurnGuards:
         """The real CPU guards of a date turn, loaded once (slow)."""
@@ -590,6 +593,23 @@ class Session:
             )
         except httpx.HTTPError as error:
             say(f"could not unload {model}: {type(error).__name__}")
+
+
+_ES_CONTINUOUS, _ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+
+def keep_awake(on: bool, kernel32=None) -> None:
+    """Asks Windows not to sleep while this process runs (`on`), or lets it again. Sleep
+    froze a smoke run for hours. Released when the process ends anyway; it does not stop
+    a closed lid or the power button. Elsewhere, does nothing."""
+    if kernel32 is None:
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+    flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if on else 0)
+    kernel32.SetThreadExecutionState(flags)
 
 
 def load_guards() -> TurnGuards:

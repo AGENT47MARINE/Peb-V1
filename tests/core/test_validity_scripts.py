@@ -206,6 +206,49 @@ def test_pick_pairs_mixes_labels_and_kinds():
     assert [p.key for p in pick_pairs(2)] == ["h01+h02", "h01+o01"]
 
 
+class Kernel32:
+    def __init__(self):
+        self.states: list[int] = []
+
+    def SetThreadExecutionState(self, flags: int) -> int:  # noqa: N802 (the Win32 name)
+        self.states.append(flags)
+        return 1
+
+
+def test_keep_awake_asks_windows_not_to_sleep_then_lets_go():
+    kernel = Kernel32()
+    phase0.keep_awake(True, kernel32=kernel)
+    phase0.keep_awake(False, kernel32=kernel)
+    assert kernel.states == [0x80000001, 0x80000000]  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
+
+async def test_a_session_keeps_the_machine_awake_while_it_runs(tmp_path, monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(phase0, "keep_awake", lambda on: calls.append(on))
+    args = argparse.Namespace(smoke=True, wait_gpu=0, out=tmp_path, report=None)
+    async with Session(args):
+        assert calls == [True]
+    assert calls == [True, False]
+
+
+async def test_gpu_check_and_unloads_ask_the_configured_ollama_host(tmp_path):
+    # Remote Ollama (PEBBLIN_OLLAMA_URL): no local nvidia-smi, every call goes to that host.
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url}")
+        return httpx.Response(200, json={"models": [{"name": "phi4:14b"}]})
+
+    args = argparse.Namespace(smoke=True, wait_gpu=0, out=tmp_path, report=None)
+    session = Session(args, settings=phase0.Settings(ollama_url="http://192.168.1.50:11434"))
+    session.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await session.wait_for_gpu()
+    await session.unload("phi4:14b")
+    await session.http.aclose()
+    assert seen == ["GET http://192.168.1.50:11434/api/ps",
+                    "POST http://192.168.1.50:11434/api/generate"]
+
+
 async def test_wait_for_gpu_gives_up_on_another_jobs_model(tmp_path):
     session = FakeSession(tmp_path)
 
