@@ -686,3 +686,39 @@ def test_specificity_decoys_share_label_kinds_and_no_one():
         assert decoy.kinds == pair.kinds  # A and B of the same kinds: no item is trivial
         assert not {pair.card_a.hash, pair.card_b.hash} & {decoy.card_a.hash, decoy.card_b.hash}
     assert spec.decoy_for(pick_pairs(2)[0]) == spec.decoy_for(pick_pairs(2)[0])
+
+
+def test_pair_units_also_count_every_content_word_independently():
+    # A-I6: the slip count does not rest on the editor's own exemptions. "great" and "time"
+    # are exempt words for the editor; the independent count takes every noun, proper
+    # noun, adjective and -ing word, and finds them on neither side.
+    base = designed_pairs()[0]
+    a = base.card_a.model_copy(update={"first_name": "Asha", "interests": ["Chai", "Hiking"]})
+    b = base.card_b.model_copy(update={"first_name": "Ravi", "interests": ["Chai", "Cricket"]})
+    turns = [_turn(0, "I got here early and ordered a chai."), _turn(1, "Cricket, always.")]
+    [unit] = pair_units("You both had a great time over chai.", a, b, turns)
+    assert unit.one_sided == [] and unit.verdict == "clean"
+    assert unit.strict_one_sided == ["great", "time"]
+    [loose] = pair_units("You both love chai, while Ravi is more into cricket.", a, b, turns)
+    assert loose.strict_one_sided == ["more", "cricket"]  # none exempt, "more" included
+    # Names and the letters are never counted.
+    [named] = pair_units("Asha and Ravi both ordered chai.", a, b, turns)
+    assert named.strict_one_sided == []
+
+
+def test_why_click_checks_report_both_slip_counts(monkeypatch):
+    pair = designed_pairs()[0]
+    units = {
+        "draft": [],
+        "published": [phase0.PairUnit("You both had a great time.", [], [], ["great", "time"])],
+    }
+    monkeypatch.setattr(phase0, "pair_units", lambda text, *_: units[text])
+    edit = {"calls": 1, "drafts": [{"why_click": "draft"}],
+            "result": {"trailer": {"best_lines": [], "why_click": "published",
+                                   "worth_knowing": None, "icebreaker": "Hi?"},
+                       "flags": [], "signals": {"reciprocity": 3, "shared_ground": 3,
+                                                "humour_fit": 3, "friction_handled": 3}}}
+    text = phase0.why_click_checks([(pair, [], edit)])
+    assert "with one-sided words left in: 0 by the editor's claim words, 1 by an independent" \
+        in text
+    assert "(published) You both had a great time. — independent count only: great, time" in text

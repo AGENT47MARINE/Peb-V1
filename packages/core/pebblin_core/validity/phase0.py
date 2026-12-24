@@ -291,11 +291,19 @@ class PairUnit:
     """Claim words in it that one side's own card and lines don't have, wherever they sit."""
     flagged: list[str]
     """What the editor's check listed for it."""
+    strict_one_sided: list[str] = field(default_factory=list)
+    """One-sided words by an independent count: every noun, proper noun, adjective and -ing
+    word, none of the editor's exemptions (A-I6)."""
 
     @property
     def unflagged(self) -> list[str]:
         """One-sided words the check did not list."""
         return [w for w in self.one_sided if w not in self.flagged]
+
+    @property
+    def strict_unflagged(self) -> list[str]:
+        """One-sided words by the independent count that the check did not list."""
+        return [w for w in self.strict_one_sided if w not in self.flagged]
 
     @property
     def verdict(self) -> str:
@@ -313,7 +321,8 @@ def pair_units(
 ) -> list[PairUnit]:
     """The pair sentences of a why_click (names in), each with the claim words that fail the
     each-side rule anywhere in it and what the editor flagged. A word the editor let through
-    sat in a clause it judged to be about one person: a person reads those."""
+    sat in a clause it judged to be about one person: a person reads those. The independent
+    count (`strict_one_sided`) takes every noun, proper noun, adjective and -ing word."""
     from pebblin_core.dates import editor as ed  # its claim parts, so both measure alike
 
     names = ed._first_names(card_a, card_b)
@@ -325,16 +334,32 @@ def pair_units(
         docs = [ed._nlp()(s) for s in unit]
         if len(unit) == 1 and not ed._pair_scope(docs[0], names):
             continue
+        def each_side(token) -> bool:
+            return all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
+
         one_sided: list[str] = []
+        strict: list[str] = []
         for doc in docs:
             for token in ed._claims(doc, skip):
-                each = all(card[s].has(token) or said[s].has(token) for s in ("a", "b"))
-                if not each and token.text not in one_sided:
+                if not each_side(token) and token.text not in one_sided:
                     one_sided.append(token.text)
+            for token in _content_words(doc, skip):
+                if not each_side(token) and token.text not in strict:
+                    strict.append(token.text)
         joined = " ".join(unit)
         flagged = ed.unsupported_claims(joined, card_a, card_b, turns)
-        units.append(PairUnit(joined, one_sided, flagged))
+        units.append(PairUnit(joined, one_sided, flagged, strict))
     return units
+
+
+def _content_words(doc, skip: set[str]) -> list:
+    """Every noun, proper noun, adjective and -ing word but the two names and the letters:
+    the independent count, with none of the editor's exemptions."""
+    return [
+        t for t in doc
+        if t.is_alpha and t.lower_ not in skip
+        and (t.pos_ in ("NOUN", "PROPN", "ADJ") or t.tag_ == "VBG")
+    ]
 
 
 def named(text: str, card_a: DateCard, card_b: DateCard) -> str:
@@ -382,22 +407,32 @@ def why_click_checks(items: list[tuple[DesignedPair, list[StoredTurn], dict]]) -
         f"another word, but a one-sided word was not listed); {count(drafted, 'let through')} "
         "with no one-sided word listed (left out of the pair clause).",
         f"- **Published pair sentences:** {len(published)}; with one-sided words left in: "
-        f"{sum(bool(u.unflagged) for u in published)}. A person checks each below: a slip if "
-        "the word is said of the pair, fine if its clause is about one person.",
+        f"{sum(bool(u.unflagged) for u in published)} by the editor's claim words, "
+        f"{sum(bool(u.strict_unflagged) for u in published)} by an independent count (every "
+        "noun, proper noun, adjective and -ing word, none exempt). A person checks each "
+        "below: a slip if the word is said of the pair, fine if its clause is about one "
+        "person or the word says nothing of a person.",
     ]
     flagged = [u for u in drafted if u.verdict == "all flagged"]
     if flagged:
         lines += ["", "Draft pair sentences cut, every one-sided word flagged:", ""]
         lines += [f"- {md(u.text)} (one-sided: {', '.join(u.one_sided)})" for u in flagged]
     loose = [("draft", u) for u in drafted if u.unflagged]
-    loose += [("published", u) for u in published if u.unflagged]
+    loose += [("published", u) for u in published if u.strict_unflagged or u.unflagged]
     if loose:
         lines += ["", "Pair sentences with one-sided words not flagged (flagged words in "
                   "brackets):", ""]
-        lines += [f"- ({where}) {md(u.text)} — not flagged: {', '.join(u.unflagged)}"
+        lines += [f"- ({where}) {md(u.text)} — " + _loose_words(u)
                   + (f" [flagged: {', '.join(u.flagged)}]" if u.flagged else "")
                   for where, u in loose]
     return "\n".join(lines)
+
+
+def _loose_words(unit: PairUnit) -> str:
+    extra = [w for w in unit.strict_unflagged if w not in unit.unflagged]
+    parts = [f"not flagged: {', '.join(unit.unflagged)}"] if unit.unflagged else []
+    parts += [f"independent count only: {', '.join(extra)}"] if extra else []
+    return "; ".join(parts)
 
 
 # --- A34 (b): the injection guard on ordinary lines ---

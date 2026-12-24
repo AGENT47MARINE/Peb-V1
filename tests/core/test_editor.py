@@ -924,3 +924,105 @@ async def test_rate_cards_only():
     assert "Sinhagad" in text and "Pineapple belongs on pizza" in text
     assert "asha" not in text.lower() and "ravi" not in text.lower()
     assert "Good call" not in text  # no transcript
+
+
+# --- A-I6: what the editor may claim ---
+
+
+@pytest.mark.parametrize(
+    ("sentence", "unsupported"),
+    [
+        # A particle makes the -ing word an activity, even after keeping or starting.
+        ("You both keep going out.", ["going"]),
+        ("You both started getting up early.", ["getting"]),
+        ("You both started going out.", ["going"]),  # "out" parsed as an adverb
+        # "back" is an adverb: still no activity of its own.
+        ("You both kept coming back to chai.", []),
+        # Seem, look, sound, appear, become and feel describe like "be".
+        ("You both seemed adventurous.", ["adventurous"]),
+        ("You both appear calm.", ["calm"]),
+        ("You both look sporty.", ["sporty"]),
+        # A quantifier points at no one thing in the date: the describing word is a taste.
+        ("You both laugh at every silly joke.", ["silly"]),
+        ("You both enjoy any long chat.", ["long"]),
+        # One thing in the date stays the date's.
+        ("You both laughed at that silly joke.", []),
+        ("The banter felt natural.", []),
+    ],
+)
+def test_a_i6_claims(sentence, unsupported):
+    assert unsupported_claims(sentence, A_chai, B_chai, T) == unsupported
+
+
+async def test_worth_knowing_may_draw_on_either_side():
+    # Sinhagad is on a's card only, cricket on b's only: either side is enough here.
+    worth = "A has a trek to Sinhagad planned, while B would rather watch cricket."
+    llm = fake([trailer(worth=worth)])
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 1
+    assert r.trailer.worth_knowing == (
+        "Asha has a trek to Sinhagad planned, while Ravi would rather watch cricket."
+    )
+
+
+async def test_worth_knowing_with_a_claim_on_neither_side_gets_one_retry_then_null():
+    llm = fake([trailer(worth="A is a vegan who loves opera.")] * 2)
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    note = llm.calls[1].messages[-1]["content"]
+    assert "worth_knowing" in note and "vegan" in note and "opera" in note
+    assert r.trailer.worth_knowing is None
+
+
+async def test_worth_knowing_fixed_on_retry():
+    llm = fake([trailer(worth="A is a vegan."), trailer(worth="B prefers cricket, A plans ahead.")])
+    r = await make_trailer(llm)
+    assert r.trailer.worth_knowing == "Ravi prefers cricket, Asha plans ahead."
+
+
+@pytest.mark.parametrize(
+    "worth",
+    [
+        "A's card says chai, B's profile says cricket.",
+        "B mentioned on the app that he likes cricket.",
+        "Chai is on both cards.",
+        "A uses the app more than B.",
+    ],
+)
+async def test_worth_knowing_never_talks_about_cards_profiles_or_the_app(worth):
+    llm = fake([trailer(worth=worth)] * 2)
+    r = await make_trailer(llm)
+    assert len(llm.calls) == 2
+    assert r.trailer.worth_knowing is None
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "There's real chemistry here.",
+        "I sense a spark.",
+        "An instant connection over chai.",
+        "Maybe you're meant to be.",
+        "Made for each other, clearly.",
+        "A perfect match on chai.",
+        "Very compatible on chai.",
+        "A hundred percent on the same page.",
+    ],
+)
+async def test_no_verdict_in_any_editor_text(verdict):
+    llm = fake([trailer(why=verdict, worth=verdict, ice=verdict)] * 2)
+    r = await make_trailer(llm)
+    assert r.trailer.why_click.startswith("You both ") and r.trailer.why_click.endswith(" chai.")
+    assert r.trailer.worth_knowing is None
+    assert r.trailer.icebreaker == FALLBACK_ICEBREAKER
+    review = ReviewDraft(flags=[], default_moments=[1, 3, 5], ask_in_person=verdict, signals=SIG)
+    out = await review_premiere(
+        fake([review] * 2), T, A_chai, B_chai, guards=g(), ns_a=[], ns_b=[]
+    )
+    assert out.ask_in_person == FALLBACK_ASK
+
+
+async def test_ordinary_words_near_the_verdicts_pass():
+    ice = "Sparkling water or chai next time?"
+    r = await make_trailer(fake([trailer(ice=ice)]))
+    assert r.trailer.icebreaker == ice

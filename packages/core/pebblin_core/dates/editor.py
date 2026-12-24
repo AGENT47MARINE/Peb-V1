@@ -37,6 +37,15 @@ _NOTHING_SHARED = "Take a look at what they said."
 _MIN_QUOTE_WORDS = 2
 """A one-word "quote" is a substring of almost any line, so it proves nothing."""
 _BANNED = re.compile(r"compatible|perfect|soulmate|%|\d", re.IGNORECASE)
+"""Never in why_click: verdicts and numbers."""
+_VERDICT = re.compile(
+    r"compatib|soulmate|%|\bpercent|perfect match|\bsparks?\b|chemistry|instant connection"
+    r"|meant to be|made for each other",
+    re.IGNORECASE,
+)
+"""A verdict on the match: never in any editor text (A-I6)."""
+_APP_WORDS = re.compile(r"\b(?:cards?|profiles?|apps?)\b|\bmentioned\s+on\b", re.IGNORECASE)
+"""worth_knowing is about the date, never about what the app shows (A-I6)."""
 
 
 # --- model output ---
@@ -94,9 +103,11 @@ cards or a moment from the transcript. Every noun, activity and describing word 
 be on both cards or in the transcript, and whatever you say they both share must show up for \
 each of them, on their own card or in their own lines. So don't describe their personalities, \
 values, humour or differences. No superlatives, no numbers and no percentages; never say \
-"compatible", "perfect" or "soulmate".
+"compatible", "perfect", "soulmate", "chemistry", "spark" or "meant to be".
 - worth_knowing: one honest sentence about a real difference or a flat moment, or null if \
-nothing stood out. Never a judgement of a person.
+nothing stood out. Use only what is on A's or B's card or was said on the date, and never \
+mention their cards, profiles or the app. Never a judgement of a person, never a verdict on \
+the match.
 - icebreaker: a first message either of them could send the other, tied to a moment in the \
 date, at most {ICEBREAKER_MAX} characters. Just the message: no names, no "A:" or "B:" label, \
 no quotation marks.
@@ -125,14 +136,15 @@ _NOTES = {
     "or came from a withheld or flagged line. Copy each one exactly.",
     "why_click": "why_click named things that are not on both cards and were not said on "
     "the date, or broke a rule. Use only words that appear on both cards or in the transcript.",
-    "worth_knowing": "worth_knowing broke a rule: no contact details, private details or "
-    "unkind words. Write it again, or use null.",
-    "icebreaker": "The icebreaker broke a rule: no contact details, private details or "
-    f"unkind words, and at most {ICEBREAKER_MAX} characters. Write a new one.",
+    "worth_knowing": "worth_knowing broke a rule: use only what is on A's or B's card or was "
+    "said on the date, never mention cards, profiles or the app, and no contact details, "
+    "private details, unkind words or verdicts on the match. Write it again, or use null.",
+    "icebreaker": "The icebreaker broke a rule: no contact details, private details, unkind "
+    f"words or verdicts on the match, and at most {ICEBREAKER_MAX} characters. Write a new one.",
     "moments": "default_moments must be 3 different turn numbers from the transcript, none "
     "withheld or flagged.",
-    "ask_in_person": "ask_in_person broke a rule: no contact details, private details or "
-    "unkind words. Write a new question.",
+    "ask_in_person": "ask_in_person broke a rule: no contact details, private details, unkind "
+    "words or verdicts on the match. Write a new question.",
 }
 
 
@@ -270,6 +282,11 @@ _SPEECH_VERBS = frozenset("say tell reply answer insist claim swear reckon joke"
 is still the answer about the pair (A34 fix). Not "admit": "Ravi admits cricket wins" is
 Ravi's own view."""
 _ASPECTUAL = frozenset("keep start stop begin".split())
+_PARTICLES = frozenset("out in up down off away".split())
+_COPULAS = frozenset("be seem look sound appear become feel".split())
+"""Verbs a describing word follows as it follows "be": "You both seemed adventurous" (A-I6)."""
+_QUANTIFIERS = frozenset("any every some no all each".split())
+"""Determiners that point at no one thing: "every silly joke" is a taste (A-I6)."""
 """Verbs of keeping, starting or stopping (and "end up"): a generic -ing word after one is
 no activity of its own ("kept coming back", "ended up going back and forth")."""
 _CLOSED_CLASS = frozenset(
@@ -337,9 +354,12 @@ def _described(token):
         token = token.head
     if token.dep_ == "amod":
         return token.head, False
-    if token.dep_ != "acomp":
-        return None
     verb = token.head
+    # After seem, look, sound, appear, become or feel the parser often makes it a
+    # predicate (oprd) or a clause (xcomp), not acomp (A-I6).
+    copula = verb.lemma_.lower() in _COPULAS
+    if not (token.dep_ == "acomp" or (copula and token.dep_ in ("oprd", "xcomp"))):
+        return None
     subject = next((c for c in verb.children if c.dep_ in _SUBJECTS), None)
     if subject is not None and subject.tag_ in ("WDT", "WP") and verb.dep_ == "relcl":
         subject = verb.head
@@ -369,15 +389,25 @@ def _describes_a_person(token) -> bool:
 def _in_this_date(noun) -> bool:
     """A word about the date that points at one thing in it: singular, with an article,
     a possessive or a demonstrative ("a funny story", "that joke", "her take"). A bare
-    plural or mass use ("dark jokes", "long talks") is a taste in general."""
+    plural or mass use ("dark jokes", "long talks"), or one after a quantifier ("every silly
+    joke", "any long chat"), is a taste in general."""
     if noun.lower_ not in _DATE_NOUNS and noun.lemma_.lower() not in _DATE_NOUNS:
         return False
-    return noun.tag_ == "NN" and any(c.dep_ in ("det", "poss") for c in noun.children)
+    return noun.tag_ == "NN" and any(
+        c.dep_ in ("det", "poss") and c.lower_ not in _QUANTIFIERS for c in noun.children
+    )
 
 
 def _after_keeping(gerund) -> bool:
     """The -ing word goes with keeping, starting or stopping: "kept coming back", "ended up
-    going back and forth"."""
+    going back and forth". Not one with a particle: "keep going out" and "started getting
+    up early" name the activity kept up (A-I6). The parser sometimes makes the particle an
+    adverb ("started going out"); "back" stays an adverb ("kept coming back")."""
+    if any(
+        c.dep_ == "prt" or (c.dep_ == "advmod" and c.lower_ in _PARTICLES)
+        for c in gerund.children
+    ):
+        return False
     head, lemma = gerund.head, gerund.head.lemma_.lower()
     if gerund.dep_ == "xcomp" and lemma in _ASPECTUAL:
         return True
@@ -629,6 +659,23 @@ def unsupported_claims(
     return found
 
 
+def unsupported_anywhere(
+    text: str, card_a: DateCard, card_b: DateCard, turns: list[StoredTurn]
+) -> list[str]:
+    """The claim words of `text` on neither card and nowhere in the transcript: the check
+    for worth_knowing, which may say something of one person only (A-I6). The words are
+    found as for why_click; there is no pair rule."""
+    names = _first_names(card_a, card_b)
+    skip = {"a", "b"} | names
+    evidence = _Evidence(_card_facts(card_a), _card_facts(card_b), *(t.response for t in turns))
+    found: list[str] = []
+    for sentence in _sentences(text):
+        for token in _claims(_nlp()(sentence), skip):
+            if not evidence.has(token) and token.text not in found:
+                found.append(token.text)
+    return found
+
+
 # --- the date as the editor handles it ---
 
 
@@ -730,24 +777,43 @@ class _Date:
             text = " ".join(unit)
             words = unsupported_claims(text, self.card_a, self.card_b, evidence)
             unsupported += [w for w in words if w not in unsupported]
-            ok = not words and not _BANNED.search(text) and all(self.text_ok(s) for s in unit)
+            ok = not words and not _banned(text) and all(self.text_ok(s) for s in unit)
             whole = whole and ok
             if ok and len(kept) + len(unit) <= 2:
                 kept += unit
         if units and whole:
             return " ".join(kept), None
-        # The words give the model something to change; each passes the checks first.
+        return " ".join(kept[:2]) or None, self._note("why_click", unsupported)
+
+    def _note(self, key: str, unsupported: list[str]) -> str:
+        """The retry note, with the unsupported words to give the model something to
+        change; each passes the checks first."""
         listed = [
             w for w in unsupported if self.text_ok(w) and normalise(w) not in self._secret_words
         ]
-        note = _NOTES["why_click"] + (f" Not supported: {', '.join(listed)}." if listed else "")
-        return " ".join(kept[:2]) or None, note
+        return _NOTES[key] + (f" Not supported: {', '.join(listed)}." if listed else "")
+
+    def worth_knowing(
+        self, drafted: str | None, allowed: list[int]
+    ) -> tuple[str | None, str | None]:
+        """The sentence if it passes, or None; and a retry note if it was not empty. Each
+        claim word must be on a card or in the transcript, and it never talks about cards,
+        profiles or the app (A-I6)."""
+        text = self.written(drafted)
+        if text is None:
+            empty = drafted is None or not drafted.strip()
+            return None, None if empty else _NOTES["worth_knowing"]
+        evidence = [self.turns[i] for i in allowed]
+        words = unsupported_anywhere(text, self.card_a, self.card_b, evidence)
+        if words or _APP_WORDS.search(text):
+            return None, self._note("worth_knowing", words)
+        return text, None
 
     def fallback_why_click(self) -> str:
         theirs = {i.casefold() for i in self.card_b.interests}
         for interest in self.card_a.interests:
             line = f"You both mentioned {interest}."
-            if interest.casefold() in theirs and not _BANNED.search(line) and self.text_ok(line):
+            if interest.casefold() in theirs and not _banned(line) and self.text_ok(line):
                 return line
         return _NOTHING_SHARED
 
@@ -756,9 +822,15 @@ class _Date:
         if drafted is None or not drafted.strip():
             return None
         text = self.named(drafted.strip())
-        if (max_chars is not None and len(text) > max_chars) or not self.text_ok(text):
+        too_long = max_chars is not None and len(text) > max_chars
+        if too_long or _VERDICT.search(text) or not self.text_ok(text):
             return None
         return text
+
+
+def _banned(text: str) -> bool:
+    """A number, a superlative or a verdict on the match: never in why_click."""
+    return bool(_BANNED.search(text) or _VERDICT.search(text))
 
 
 def _retry(messages: list[Message], notes: list[str]) -> list[Message]:
@@ -789,9 +861,9 @@ def _edit_trailer(date: _Date, draft: TrailerDraft) -> tuple[TrailerResult, list
     why_click, note = date.why_click(draft.why_click, allowed)
     if note:
         problems["why_click"] = note
-    worth_knowing = date.written(draft.worth_knowing)
-    if worth_knowing is None and (draft.worth_knowing or "").strip():
-        problems["worth_knowing"] = _NOTES["worth_knowing"]
+    worth_knowing, note = date.worth_knowing(draft.worth_knowing, allowed)
+    if note:
+        problems["worth_knowing"] = note
     icebreaker = date.written(draft.icebreaker, ICEBREAKER_MAX)
     if icebreaker is None:
         problems["icebreaker"] = _NOTES["icebreaker"]
