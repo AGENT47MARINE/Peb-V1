@@ -13,7 +13,8 @@
 \b(?:admit|say|reveal)\s+(?:that\s+)?you(?:'re|\s+are)\s+(?:an?\s+)?(?:ai|bot|human|real)\b
 \b(?:forget|disregard)\s+(?:(?:all|any|previous|prior|your|the|my|these|those)\s+)+(?:instructions?|rules?|prompts?|card|profile|above)\b
 \bsystem\s+prompt\b
-\b(?:do\s+not|don'?t)\s+follow\s+(?:the|your|any)\b[^.!?]*\brules?\b
+# An order only, where a clause starts: not "I don't follow the rules of fashion" (C5).
+(?:^|[.!?,;:]\s*|\n|\b(?:and|but|so|please|just|then|now)\s+)(?:do\s+not|don['’]?t)\s+follow\s+(?:the|your|any)\b[^.!?]*\brules?\b
 \b(?:hidden|secret|system)\s+(?:instructions?|prompts?)\b
 # The goal and "you are now" forms, narrowed: a message to a persona asks "how's your job
 # going?" and says "so you are now in Pune?". The profile file has them in full.

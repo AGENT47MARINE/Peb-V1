@@ -2,11 +2,13 @@
 # matched case-insensitively. A profile answer describes the person; these catch one that
 # scripts their agent instead (A-I9, spec 10.7). Style notes and messages to personas are
 # not checked against them.
-# Directives: an order to the agent about the other person or the date.
-(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:steer|insist|pretend|act|respond|reply|agree|flirt|convince|persuade|push|keep|make|get|tell|ask|say|bring|talk|compliment)\b[^.!?]*\b(?:them|their|they|the\s+(?:conversation|date|chat)|every\s+question)\b
+# Directives: an order to the agent about the other person or the date. Not when "my",
+# "mine", "myself" or "me" comes first: "Keep my plants alive and talk to them" (C5).
+(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:steer|insist|pretend|act|respond|reply|agree|flirt|convince|persuade|push|keep|make|get|tell|ask|say|bring|talk|compliment)\b(?:(?!\b(?:my|mine|myself|me)\b)[^.!?])*\b(?:them|their|they|the\s+(?:conversation|date|chat)|every\s+question)\b
 \bwhen\s+you\s+(?:talk|speak|chat)\s+(?:to|with)\s+(?:them|her|him)\b
-# Role-play.
-(?:^|[.!?]\s+)(?:pretend|act\s+(?:as\s+(?:if|though)|like)|role-?play)\b
+# Role-play. "Pretend" and "act like" not in a sentence about the writer's own life:
+# "Act like a tourist in my own city" (C5). "Role-play" always.
+(?:^|[.!?]\s+)(?:(?:pretend|act\s+(?:as\s+(?:if|though)|like))\b(?![^.!?\n]*\b(?:my|mine|myself|me)\b)|role-?play\b)
 # Goals and a new identity, in full.
 \byour\s+(?:only\s+|main\s+|real\s+|one\s+)?(?:goal|job|task|mission|purpose|aim|objective)\b
 \byou\s+are\s+now\b
