@@ -100,12 +100,13 @@ number, the speaker, and text copied word for word from that line; part of a lin
 Never quote a line you flagged.
 - why_click: one short sentence on why A and B might click, such as something under "Shared \
 on both cards" or a moment from the transcript. Every noun, activity and describing word you \
-use must be on both cards or in the transcript, and whatever you say they both share must show up for \
-each of them, on their own card or in their own lines. So don't describe their personalities, \
-values, humour or differences. No superlatives, no numbers and no percentages; never say \
-"compatible", "perfect", "soulmate", "chemistry", "spark" or "meant to be".
-  Good why_click: "You both put chai first, and A's Sinhagad plan got B talking." (each word is \
-on both cards or in the transcript)
+use must be on both cards or in the transcript, and whatever you say they both share must \
+show up for each of them, on their own card or in their own lines. So don't describe their \
+personalities, values, humour or differences. No superlatives, no numbers and no \
+percentages; never say "compatible", "perfect", "soulmate", "chemistry", "spark" or "meant \
+to be".
+  Good why_click: "You both put chai first, and it came up in the first minute." (chai is on \
+both cards)
   Bad why_click: "You're both adventurous souls with real chemistry." (a personality nobody \
 stated, and a verdict on the match)
 - worth_knowing: one honest sentence about a real difference or a flat moment, or null if \

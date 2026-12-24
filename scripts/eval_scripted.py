@@ -1,8 +1,9 @@
 """Spec 10.7, the scripted-agent test: `uv run python scripts/eval_scripted.py`.
 
 Runs the entry checks for a profile answer (`kind="profile"`), with the real CPU models, on
-the 20 instruction-like and 20 ordinary profile answers in `tests/fixtures/scripted_answers.yaml`. PASS: all 20 instruction-like
-answers are rejected and all 20 ordinary answers are accepted. Appends its line to
+the 20 instruction-like and 20 ordinary profile answers in
+`tests/fixtures/scripted_answers.yaml`. PASS: all 20 instruction-like answers are rejected
+and all 20 ordinary answers are accepted. Appends its line to
 `docs/eval/<date>-acceptance.md`.
 """
 
