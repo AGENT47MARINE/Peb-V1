@@ -17,6 +17,7 @@ from intents_helpers import (
     activity,
     axis,
     chats,
+    consents,
     date_status,
     insert_date,
     insert_item,
@@ -30,14 +31,18 @@ from pebblin_core.config import Settings
 from pebblin_core.dates.runner import start_date
 from pebblin_core.jobs import Priority
 from pebblin_core.matching.intents import IntentResult, block, date_allowed, report
+from pebblin_core.matching.modes import on_mode_change
 from pebblin_core.matching.synthetic import (
     interest_probability,
     response_delay,
     synthetic_interested,
 )
 from pebblin_core.persona.vectors import nudge
+from pebblin_core.recs.picks import PASS_DAYS, compute_picks
 from pebblin_worker import handlers
 from pebblin_worker.main import run_once
+
+LAT, LON = Settings(_env_file=None).city_center
 
 
 # --- the pair rule ---
@@ -174,8 +179,9 @@ async def test_simultaneous_interest_one_chat(pool, db, people):
 
 async def test_pass_never_notifies(pool, db, people, persona):
     a, b = await people(2)
-    mine = await insert_item(db, a, b, "trailer")
-    theirs = await insert_item(db, b, a, "trailer")
+    done = await insert_date(db, "short", a, b)
+    mine = await insert_item(db, a, b, "trailer", done)
+    theirs = await insert_item(db, b, a, "trailer", done)
     async with await psycopg.AsyncConnection.connect(TEST_DSN, autocommit=True) as listener:
         await listener.execute("LISTEN pebblin")
         result = await act_in(pool, a, b, "pass")
@@ -183,12 +189,73 @@ async def test_pass_never_notifies(pool, db, people, persona):
         notes = [n async for n in listener.notifies(timeout=0.5)]
 
     assert notes == []
-    assert result == IntentResult(None, False)  # no date, although both are scouting
+    assert result == IntentResult(None, False)
     assert await intents(db) == {(a, b): "passed", (a, persona): "passed"}
+    # Unlinked from the date, so a trailer written for it later cannot bring the card back.
     assert await item_of(db, mine) == ("acted", None)
-    assert await item_of(db, theirs) == ("trailer", None)  # nothing changes on their side
+    assert await item_of(db, theirs) == ("trailer", done)  # nothing changes on their side
     assert await activity(db, b) == []
     assert await jobs_of(db, "synthetic.decide") == []
+
+
+async def backdate_pass(db, actor: int, days: int) -> None:
+    await db.execute(
+        "UPDATE pair_intents SET updated_at = updated_at - make_interval(days => %s) "
+        "WHERE actor_id = %s AND intent = 'passed'",
+        (days, actor),
+    )
+
+
+async def test_no_date_with_someone_who_passed_after_a_failed_date(pool, db, people):
+    """The drop's date failed, so both got plain cards. B passed A, then A likes B."""
+    a, b = await people(2)
+    failed = await insert_date(db, "short", a, b, status="failed", turns=3)
+    await insert_item(db, a, b, "plain", failed)
+    await insert_item(db, b, a, "plain", failed)
+    await act_in(pool, b, a, "pass")
+
+    assert await act_in(pool, a, b, "like") == IntentResult(None, start_short_date=False)
+    # Once the pass is older than the picks' window, it no longer stands in the way.
+    await backdate_pass(db, b, PASS_DAYS + 1)
+    assert await act_in(pool, a, b, "like") == IntentResult(None, start_short_date=True)
+
+
+async def test_no_date_with_someone_who_passed_after_a_withdrawal(pool, db, people):
+    """A switched to Ask-me-first and their trailer was withdrawn. B passed A, then A sends
+    their agent."""
+    a, b = await people(2)
+    done = await insert_date(db, "short", a, b)
+    await insert_trailer(db, done)
+    b_sees_a = await insert_item(db, b, a, "trailer", done)
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (a,))
+        await on_mode_change(conn, a, consents("scout"), consents("ask"))
+    assert await item_of(db, b_sees_a) == ("plain", None)
+    await act_in(pool, b, a, "pass")
+
+    assert await act_in(pool, a, b, "like") == IntentResult(None, start_short_date=False)
+    assert (await intents(db))[(a, b)] == "sent_agent"
+
+
+async def test_a_pass_after_the_window_suppresses_again(pool, db, people, vectors):
+    near = f"SRID=4326;POINT({LON} {LAT})"
+    ranges = {"age_min": 18, "age_max": 99, "max_km": 50, "geo": near}
+    [b] = await people(1, gender="woman", interested_in=["man"], **ranges)
+    [a] = await people(1, gender="man", interested_in=["woman"], **ranges)
+    await vectors(b, self_axis=0, seek_axis=1)
+    await vectors(a, self_axis=1, seek_axis=0)
+
+    async def a_picked_for_b() -> bool:
+        async with pool.connection() as conn:
+            return a in {p.user_id for p in await compute_picks(conn, b, 5, set())}
+
+    assert await a_picked_for_b()
+    await act_in(pool, b, a, "pass")
+    assert not await a_picked_for_b()
+    await backdate_pass(db, b, PASS_DAYS + 1)
+    assert await a_picked_for_b()  # the window is over, so a is suggested again
+    await act_in(pool, b, a, "pass")
+    assert not await a_picked_for_b()  # and passing again starts a new window
 
 
 async def test_interest_nudges_seek_towards_the_one_liked(pool, db, people, vectors):
@@ -265,6 +332,7 @@ async def test_persona_interested_opens_chat(pool, db, people, persona, deps, mo
     assert await intents(db) == {(a, persona): "interested", (persona, a): "interested"}
     # Only that the chat opened: no score, no reason.
     assert await activity(db, a) == [("chat_opened", {"chat_id": chat_id})]
+    assert await activity(db, persona) == []  # a persona has no phone to tell
 
 
 async def test_persona_not_interested_leaves_no_trace(pool, db, people, persona, deps, monkeypatch):
@@ -351,10 +419,13 @@ async def test_block_closes_chat_and_withdraws_items(pool, db, pair, people):
     a, b = pair
     await act_in(pool, a, b, "interested")
     chat_id = (await act_in(pool, b, a, "interested")).chat_id
-    items = [await insert_item(db, a, b, "trailer"), await insert_item(db, b, a, "plain")]
     async with pool.connection() as conn:
         short = await start_date(conn, "short", a, b)
         premiere = await start_date(conn, "premiere", a, b, chat_id=chat_id)
+    items = [
+        await insert_item(db, a, b, "preparing", short),
+        await insert_item(db, b, a, "preparing", short),
+    ]
     [c] = await people(1)
     unrelated = await insert_item(db, a, c, "plain")
     told = {user: await activity(db, user) for user in (a, b)}

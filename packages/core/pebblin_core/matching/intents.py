@@ -24,7 +24,7 @@ from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import AiMode
 from pebblin_core.matching.synthetic import response_delay, synthetic_interested
 from pebblin_core.persona.vectors import nudge
-from pebblin_core.recs.picks import harmonic
+from pebblin_core.recs.picks import PASS_DAYS, harmonic
 
 Action = Literal["like", "interested", "pass"]
 Intent = Literal["sent_agent", "interested", "passed"]
@@ -50,7 +50,8 @@ class IntentResult:
     chat_id: int | None
     """The pair's open chat, once both are interested."""
     start_short_date: bool
-    """The pair rule allows a short date and the pair has none: the caller starts it."""
+    """The pair rule allows a short date, the target has not passed on the actor within the
+    picks' window, and the pair has none: the caller starts it."""
 
 
 async def _lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
@@ -83,6 +84,16 @@ async def _intents(conn: AsyncConnection, a: int, b: int) -> tuple[Intent | None
     return by_actor.get(a), by_actor.get(b)
 
 
+async def _passed_recently(conn: AsyncConnection, actor: int, target: int) -> bool:
+    """`actor` passed on `target` within the window in which the picks keep them apart."""
+    cur = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM pair_intents WHERE actor_id = %s AND target_id = %s "
+        "AND intent = 'passed' AND updated_at > now() - make_interval(days => %s))",
+        (actor, target, PASS_DAYS),
+    )
+    return (await cur.fetchone())[0]
+
+
 def _intent_for(action: Action, mode: AiMode, current: Intent | None) -> Intent:
     """A Like is interest, except from an Ask-me-first user, for whom it sends their agent.
     It never takes back interest already shown."""
@@ -93,8 +104,11 @@ def _intent_for(action: Action, mode: AiMode, current: Intent | None) -> Intent:
     return "sent_agent"
 
 
-async def _open_chat(conn: AsyncConnection, a: int, b: int) -> tuple[int, bool]:
-    """(the pair's chat, whether it was opened just now). Call with the pair locked."""
+async def _open_chat(
+    conn: AsyncConnection, a: int, b: int, tell: list[int]
+) -> tuple[int, bool]:
+    """(the pair's chat, whether it was opened just now). A new chat is announced to the
+    users in `tell`. Call with the pair locked."""
     low, high = sorted((a, b))
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
@@ -123,7 +137,7 @@ async def _open_chat(conn: AsyncConnection, a: int, b: int) -> tuple[int, bool]:
         (row[0], icebreaker[0] if icebreaker else None),
     )
     (chat_id,) = await cur.fetchone()
-    for user_id in (a, b):
+    for user_id in tell:
         await push(conn, user_id, "chat_opened", {"chat_id": chat_id})
     return chat_id, True
 
@@ -164,15 +178,18 @@ async def act(
     *,
     settings: Settings | None = None,
 ) -> IntentResult:
-    """Record what `actor` decided about `target`. Repeating an action changes nothing.
+    """Record what `actor` decided about `target`. Repeating a like changes nothing.
 
-    - A pass is private: it marks the actor's open drop item acted and tells no one.
+    - A pass is private: it marks the actor's open drop item acted, unlinked from its date,
+      and tells no one. Each pass, repeated or not, starts the picks' window afresh.
     - When both are interested, the match and chat open once, with the icebreaker of their
-      short date's trailer if there is one, and both are told `chat_opened`.
+      short date's trailer if there is one, and both are told `chat_opened` (AI personas
+      have no phone, so they are not).
     - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
       who is not chatting with them yet is told `liked_you`.
     - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
       delay set by `settings.synthetic_mode`: one answer per like.
+    - No short date is offered with someone who passed on the actor within the window.
     - Nothing happens between people who blocked or unmatched each other.
     """
     if actor == target:
@@ -194,7 +211,8 @@ async def act(
 
         mine, theirs = await _intents(conn, actor, target)
         intent = _intent_for(action, my_mode, mine)
-        if intent != mine:
+        # A pass is always stamped: a pass made after the window must suppress again.
+        if intent != mine or intent == "passed":
             await cur.execute(
                 "INSERT INTO pair_intents (actor_id, target_id, intent) VALUES (%s, %s, %s) "
                 "ON CONFLICT (actor_id, target_id) "
@@ -202,8 +220,9 @@ async def act(
                 (actor, target, intent),
             )
         if intent == "passed":
+            # Unlinked, so a trailer written for the date later cannot bring the card back.
             await cur.execute(
-                "UPDATE drop_items SET status = 'acted' "
+                "UPDATE drop_items SET status = 'acted', date_id = NULL "
                 "WHERE user_id = %s AND target_id = %s AND status = ANY(%s)",
                 (actor, target, OPEN_ITEMS),
             )
@@ -211,7 +230,8 @@ async def act(
 
         chat_id = None
         if intent == "interested" and theirs == "interested":
-            chat_id, _ = await _open_chat(conn, actor, target)
+            real = [uid for uid in (actor, target) if not users[uid][1]]
+            chat_id, _ = await _open_chat(conn, actor, target, real)
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
             if chat_id is None and not target_synthetic:
@@ -226,8 +246,12 @@ async def act(
                 run_after=datetime.now(UTC) + response_delay(mode, _rng),
                 dedupe_key=f"synth:{target}:{actor}",
             )
-        allowed = date_allowed(my_mode, their_mode, True, theirs in LIKES)
-        return IntentResult(chat_id, allowed and not await _has_short_date(conn, actor, target))
+        start = (
+            date_allowed(my_mode, their_mode, True, theirs in LIKES)
+            and not await _passed_recently(conn, target, actor)
+            and not await _has_short_date(conn, actor, target)
+        )
+        return IntentResult(chat_id, start)
 
 
 async def _pair_score(conn: AsyncConnection, a: int, b: int) -> float:
@@ -283,22 +307,25 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
             "INSERT INTO blocks (blocker_id, blocked_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             (blocker, blocked),
         )
-        await cur.execute(
-            "UPDATE chats SET status = 'closed' WHERE status = 'open' AND match_id IN "
-            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR})",
-            pair,
-        )
-        await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn' "
-            f"WHERE (user_id, target_id) IN {_PAIR} AND status = ANY(%(open)s)",
-            {**pair, "open": OPEN_ITEMS},
-        )
+        # Dates before drop items: the order the runner and a mode change lock them in,
+        # so a block during a mode switch cannot deadlock.
         await cur.execute(
             f"SELECT id FROM dates WHERE (user_a, user_b) IN {_PAIR} AND status = ANY(%(live)s)",
             {**pair, "live": list(LIVE)},
         )
         for (date_id,) in await cur.fetchall():
             await abort_date(conn, date_id)
+        await cur.execute(
+            "UPDATE chats SET status = 'closed' WHERE status = 'open' AND match_id IN "
+            f"(SELECT id FROM matches WHERE (user_a, user_b) IN {_PAIR})",
+            pair,
+        )
+        # Unlinked, so a trailer written for a date later cannot bring a card back.
+        await cur.execute(
+            "UPDATE drop_items SET status = 'withdrawn', date_id = NULL "
+            f"WHERE (user_id, target_id) IN {_PAIR} AND status = ANY(%(open)s)",
+            {**pair, "open": OPEN_ITEMS},
+        )
 
 
 # What a reporter may report: something of each kind that they were shown.
