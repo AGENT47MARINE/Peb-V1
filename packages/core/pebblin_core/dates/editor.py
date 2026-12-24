@@ -44,8 +44,18 @@ _VERDICT = re.compile(
     re.IGNORECASE,
 )
 """A verdict on the match: never in any editor text (A-I6)."""
-_APP_WORDS = re.compile(r"\b(?:cards?|profiles?|apps?)\b|\bmentioned\s+on\b", re.IGNORECASE)
-"""worth_knowing is about the date, never about what the app shows (A-I6)."""
+_APP_WORDS = re.compile(
+    r"\b(?:their|his|her|the|your|my|both)\s+(?:date\s+)?cards?\b"
+    r"|\b\w+['’]s\s+(?:date\s+)?cards?\b"  # "Meera's card"
+    r"|\bprofiles?\b"
+    r"|\bthe\s+app\b"
+    r"|\bmentioned\s+on\b"
+    r"|\bon\s+(?:the\s+)?cards?\b",
+    re.IGNORECASE,
+)
+"""worth_knowing is about the date, never about what the app shows (A-I6): talk of the
+card, the profile or the app is refused, but not the words as ordinary words, so "card
+games" and "an app developer" pass (FW-A concern 5)."""
 
 
 # --- model output ---

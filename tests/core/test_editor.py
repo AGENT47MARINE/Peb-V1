@@ -996,6 +996,54 @@ async def test_worth_knowing_never_talks_about_cards_profiles_or_the_app(worth):
     assert r.trailer.worth_knowing is None
 
 
+# Cards that hold "card games", "app developer" and "profile", so the claim check passes
+# those words and only the banned wording decides.
+A_games = A_chai.model_copy(
+    update={"interests": ["chai", "card games"], "topics": {"work": "I'm an app developer"}}
+)
+B_profile = B_chai.model_copy(
+    update={"hot_takes": ["Pineapple belongs on pizza", "Keep a low profile"]}
+)
+
+
+@pytest.mark.parametrize(
+    "worth,named",
+    [
+        (
+            "A loves card games, while B would rather watch cricket.",
+            "Asha loves card games, while Ravi would rather watch cricket.",
+        ),
+        (
+            "A is an app developer, and B would rather watch cricket.",
+            "Asha is an app developer, and Ravi would rather watch cricket.",
+        ),
+    ],
+)
+async def test_worth_knowing_may_use_card_and_app_as_ordinary_words(worth, named):
+    """Only talk of the card, the profile or the app is refused, not the words themselves
+    (FW-A concern 5)."""
+    llm = fake([trailer(worth=worth)])
+    r = await make_trailer(llm, a=A_games, b=B_profile)
+    assert len(llm.calls) == 1
+    assert r.trailer.worth_knowing == named
+
+
+@pytest.mark.parametrize(
+    "worth",
+    [
+        "Cricket is not mentioned on A's card.",
+        "Their profile says B likes cricket.",
+        "Card games are on A's card, not B's.",
+        "Card games are on the card for A.",
+    ],
+)
+async def test_worth_knowing_talk_of_the_card_or_profile_is_refused(worth):
+    llm = fake([trailer(worth=worth)] * 2)
+    r = await make_trailer(llm, a=A_games, b=B_profile)
+    assert len(llm.calls) == 2
+    assert r.trailer.worth_knowing is None
+
+
 @pytest.mark.parametrize(
     "verdict",
     [
