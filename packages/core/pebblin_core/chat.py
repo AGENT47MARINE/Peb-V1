@@ -72,6 +72,14 @@ _OFFER = (
 # What makes an outing at a time a plan with them, not a habit or a question about their day.
 _CUE = rf"(?:{_OFFER}|we|with\s+me|you\s+and\s+me)"
 _GO = r"(?:grab|get|go\s+for|have)"
+# "Nice to meet you" is a greeting, even with a day after it: "It was lovely to meet you on
+# Sunday". Any other "to meet (you)" before a time or place is a plan: "Can't wait to meet you
+# on Sunday", "free to meet at 6". "So nice" is caught by "nice".
+_GREETED = "".join(
+    rf"(?<!\b{word}\sto\s)" for word in ("nice", "lovely", "great", "good", "pleased")
+)
+# "meet", unless it is the "meet you" of a greeting.
+_MEET = rf"(?:{_GREETED}|(?!meet\s+you\b))meet"
 OFF_APP = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -82,7 +90,7 @@ OFF_APP = [
         # Plans to meet
         r"\bmeet\s+me\b",
         # "Nice to meet you" and "meet you at last" are greetings, not plans.
-        rf"\b(?:(?<!\bto\s)meet|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
+        rf"\b(?:{_MEET}|see\s+you)\s+(?:up\s+|you\s+)?(?:there\s+)?"
         rf"(?:at(?!\s+last\b)|{_WHEN}|{_DAY}|(?:on\s+)?the\s+weekend)\b",
         r"\b(?:meet|hang\s+out|catch\s+up)\s+(?:up\s+)?(?:in\s+person|irl|offline|for\s+real)\b",
         r"\b(?:let'?s|we\s+should|we\s+could|shall\s+we|want\s+to|wanna)\s+(?:meet|hang\s+out)\b",

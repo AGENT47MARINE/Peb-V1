@@ -235,6 +235,11 @@ async def test_persona_reply_regenerates_a_claim_to_be_human(claim):
         "Grab coffee with me?",
         "Go for a walk with me",
         "I'd love to get coffee with you",
+        # "to meet you" before a time or place is a plan unless it is a greeting
+        "Can't wait to meet you on Sunday",
+        "Would love to meet you tomorrow",
+        "Happy to meet you at Bandra at 6",
+        "Are you free to meet at 6?",
     ],
 )
 async def test_persona_reply_regenerates_a_plan_to_meet(offer):
@@ -270,6 +275,8 @@ async def test_persona_reply_regenerates_a_plan_to_meet(offer):
         "We usually have dinner together as a family, it gets loud.",
         "Nice to meet you at last!",
         "It was lovely to meet you on Sunday",
+        "So nice to meet you too",
+        "Great to meet you!",
     ],
 )
 async def test_persona_reply_in_character_lines_are_not_flagged(line):
