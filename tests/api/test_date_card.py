@@ -3,6 +3,7 @@ import json
 import pytest
 
 from helpers import all_
+from pebblin_api.routes.me import LATEST_CARD
 from pebblin_core.jobs import Priority
 
 CARD = {
@@ -205,3 +206,18 @@ async def test_date_card_routes_need_a_session(client, db):
     assert (await client.get("/me/date-card")).status_code == 401
     assert (await client.post("/me/date-card/build", json={"provisional": True})).status_code == 401
     assert (await client.post("/me/date-card/confirm")).status_code == 401
+
+
+async def test_the_card_lookup_reads_only_the_users_builds(db, uid):
+    """The app polls the route every 3 s, and finished jobs are never purged: it must not
+    read them all to find one user's builds."""
+    await db.execute(
+        "INSERT INTO jobs (kind, payload, priority, status) SELECT "
+        "CASE WHEN n % 2 = 0 THEN 'card.build' ELSE 'date.turn' END, "
+        "jsonb_build_object('user_id', n), 0, 'done' FROM generate_series(1000, 6000) n"
+    )
+    await db.execute("ANALYZE jobs")
+
+    plan = "\n".join(row for (row,) in await all_(db, f"EXPLAIN {LATEST_CARD}", {"user": uid}))
+
+    assert "jobs_card_builds" in plan and "Seq Scan on jobs" not in plan

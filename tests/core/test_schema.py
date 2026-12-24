@@ -38,6 +38,7 @@ async def test_migrate_idempotent(fresh_dsn):
         assert await migrate(conn) == [
             "0001_init.sql", "0002_birth_date.sql", "0003_premiere_retry.sql",
             "0004_premiere_finishes.sql", "0005_report_recap.sql",
+            "0006_card_builds_index.sql",
         ]
     # A new connection sees the first run only if it was committed.
     async with await psycopg.AsyncConnection.connect(fresh_dsn, autocommit=True) as conn:
