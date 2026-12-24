@@ -27,14 +27,24 @@ async def insert_message(db, chat_id: int, sender: int, body: str, *, is_ai: boo
     return message_id
 
 
-async def insert_premiere(db, chat_id: int, a: int, b: int, status: str = "running") -> str:
-    """A premiere date for the chat. Returns its scenario's title."""
+async def insert_premiere(
+    db, chat_id: int, a: int, b: int, status: str = "running", *, reviewed: bool = False
+) -> str:
+    """A premiere date for the chat, read by the editor if `reviewed`. Returns its
+    scenario's title."""
     spec = make_spec("premiere", Random(1), None, None)
-    await db.execute(
+    [(date_id,)] = await all_(
+        db,
         "INSERT INTO dates (kind, user_a, user_b, scenario_id, spec, status, chat_id) "
-        "VALUES ('premiere', %s, %s, %s, %s, %s, %s)",
+        "VALUES ('premiere', %s, %s, %s, %s, %s, %s) RETURNING id",
         (a, b, spec.scenario_id, Jsonb(spec.model_dump(mode="json")), status, chat_id),
     )
+    if reviewed:
+        await db.execute(
+            "INSERT INTO premiere_reviews (date_id, default_moments, ask_in_person, signals) "
+            "VALUES (%s, '{1,2,3}', 'Mountains or the sea?', '{}')",
+            (date_id,),
+        )
     return load_scenarios()[spec.scenario_id].title
 
 
@@ -119,7 +129,7 @@ async def test_chat_list_and_detail(
             "chat_id": with_ravi,
             "other": ravi_view,
             "last_message": {"id": hello, "sender": "them", "body": "Hello", "is_ai": False},
-            "premiere": {"date_id": date_id, "status": "running", "title": title},
+            "premiere": {"date_id": date_id, "status": "generating", "title": title},
         },
     ]
 
@@ -134,6 +144,37 @@ async def test_chat_list_and_detail(
     }
     response = await detail(client, token, with_meera)  # still readable, but ended
     assert response.json()["status"] == "closed"
+
+
+@pytest.mark.parametrize(
+    ("statuses", "reviewed", "shown"),
+    [
+        (["queued"], False, "generating"),
+        (["running"], False, "generating"),
+        (["done"], False, "generating"),  # until the editor has read it
+        (["done"], True, "ready"),
+        (["failed"], False, "unavailable"),
+        (["aborted"], False, "unavailable"),
+        (["failed", "running"], False, "generating"),  # the retry, the newest, is shown
+    ],
+)
+async def test_chat_list_shows_the_premiere_card_state(
+    client, db, token, tester_id, chat_partner, statuses, reviewed, shown
+):
+    """The card's state as the app shows it (`premiere.card_status`), never the raw one."""
+    chat = await open_chat(db, tester_id, chat_partner)
+    *older, newest = statuses
+    for status in older:
+        await insert_premiere(db, chat, tester_id, chat_partner, status)
+    title = await insert_premiere(db, chat, tester_id, chat_partner, newest, reviewed=reviewed)
+    [(newest_id,)] = await all_(db, "SELECT max(id) FROM dates")
+
+    response = await client.get("/chats", headers=auth(token))
+
+    assert response.status_code == 200
+    assert [c["premiere"] for c in response.json()] == [
+        {"date_id": newest_id, "status": shown, "title": title}
+    ]
 
 
 async def test_new_chat_without_messages_lists_first(

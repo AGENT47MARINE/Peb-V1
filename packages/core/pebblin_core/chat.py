@@ -10,7 +10,8 @@ the code that calls the model imports what it needs when it runs.
 
 `send_message`, `unmatch` and storing a reply each run in a transaction block: a savepoint
 when the caller already has a transaction open, else a transaction of their own that they
-commit. They lock the chat's row, so a chat's messages and its closing take turns.
+commit. They lock the chat's row, so a chat's messages and its closing take turns. `unmatch`
+takes the pair's lock before any row, as `block` does.
 """
 
 import logging
@@ -31,9 +32,11 @@ from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.guards.similarity import jaccard
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.locks import lock_pair
 from pebblin_core.matching.intents import OPEN_ITEMS
 from pebblin_core.persona.card import DateCard
 from pebblin_core.persona.store import never_share_for
+from pebblin_core.premiere import close_sessions
 
 if TYPE_CHECKING:
     from pebblin_core.dates.engine import Scorer
@@ -247,27 +250,27 @@ async def tell(conn: AsyncConnection, user_id: int, chat_id: int, message_id: in
 
 async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
     """End a match for good: the chat closes, any date between them that is still being made
-    (their premiere) stops, and their open drop items about each other are withdrawn. Raises
-    LookupError unless the user is in the chat. Nobody is told."""
+    (their premiere) stops, Watch together in the chat ends, and their open drop items about
+    each other are withdrawn. Raises LookupError unless the user is in the chat. Nobody is
+    told.
+
+    It takes the pair's lock first, as `act` and `block` do, so a premiere that a chat's
+    opening or the retry starts is either seen here and aborted, or finds the chat closed."""
+    cur = conn.cursor(row_factory=tuple_row)
     async with conn.transaction():
-        row = await _lock_chat(conn, chat_id)
-        if row is None or user_id not in row[1:]:
+        # A match's two people never change, so they can be read before the lock.
+        await cur.execute(
+            "SELECT m.user_a, m.user_b FROM chats c JOIN matches m ON m.id = c.match_id "
+            "WHERE c.id = %s",
+            (chat_id,),
+        )
+        row = await cur.fetchone()
+        if row is None or user_id not in row:
             raise LookupError(f"no chat {chat_id} for this user")
-        _, a, b = row
+        a, b = row
         pair = {"a": a, "b": b, "chat": chat_id, "open": OPEN_ITEMS, "live": list(LIVE)}
-        cur = conn.cursor(row_factory=tuple_row)
-        await cur.execute(
-            "UPDATE matches SET status = 'unmatched' "
-            "WHERE id = (SELECT match_id FROM chats WHERE id = %(chat)s)",
-            pair,
-        )
-        await cur.execute("UPDATE chats SET status = 'closed' WHERE id = %(chat)s", pair)
-        await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn' "
-            "WHERE (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
-            "AND status = ANY(%(open)s)",
-            pair,
-        )
+        await lock_pair(conn, a, b)
+        # Then dates, the chat, its sessions and drop items: the order `block` takes them in.
         await cur.execute(
             "SELECT id FROM dates WHERE (user_a, user_b) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
             "AND status = ANY(%(live)s)",
@@ -275,6 +278,19 @@ async def unmatch(conn: AsyncConnection, chat_id: int, user_id: int) -> None:
         )
         for (date_id,) in await cur.fetchall():
             await abort_date(conn, date_id)
+        await cur.execute("UPDATE chats SET status = 'closed' WHERE id = %(chat)s", pair)
+        await cur.execute(
+            "UPDATE matches SET status = 'unmatched' "
+            "WHERE id = (SELECT match_id FROM chats WHERE id = %(chat)s)",
+            pair,
+        )
+        await close_sessions(conn, chat_id)
+        await cur.execute(
+            "UPDATE drop_items SET status = 'withdrawn' "
+            "WHERE (user_id, target_id) IN ((%(a)s, %(b)s), (%(b)s, %(a)s)) "
+            "AND status = ANY(%(open)s)",
+            pair,
+        )
 
 
 # An AI persona's reply. Worker only: `persona_reply` calls the model.

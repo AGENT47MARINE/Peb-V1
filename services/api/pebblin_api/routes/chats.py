@@ -20,6 +20,7 @@ from pebblin_core.chat import MAX_BODY, ChatClosed, send_message, tell, tidy, un
 from pebblin_core.dates.scenarios import load_scenarios
 from pebblin_core.guards.entry import removal_notice
 from pebblin_core.photos.store import photo_url
+from pebblin_core.premiere import CardStatus, card_status
 
 router = APIRouter(prefix="/chats")
 
@@ -49,7 +50,9 @@ class MessageView(BaseModel):
 class Premiere(BaseModel):
     date_id: int
     """For `/premieres/{date_id}`."""
-    status: str
+    status: CardStatus
+    """The card's state: generating until the editor has read it, then ready, or
+    unavailable once it failed or was aborted."""
     title: str
 
 
@@ -133,15 +136,17 @@ async def chats(user: CurrentUser, conn: Conn) -> list[ChatSummary]:
     await cur.execute(
         f"""
         SELECT x.*, lm.id, lm.sender_id, lm.body, lm.is_ai, pr.status AS premiere_status,
-               pr.scenario_id, pr.id AS premiere_id
+               pr.scenario_id, pr.id AS premiere_id, pr.reviewed AS premiere_reviewed
         FROM ({_CHATS} AND c.status = 'open') x
         LEFT JOIN LATERAL (
             SELECT id, sender_id, body, is_ai, created_at FROM messages
             WHERE chat_id = x.chat_id ORDER BY id DESC LIMIT 1
         ) lm ON true
         LEFT JOIN LATERAL (
-            SELECT id, status, scenario_id FROM dates
-            WHERE kind = 'premiere' AND chat_id = x.chat_id ORDER BY id DESC LIMIT 1
+            SELECT d.id, d.status, d.scenario_id,
+                   EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id) AS reviewed
+            FROM dates d
+            WHERE d.kind = 'premiere' AND d.chat_id = x.chat_id ORDER BY d.id DESC LIMIT 1
         ) pr ON true
         ORDER BY coalesce(lm.created_at, x.matched_at) DESC, x.chat_id DESC
         """,
@@ -155,7 +160,8 @@ async def chats(user: CurrentUser, conn: Conn) -> list[ChatSummary]:
             last_message=_message(row, user.id) if row["id"] is not None else None,
             premiere=Premiere(
                 date_id=row["premiere_id"],
-                status=row["premiere_status"], title=scenarios[row["scenario_id"]].title
+                status=card_status(row["premiere_status"], row["premiere_reviewed"]),
+                title=scenarios[row["scenario_id"]].title,
             )
             if row["premiere_status"]
             else None,

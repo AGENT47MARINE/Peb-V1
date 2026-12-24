@@ -21,6 +21,7 @@ from pebblin_core.activity import push
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import LIVE, abort_date
 from pebblin_core.jobs import Priority, enqueue
+from pebblin_core.locks import lock_pair  # still importable from here
 from pebblin_core.matching.modes import AiMode
 from pebblin_core.matching.synthetic import response_delay, synthetic_interested
 from pebblin_core.persona.vectors import nudge
@@ -53,15 +54,6 @@ class IntentResult:
     start_short_date: bool
     """The pair rule allows a short date, the target has not passed on the actor within the
     picks' window, and the pair has none: the caller starts it."""
-
-
-async def lock_pair(conn: AsyncConnection, a: int, b: int) -> None:
-    """Make changes to one pair take turns until the transaction ends. Two people who tap
-    at the same instant then each see the other's intent, and one of them opens the chat."""
-    low, high = sorted((a, b))
-    await conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"pair:{low}:{high}",)
-    )
 
 
 async def pair_ended(conn: AsyncConnection, a: int, b: int) -> bool:
