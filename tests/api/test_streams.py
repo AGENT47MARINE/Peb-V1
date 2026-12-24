@@ -125,6 +125,48 @@ async def test_short_date_turns_wait_for_the_trailer(client, db, token, tester_i
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("ended", ["block", "blocked", "unmatch"])
+async def test_a_block_or_unmatch_ends_access_to_short_date_turns(
+    client, db, token, tester_id, make_users, ended
+):
+    """Final review C-I1: once the pair has blocked either way or unmatched, neither side
+    may read their short date's transcript, as a list or a stream."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, turns=6)
+    await db.execute("INSERT INTO trailers (date_id, content) VALUES (%s, '{}')", (date_id,))
+    if ended == "unmatch":
+        [(match_id,)] = await all_(
+            db, "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'unmatched') "
+            "RETURNING id", (min(other, tester_id), max(other, tester_id)),
+        )
+        await db.execute(
+            "INSERT INTO chats (match_id, status) VALUES (%s, 'closed')", (match_id,)
+        )
+    else:
+        blocker, blocked = (tester_id, other) if ended == "block" else (other, tester_id)
+        await db.execute(
+            "INSERT INTO blocks (blocker_id, blocked_id) VALUES (%s, %s)", (blocker, blocked)
+        )
+    for viewer in (token, await session_for(db, other)):
+        for path in ("turns", "stream"):
+            response = await client.get(f"/dates/{date_id}/{path}", headers=auth(viewer))
+            assert response.status_code == 404
+
+
+@pytest.mark.parametrize("status", ["aborted", "failed"])
+async def test_a_stopped_short_date_is_gone(client, db, token, tester_id, make_users, status):
+    """An aborted (withdrawn by a mode change, say) or failed short date answers 410, as a
+    stopped premiere does, rather than waiting on a trailer that will never come."""
+    [other] = await make_users(1)
+    date_id = await insert_date(db, "short", other, tester_id, status=status, turns=3)
+    if status == "aborted":
+        await db.execute("UPDATE dates SET end_reason = 'withdrawn' WHERE id = %s", (date_id,))
+        await db.execute("DELETE FROM date_turns WHERE date_id = %s", (date_id,))
+    for path in ("turns", "stream"):
+        response = await client.get(f"/dates/{date_id}/{path}", headers=auth(token))
+        assert response.status_code == 410
+
+
 async def test_only_a_done_date_releases_its_newest_line(client, db, token, tester_id, make_users):
     """The newest line is checked for injection by the next turn, or as the date ends. A date
     that stopped any other way never had it checked, so it stays hidden."""
