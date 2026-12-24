@@ -64,3 +64,45 @@ test('a refused stream is reported and not retried', () => {
   expect(onRefused).toHaveBeenCalled();
   expect(FakeXHR.all).toHaveLength(1);
 });
+
+const PING = 'event: ping\ndata: {}\n\n';
+
+test('pings keep the stream and are not turns', () => {
+  open();
+  for (let i = 0; i < 8; i++) {
+    jest.advanceTimersByTime(15_000);
+    lastStream().receive(PING);
+  }
+  expect(FakeXHR.all).toHaveLength(1);
+  expect(onTurn).not.toHaveBeenCalled();
+});
+
+test('40 s of silence reconnects from the last turn seen', () => {
+  open();
+  lastStream().receive(sseTurn(turn(0, 'a', 'Hi')));
+  jest.advanceTimersByTime(20_000);
+  lastStream().receive(PING);
+  jest.advanceTimersByTime(39_000);
+  expect(FakeXHR.all).toHaveLength(1);
+  jest.advanceTimersByTime(2_000);
+  expect(FakeXHR.all).toHaveLength(2);
+  expect(liveStreams()).toHaveLength(1);
+  expect(lastStream().url).toBe('http://localhost:8000/dates/7/stream?after=0');
+});
+
+test('no reconnect after the stream is closed', () => {
+  open();
+  stop();
+  jest.advanceTimersByTime(120_000);
+  expect(FakeXHR.all).toHaveLength(1);
+});
+
+test('a garbled event is ignored, and a garbled done still ends the stream', () => {
+  open();
+  expect(() => lastStream().receive('data: {"idx"\n\ndata: null\n\n')).not.toThrow();
+  lastStream().receive(sseTurn(turn(0, 'a', 'Hi')));
+  expect(onTurn).toHaveBeenCalledTimes(1);
+  lastStream().receive('event: done\ndata: {nope\n\n');
+  expect(onDone).toHaveBeenCalledWith('failed');
+  expect(liveStreams()).toHaveLength(0);
+});

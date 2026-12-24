@@ -3,6 +3,7 @@ import EventSource from 'react-native-sse';
 
 import { API_URL, api } from '../api/client';
 import { authStore } from '../auth/store';
+import { parse, SILENCE_MS } from './stream';
 
 const HEARTBEAT_MS = 30_000;
 const RETRY_MS = 5_000;
@@ -27,9 +28,20 @@ export function onActivity(listener: (event: ActivityEvent) => void): () => void
  * foreground. Returns a function that stops both.
  */
 export function startRealtime(): () => void {
-  let source: (EventSource & Internals) | null = null;
+  type Source = EventSource<'ping'> & Internals;
+  let source: Source | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let silent: ReturnType<typeof setTimeout> | undefined;
+
+  /** Called for each sign of life; after too long without one, connects again. */
+  function heard() {
+    clearTimeout(silent);
+    silent = setTimeout(() => {
+      disconnect();
+      connect();
+    }, SILENCE_MS);
+  }
 
   function connect() {
     const token = authStore.getState().token;
@@ -38,15 +50,18 @@ export function startRealtime(): () => void {
       lastEventOwner = token;
       lastEventId = null;
     }
-    const es = new EventSource(`${API_URL}/events`, {
+    const es = new EventSource<'ping'>(`${API_URL}/events`, {
       headers: { Authorization: `Bearer ${token}` },
-    }) as EventSource & Internals;
+    }) as Source;
     // The library sends Last-Event-ID from this field. Passing it as a header as well
     // would send it twice when the library reconnects by itself.
     es.lastEventId = lastEventId;
+    es.addEventListener('ping', heard);
     es.addEventListener('message', (event) => {
-      if (!event.data) return;
-      const activity = { id: event.lastEventId, data: JSON.parse(event.data) };
+      heard();
+      const data = event.data && parse(event.data);
+      if (!data) return;
+      const activity = { id: event.lastEventId, data };
       listeners.forEach((listener) => listener(activity));
     });
     // A clean end of stream is retried by the library. Errors are retried here.
@@ -59,10 +74,12 @@ export function startRealtime(): () => void {
       }
     });
     source = es;
+    heard();
   }
 
   function disconnect() {
     clearTimeout(retry);
+    clearTimeout(silent);
     if (!source) return;
     lastEventId = source.lastEventId;
     source.interval = 0; // or the library may still schedule its own reconnect

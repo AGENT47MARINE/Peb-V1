@@ -181,3 +181,55 @@ test('stop closes the stream and stops listening', () => {
   expect(post).toHaveBeenCalledTimes(1);
   expect(FakeXHR.all).toHaveLength(1);
 });
+
+const PING = 'event: ping\ndata: {}\n\n';
+
+test('pings keep the stream, and are not activity or a new event id', () => {
+  const seen: unknown[] = [];
+  const unsubscribe = onActivity((e) => seen.push(e));
+  start();
+  last().receive('id: 7\ndata: {"kind":"drop"}\n\n');
+  for (let i = 0; i < 8; i++) {
+    jest.advanceTimersByTime(15_000);
+    last().receive(PING);
+  }
+  expect(FakeXHR.all).toHaveLength(1);
+  expect(seen).toHaveLength(1);
+  unsubscribe();
+});
+
+test('40 s of silence reconnects with the last real event id', () => {
+  start();
+  last().receive(`id: 7\ndata: {}\n\n${PING}`);
+  jest.advanceTimersByTime(39_000);
+  expect(FakeXHR.all).toHaveLength(1);
+  jest.advanceTimersByTime(2_000);
+  expect(FakeXHR.all).toHaveLength(2);
+  expect(live()).toHaveLength(1);
+  expect(last().headers['Last-Event-ID']).toBe('7');
+  jest.advanceTimersByTime(41_000); // a connection that never answers is given up too
+  expect(FakeXHR.all).toHaveLength(3);
+  expect(live()).toHaveLength(1);
+});
+
+test('no watchdog reconnect in the background or after stop', () => {
+  start();
+  appState('background');
+  jest.advanceTimersByTime(120_000);
+  expect(FakeXHR.all).toHaveLength(1);
+  appState('active');
+  stop!();
+  stop = undefined;
+  jest.advanceTimersByTime(120_000);
+  expect(live()).toHaveLength(0);
+});
+
+test('a garbled event is ignored and the stream goes on', () => {
+  const seen: unknown[] = [];
+  const unsubscribe = onActivity((e) => seen.push(e));
+  start();
+  expect(() => last().receive('id: 1\ndata: {"kind"\n\nid: 2\ndata: null\n\n')).not.toThrow();
+  last().receive('id: 3\ndata: {}\n\n');
+  expect(seen).toEqual([{ id: '3', data: {} }]);
+  unsubscribe();
+});
