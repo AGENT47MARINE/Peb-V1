@@ -72,6 +72,7 @@ export default function Chat() {
   const last = useRef(0);
   // A closed or missing chat changes no more, so there is nothing left to ask for.
   const over = useRef(false);
+  const premiereOver = useRef(false); // the server does not know the premiere
   const lines = useRef<{ dateId: number; turns: Turn[] } | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const { busy, failure, submit } = useSubmit();
@@ -97,7 +98,7 @@ export default function Chat() {
   }, [id]);
 
   const loadPremiere = useCallback(async () => {
-    if (over.current) return;
+    if (over.current || premiereOver.current) return;
     try {
       const listed = (await getChats()).find((c) => c.chat_id === id)?.premiere;
       if (!listed || listed.status === 'unavailable') return setPremiere(null);
@@ -119,7 +120,10 @@ export default function Chat() {
       }
       setPremiere({ dateId, view, recap, turns });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 410) setPremiere(null);
+      premiereOver.current = error instanceof ApiError && error.status === 404;
+      if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
+        setPremiere(null);
+      }
       // Otherwise offline: the card stays as it was.
     }
   }, [id]);

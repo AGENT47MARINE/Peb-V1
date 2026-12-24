@@ -10,7 +10,7 @@ test('rejoin dedupes', () => {
   const s = createSync({ started_at: 0, server_now: 7_000, n: 12 }, () => clock);
   expect(s.take()).toEqual([0, 1, 2]);
   expect(s.take()).toEqual([]);
-  clock = 60_000; // away for a minute: the phone's clock is no guide, the server's is
+  clock = 7_000; // away for a while
   expect(s.onRejoin({ started_at: 0, server_now: 14_000, n: 12 })).toEqual([3, 4]);
   // A reply that is behind what was shown brings nothing back.
   expect(s.onRejoin({ started_at: 0, server_now: 10_500, n: 12 })).toEqual([]);
@@ -41,4 +41,17 @@ test('reads the server’s timestamps, microseconds and all', () => {
     () => 0,
   );
   expect(s.lineAt(0)).toBe(2);
+});
+
+test('a late reply does not move the clock back: the largest offset sample is kept', () => {
+  let clock = 0;
+  const at = (server_now: number) => ({ started_at: 0, server_now, n: 12, line_seconds: 1 });
+  const s = createSync(at(5_000), () => clock);
+  expect(s.take()).toHaveLength(6);
+  clock = 2_000; // the server is at 7 s; this reply left it 3 s ago
+  s.onRejoin(at(4_000));
+  expect(s.lineAt(2_000)).toBe(7);
+  s.onRejoin(at(7_500)); // a faster reply than the first corrects the clock forward
+  expect(s.lineAt(2_000)).toBe(7);
+  expect(s.lineAt(2_500)).toBe(8);
 });

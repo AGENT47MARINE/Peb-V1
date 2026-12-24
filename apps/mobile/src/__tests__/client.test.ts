@@ -88,3 +88,57 @@ test('unreadable secure storage still finishes loading, signed out', async () =>
   expect(authStore.getState().token).toBeNull();
   unsubscribe();
 });
+
+/** A server that never answers, and lets go only when the request is aborted. */
+function hang() {
+  const signals: AbortSignal[] = [];
+  fetchMock.mockImplementation(
+    ((_request: Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        signals.push(init!.signal!);
+        init!.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+      })) as (request: Request) => Promise<Response>,
+  );
+  return signals;
+}
+
+test('a request that gets no answer is given up after 15 s', async () => {
+  jest.useFakeTimers();
+  const signals = hang();
+  const failed = expect(api.GET('/me')).rejects.toThrow('aborted');
+  await jest.advanceTimersByTimeAsync(14_000);
+  expect(signals[0].aborted).toBe(false);
+  await jest.advanceTimersByTimeAsync(2_000);
+  await failed;
+  jest.useRealTimers();
+});
+
+test('a photo upload is given longer', async () => {
+  jest.useFakeTimers();
+  const signals = hang();
+  const failed = expect(
+    api.POST('/me/profile-photos', { body: { file: '' }, bodySerializer: () => new FormData() }),
+  ).rejects.toThrow('aborted');
+  await jest.advanceTimersByTimeAsync(59_000);
+  expect(signals[0].aborted).toBe(false);
+  await jest.advanceTimersByTimeAsync(2_000);
+  await failed;
+  jest.useRealTimers();
+});
+
+test.each([
+  [undefined, 1],
+  ['http://192.168.1.2:8000', 0],
+])('with EXPO_PUBLIC_API_URL %s, development warns %i time(s)', (url, times) => {
+  const before = process.env.EXPO_PUBLIC_API_URL;
+  if (url) process.env.EXPO_PUBLIC_API_URL = url;
+  else delete process.env.EXPO_PUBLIC_API_URL;
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.isolateModules(() => require('../api/client'));
+  expect(warn.mock.calls.filter(([m]) => String(m).includes('EXPO_PUBLIC_API_URL'))).toHaveLength(
+    times,
+  );
+  warn.mockRestore();
+  if (before === undefined) delete process.env.EXPO_PUBLIC_API_URL;
+  else process.env.EXPO_PUBLIC_API_URL = before;
+});

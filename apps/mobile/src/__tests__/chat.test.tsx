@@ -396,3 +396,15 @@ test('a persona preview line in the chat list can be reported without opening th
   });
   expect(screen).toHavePathname('/chats');
 });
+
+test('a premiere that is not found is not asked for again', async () => {
+  open({
+    'GET /chats': [200, [summary({ premiere: { date_id: 90, status: 'ready', title: 'x' } })]],
+    'GET /premieres/90': [404, {}],
+  });
+  await start();
+  await screen.findByText('Did the kite come down?');
+  await wait(60_000);
+  expect(requests().filter((r) => r === 'GET /premieres/90')).toHaveLength(1);
+  expect(screen.queryByText(/Your agents/)).toBeNull();
+});
