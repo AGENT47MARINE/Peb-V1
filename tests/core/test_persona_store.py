@@ -112,6 +112,9 @@ def test_a_short_or_hinglish_word_is_never_listed(word):
         ("asha_k99", "handle"), ("a.k", "handle"), ("k99", "handle"), ("kuch_bhi", "handle"),
         ("mera.naam", "handle"), ("9876543210", "phone"), ("Zorvathi", "person"),
         ("Ravi", "person"), ("Asha Rao", "person"),
+        # A short name or employer is a real value: the 3-letter rule is for misread
+        # contacts, not for names and organisations.
+        ("TCS", "org"), ("IBM", "org"), ("Rao", "person"),
     ],
 )
 def test_marked_spans_and_names_are_still_listed(text, kind):

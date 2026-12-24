@@ -57,18 +57,22 @@ async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
     return dict(await cur.fetchall())
 
 
+_NAME_KINDS = frozenset({"person", "org"})
+
+
 def _worth_listing(span: PiiSpan) -> bool:
     """False for a span that would withhold ordinary talk if it were listed (C4, D1): one
     common word ("love" of a misread "Insta: love it", "@love" too), one with no letters,
-    one under 3 characters, one of letters only and 3 letters or fewer ("Men" of "X-Men"),
-    or one Hinglish word ("kuch" of "insta: kuch bhi"). A phone number has no letters by
-    nature and is listed; so is a span with a digit, "_" or "." ("asha_k99", "k99")."""
+    one under 3 characters, a contact of letters only and 3 letters or fewer ("Men" of
+    "X-Men"), or one Hinglish word ("kuch" of "insta: kuch bhi"). A phone number has no
+    letters by nature and is listed; so is a span with a digit, "_" or "." ("asha_k99",
+    "k99"), and a short name or employer ("Rao", "TCS")."""
     text = span.text.strip()
     if len(text) < 3:
         return False
     if not any(c.isalpha() for c in text):
         return span.kind == "phone"
-    if text.isalpha() and len(text) <= 3:
+    if text.isalpha() and len(text) <= 3 and span.kind not in _NAME_KINDS:
         return False
     words = re.findall(r"[^\W_]+|_", text)
     return not (len(words) == 1 and (is_common(words[0]) or is_hinglish(words[0])))
