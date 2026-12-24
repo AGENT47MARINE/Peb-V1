@@ -42,6 +42,9 @@ ACCESS_CASES: list[AccessCase] = [
         body=[{"turn_idx": 0, "reason": "too_formal"}],
     ),
     AccessCase("DELETE", "/me/style-notes/{i}", "owned_style_note", scope="self"),
+    AccessCase("POST", "/drop/{item_id}", "owned_drop_item", body={"action": "pass"}),
+    # Only someone who has liked the caller: anyone else is a 404.
+    AccessCase("POST", "/likes-you/{user_id}", "liker", body={"action": "pass"}),
 ]
 
 

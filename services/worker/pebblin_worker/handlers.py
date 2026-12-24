@@ -4,6 +4,7 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
+from pebblin_core import drops
 from pebblin_core.activity import push
 from pebblin_core.config import Settings
 from pebblin_core.dates.editor import write_trailer
@@ -263,3 +265,18 @@ async def trailer_write(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["trailer.write"] = trailer_write
+
+
+# drop.prepare, drop.first (the ticks that queue them are in the scheduler)
+
+
+async def drop_prepare(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await drops.run_prepare(conn, job.payload, datetime.now(UTC))
+
+
+async def drop_first(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await drops.run_first_drop(conn, job.payload, datetime.now(UTC))
+
+
+HANDLERS["drop.prepare"] = drop_prepare
+HANDLERS["drop.first"] = drop_first

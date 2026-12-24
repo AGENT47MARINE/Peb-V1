@@ -31,5 +31,9 @@ class Settings(BaseSettings):
     premiere_line_seconds: float = 3.5
     invite_seconds: int = 60
     p50_turn_seconds: float = 5.6
+    # The first drop's estimate also counts the editor: its cold first call (the model swap)
+    # and one trailer per date, as Task 5's benchmark measured them.
+    trailer_seconds: float = 90.0
+    editor_swap_seconds: float = 115.0
     max_photo_bytes: int = MAX_PHOTO_BYTES  # per uploaded photo
     max_photo_pixels: int = MAX_PHOTO_PIXELS  # width times height
