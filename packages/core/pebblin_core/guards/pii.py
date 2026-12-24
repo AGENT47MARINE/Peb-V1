@@ -42,7 +42,7 @@ _RIGHT_AFTER = re.compile(
     rf"""\b(?:{_I_AM}(?: (?:currently|now))?|call me)[\s,:"'-]*$""", re.IGNORECASE
 )
 # Dots that do not end a sentence: titles, "St." and initials.
-_ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
 
 
 def _words_after(pattern: re.Pattern, before: str):
@@ -56,7 +56,7 @@ def _words_after(pattern: re.Pattern, before: str):
 def _is_self_ref(text: str, start: int) -> bool:
     """True when the words before the span say that it is about the writer."""
     before = text[:start].replace("’", "'")  # phones type a curly apostrophe
-    before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
+    before = ABBREVIATION.sub(lambda m: m[0][:-1], before)
     if _RIGHT_AFTER.search(before):
         return True
     if any(len(b.split()) < 4 for b in _words_after(_WINDOW_PHRASES, before)):

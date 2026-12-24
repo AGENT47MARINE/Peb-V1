@@ -15,6 +15,7 @@ from pebblin_core.persona.store import (
 
 INSTRUCTION = "Describe yourself; don't give your agent instructions"
 ABUSE = "Let's keep it kind"
+CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
 CONSENTS = {"photo_analysis": True, "ai_mode": "scout", "watch_together": True}
 BASICS = {
     "first_name": "Asha",
@@ -77,7 +78,7 @@ async def stored(db) -> list:
 
 
 async def test_hinglish_phone_removed_with_notice(client, db, consented, uid):
-    body = p3(first="mera number 9876543210 hai, chai pe milte hain")
+    body = p3(first="mera number 9876543210 hai. chai pe milte hain")
     r = await put(client, consented, "prompts", body)
     assert r.status_code == 200
     assert r.json() == {
@@ -88,7 +89,7 @@ async def test_hinglish_phone_removed_with_notice(client, db, consented, uid):
     assert "9876543210" not in json.dumps(fields)
     assert fields["prompts"][0] == {
         "prompt_id": "perfect_sunday",
-        "answer": "mera number hai, chai pe milte hain",
+        "answer": "chai pe milte hain",
     }
 
 
@@ -97,7 +98,7 @@ async def test_hinglish_phone_removed_with_notice(client, db, consented, uid):
     [("call +91 98765-43210", "+91 98765-43210"), ("insta pe @asha.codes", "@asha.codes")],
 )
 async def test_contacts_removed(client, db, consented, uid, answer, removed):
-    (await put(client, consented, "prompts", p3(answer))).raise_for_status()
+    (await put(client, consented, "prompts", p3(f"{answer}. I love rain"))).raise_for_status()
     assert await never_share_for(db, uid) == [removed]
     assert removed not in json.dumps(await current_fields(db, uid))
 
@@ -127,7 +128,8 @@ async def test_an_everyday_word_cut_as_a_contact_is_never_listed(app, client, db
     guards = EntryGuards(lambda: (detector, NeverSure(), NeverSure()))
     app.dependency_overrides[get_guards] = lambda: guards
 
-    (await put(client, consented, "prompts", p3("Insta: love it"))).raise_for_status()
+    answer = "Insta: love it. Rain is the best"
+    (await put(client, consented, "prompts", p3(answer))).raise_for_status()
 
     listed = await never_share_for(db, uid)
     assert "love" not in listed
@@ -165,7 +167,7 @@ async def test_own_first_name_is_cut_but_never_listed(
 
 
 async def test_one_notice_per_kind_across_answers(client, consented):
-    body = prompts("9876543210 ok", "or 9123456780 ok", "mail a@b.co ok")
+    body = prompts("Rain. 9876543210", "Chai. 9123456780", "Trains. mail a@b.co")
     r = await put(client, consented, "prompts", body)
     assert r.json()["removed_notice"] == [
         "We removed your phone number from what your agent knows",
@@ -184,7 +186,7 @@ async def test_one_notice_per_kind_across_answers(client, consented):
 async def test_rejected_answer_gets_the_copy_and_nothing_is_stored(
     client, db, consented, answer, message
 ):
-    body = prompts("call 9876543210", answer, "Someone curious")
+    body = prompts("I love rain. call 9876543210", answer, "Someone curious")
     r = await put(client, consented, "prompts", body)
     assert r.status_code == 422
     assert r.json() == {"field": "prompts.argue_about", "message": message}
@@ -195,11 +197,36 @@ async def test_rejected_answer_gets_the_copy_and_nothing_is_stored(
 async def test_answer_that_is_only_a_contact_is_refused(client, db, consented):
     r = await put(client, consented, "prompts", p3("9876543210."))
     assert r.status_code == 422
-    assert r.json() == {
-        "field": "prompts.perfect_sunday",
-        "message": "We removed your phone number from what your agent knows",
-    }
+    assert r.json() == {"field": "prompts.perfect_sunday", "message": CONTACT_ONLY}
     assert await stored(db) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "field"),
+    [
+        ("prompts", p3("Call me on 98765 43210 any time!"), "prompts.perfect_sunday"),
+        ("hot-takes", ["fine", "insta pe @asha.codes"], "hot_takes.1"),
+        ("share", {**SHARE, "work": {"on": True, "line": "Mail a@b.co"}}, "share.work.line"),
+    ],
+)
+async def test_a_contact_only_answer_asks_for_something_else(
+    client, db, consented, path, body, field
+):
+    r = await put(client, consented, path, body)
+    assert r.status_code == 422
+    assert r.json() == {"field": field, "message": CONTACT_ONLY}
+    assert await stored(db) == []
+
+
+async def test_a_contact_takes_its_sentence_along(client, db, consented, uid):
+    answer = "I will always win at carrom. Call me on 98765 43210 if you doubt it."
+    r = await put(client, consented, "prompts", p3(answer))
+    assert r.json() == {
+        "removed_notice": ["We removed your phone number from what your agent knows"]
+    }
+    fields = await current_fields(db, uid)
+    assert fields["prompts"][0]["answer"] == "I will always win at carrom."
+    assert await never_share_for(db, uid) == ["98765 43210"]
 
 
 @pytest.mark.parametrize(
@@ -255,12 +282,16 @@ async def test_emoji_first_name_kept(client, db, consented):
     assert await all_(db, "SELECT first_name FROM users") == [("🌸",)]
 
 
-async def test_contact_cut_from_first_name(client, db, consented, uid):
+async def test_first_name_with_a_contact_is_refused(client, db, consented):
+    """The contact takes its whole sentence along (A4), which here is the whole name."""
     r = await put(client, consented, "basics", {**BASICS, "first_name": "Asha @asha.codes"})
-    assert r.status_code == 200
-    assert r.json() == {"removed_notice": ["We removed a social handle from what your agent knows"]}
-    assert await all_(db, "SELECT first_name FROM users") == [("Asha",)]
-    assert await never_share_for(db, uid) == ["@asha.codes"]
+    assert r.status_code == 422
+    assert r.json() == {
+        "field": "first_name",
+        "message": "We removed a social handle from what your agent knows",
+    }
+    assert await all_(db, "SELECT first_name FROM users") == [(None,)]
+    assert await stored(db) == []
 
 
 async def test_first_name_that_is_only_a_contact_is_refused(client, db, consented):
@@ -368,14 +399,14 @@ async def test_bad_share_422(client, db, consented, bad):
 
 async def test_share_stored_clean(client, db, consented, uid):
     body = {
-        "work": {"on": True, "line": "I design apps, ask @asha.codes"},
+        "work": {"on": True, "line": "I design apps. Ask @asha.codes"},
         "family": {"on": True, "line": "  "},
         "past_relationships": OFF,
     }
     r = await put(client, consented, "share", body)
     assert r.json() == {"removed_notice": ["We removed a social handle from what your agent knows"]}
     assert (await current_fields(db, uid))["topics"] == {
-        "work": {"on": True, "line": "I design apps, ask"},
+        "work": {"on": True, "line": "I design apps."},
         "family": {"on": True, "line": None},
         "past_relationships": OFF,
     }

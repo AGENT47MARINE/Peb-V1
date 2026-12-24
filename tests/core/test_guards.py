@@ -155,9 +155,49 @@ def test_contacts_removed(t):
 
 
 def test_removal_leaves_tidy_text():
-    r = check_entry("mera number 9876543210 hai, ok", det(), inj(0), tox(0))
-    assert r.clean == "mera number hai, ok"
-    assert check_entry("write to a@b.co, ok", det(), inj(0), tox(0)).clean == "write to, ok"
+    # A name or employer is cut alone; a contact takes its sentence along (A4).
+    d = det_with_ml_fake(["Infosys"])
+    r = check_entry("I work at Infosys , ok", d, inj(0), tox(0))
+    assert r.clean == "I work at, ok"
+    assert check_entry("Hi.  write to a@b.co, ok.  Bye", d, inj(0), tox(0)).clean == "Hi. Bye"
+
+
+@pytest.mark.parametrize(
+    ("text", "clean"),
+    [
+        ("I will always win at carrom. Call me on 98765 43210 if you doubt it.",
+         "I will always win at carrom."),
+        ("I love chai. My insta is @asha.codes, say hi! Rain is the best.",
+         "I love chai. Rain is the best."),
+        ("Mail a@b.co? I love chai.", "I love chai."),
+        ("I love chai\nsee https://x.example/me?a=1.\nand rain", "I love chai\nand rain"),
+        # The stops in a contact end no sentence, nor do those of titles and initials.
+        ("I love chai. Mail asha.k@b.co.in today. Rain too.", "I love chai. Rain too."),
+        ("I love chai. Meet me near St. Mark's or M.G. Road, ring 9876543210. Rain too.",
+         "I love chai. Rain too."),
+        ("I love chai. I live at flat 4, MG Road, Pune. 411001. Rain too.",
+         "I love chai. Rain too."),
+        ("Dr. Rao said call 9876543210. Rain too.", "Rain too."),
+        # Two contacts, in one sentence and in two.
+        ("Call 9876543210 or a@b.co. Rain too. I'm @asha.codes.", "Rain too."),
+        # Nothing but contact details.
+        ("9876543210", ""),
+        ("Call me on 98765 43210!", ""),
+        ("... 9876543210. \U0001f642 !!", ""),
+    ],
+)
+def test_a_contact_takes_its_whole_sentence_along(text, clean):
+    r = check_entry(text, det(), inj(0), tox(0))
+    assert (r.clean, r.rejected) == (clean, None)
+    assert r.removed and all(s.text in text for s in r.removed)  # still only the values
+
+
+def test_a_name_or_employer_is_still_cut_alone():
+    d = det_with_ml_fake(["Infosys"])
+    text = "I work at Infosys, it's fine. Call 9876543210. Rain too."
+    r = check_entry(text, d, inj(0), tox(0))
+    assert r.clean == "I work at, it's fine. Rain too."
+    assert [s.text for s in r.removed] == ["Infosys", "9876543210"]
 
 
 def test_self_ref_org_removed_but_brand_kept():

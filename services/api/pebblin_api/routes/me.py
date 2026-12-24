@@ -21,6 +21,7 @@ from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUse
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
 from pebblin_core.guards.entry import removal_notice
+from pebblin_core.guards.pii import CONTACT_KINDS
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
 from pebblin_core.persona.build import Readiness, age_on, readiness
@@ -137,6 +138,9 @@ _REJECTIONS = {
 }
 
 
+_CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
+
+
 class Checked:
     """Fields that passed the entry checks, and what was cut out of them."""
 
@@ -163,6 +167,9 @@ async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         # An emoji alone is a fine name, so this applies only where something was cut.
         if result.removed and not any(c.isalnum() for c in result.clean):
+            # A first name is no answer about oneself, so it gets the plain notice.
+            if field != "first_name" and any(s.kind in CONTACT_KINDS for s in result.removed):
+                raise EntryRejected(field, _CONTACT_ONLY)
             raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
         clean[field] = result.clean
         removed += result.removed

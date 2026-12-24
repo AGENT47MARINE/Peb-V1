@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
-from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan
+from pebblin_core.guards.pii import ABBREVIATION, CONTACT_KINDS, PiiSpan
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
 _DATA = Path(__file__).parents[4] / "data"
@@ -46,16 +46,45 @@ def _instruction_patterns(kind: EntryKind = "base") -> list[re.Pattern]:
     return [re.compile(line, re.IGNORECASE) for line in lines if line and not line.startswith("#")]
 
 
+# Where a sentence may end, with any closing quote, bracket or line break. A full stop needs a space or
+# the end after it, so "M.G. Road" and "b.co" hold none.
+_SENTENCE_END = re.compile(r"""(?:[!?\n]|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
+
+
+def _with_sentences(text: str, contacts: list[PiiSpan]) -> list[tuple[int, int]]:
+    """(start, end) of the sentences each contact stands in: cutting the value alone left
+    "Call me on if you doubt it." (A4). A mark inside a contact ends no sentence, nor does
+    the stop of a title or an initial ("St. Mark's")."""
+    short = {m.end() - 1 for m in ABBREVIATION.finditer(text)}
+    ends = [
+        m.end()
+        for m in _SENTENCE_END.finditer(text)
+        if m.start() not in short and not any(c.start <= m.start() < c.end for c in contacts)
+    ]
+    return [
+        (
+            max((e for e in ends if e <= c.start), default=0),
+            min((e for e in ends if e >= c.end), default=len(text)),
+        )
+        for c in contacts
+    ]
+
+
 def _cut(text: str, spans: list[PiiSpan]) -> str:
+    """`text` without the names and employers in `spans`, and without the sentences that
+    hold a contact. Empty when a contact was cut and no word is left."""
     if not spans:
         return text
+    contacts = [s for s in spans if s.kind in CONTACT_KINDS]
+    cuts = [(s.start, s.end) for s in spans if s.kind not in CONTACT_KINDS]
     pieces, done = [], 0
-    for s in sorted(spans, key=lambda s: s.start):
-        pieces.append(text[done : max(done, s.start)])
-        done = max(done, s.end)
+    for start, end in sorted(cuts + _with_sentences(text, contacts)):
+        pieces.append(text[done : max(done, start)])
+        done = max(done, end)
     pieces.append(text[done:])
     clean = re.sub(r"[ \t]{2,}", " ", "".join(pieces))
-    return re.sub(r" +([,.!?])", r"\1", clean).strip()
+    clean = re.sub(r" +([,.!?])", r"\1", clean).strip()
+    return "" if contacts and not any(c.isalnum() for c in clean) else clean
 
 
 def _numbers_closed_up(text: str, detector) -> str:
