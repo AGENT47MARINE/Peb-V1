@@ -17,9 +17,9 @@ class Settings(BaseSettings):
     test_database_url: str = f"{_LOCAL_DSN}/pebblin_test"
     data_dir: Path = Path("C:/dev/pebblin-data")
     ollama_url: str = "http://localhost:11434"
-    # Placeholders from spec §8 until the Task 5 benchmark picks the models.
-    model_agent: str = "qwen3:8b"
-    model_editor: str = "mistral-nemo:12b"
+    # Chosen by the benchmark in docs/eval/model-bench.md.
+    model_agent: str = "qwen3.5:4b-q4_K_M"
+    model_editor: str = "phi4:14b"
     model_vlm: str = "qwen3-vl:4b"
     h3_resolution: int = 7
     dev_mode: bool = False
@@ -30,6 +30,6 @@ class Settings(BaseSettings):
     city_radius_km: float = 15
     premiere_line_seconds: float = 3.5
     invite_seconds: int = 60
-    p50_turn_seconds: float = 6.0
+    p50_turn_seconds: float = 5.6
     max_photo_bytes: int = MAX_PHOTO_BYTES  # per uploaded photo
     max_photo_pixels: int = MAX_PHOTO_PIXELS  # width times height
