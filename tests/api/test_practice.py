@@ -146,6 +146,25 @@ async def test_the_step_is_done_when_the_date_is_not_when_it_starts(
     assert await me() == ("date-card", None)
 
 
+async def test_me_names_the_persona_of_a_running_practice_date(
+    client, db, token, tester, make_persona
+):
+    """So the app can go back to the date with the right name and badge."""
+
+    async def persona() -> dict | None:
+        body = (await client.get("/me", headers=auth(token))).raise_for_status().json()
+        return body["practice_persona"]
+
+    assert await persona() is None
+    persona_id = await make_persona(first_name="Kabir", avatar_seed="k")
+    await start(client, token, persona_id)
+    assert await persona() == {
+        "id": persona_id, "first_name": "Kabir", "is_synthetic": True, "avatar_seed": "k",
+    }
+    await db.execute("UPDATE dates SET status = 'done'")
+    assert await persona() is None
+
+
 async def test_only_ones_own_practice_date_counts(client, db, token, tester, make_users):
     """Not a date of another kind, nor another user's practice date."""
     await db.execute("UPDATE users SET onboarding_step = 'share' WHERE id = %s", (tester,))

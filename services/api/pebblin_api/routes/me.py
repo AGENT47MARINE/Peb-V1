@@ -51,6 +51,16 @@ router = APIRouter(prefix="/me")
 cities_router = APIRouter()
 
 
+class PracticePersona(BaseModel):
+    """Who a running practice date is with: what the app shows beside their lines."""
+
+    id: int
+    first_name: str
+    is_synthetic: bool
+    """The app shows the "AI persona" badge."""
+    avatar_seed: str | None
+
+
 class Me(BaseModel):
     id: int
     username: str
@@ -62,6 +72,8 @@ class Me(BaseModel):
     onboarding_complete: bool
     practice_date_id: int | None
     """Their practice date while it is queued or running, for the app to go back to."""
+    practice_persona: PracticePersona | None
+    """The AI persona of that date."""
 
 
 @router.get("")
@@ -76,13 +88,18 @@ async def me(user: CurrentUser, conn: Conn) -> Me:
         await deps.advance_onboarding(conn, user.id, "practice")  # never back, never twice
     async with conn.cursor(row_factory=class_row(Me)) as cur:
         await cur.execute(
+            "WITH live AS (SELECT d.id, d.user_b FROM dates d WHERE d.kind = 'practice' "
+            "AND d.user_a = %(user)s AND d.status IN ('queued', 'running') "
+            "ORDER BY d.id DESC LIMIT 1) "
             "SELECT id, username, first_name, ai_mode, watch_together, "
             "coalesce((consents->>'photo_analysis')::boolean, false) AS photo_analysis, "
             "onboarding_step, onboarding_complete, "
-            "(SELECT d.id FROM dates d WHERE d.kind = 'practice' AND d.user_a = users.id "
-            "AND d.status IN ('queued', 'running') ORDER BY d.id DESC LIMIT 1) "
-            "AS practice_date_id FROM users WHERE id = %s",
-            (user.id,),
+            "(SELECT live.id FROM live) AS practice_date_id, "
+            "(SELECT jsonb_build_object('id', p.id, 'first_name', p.first_name, "
+            "'is_synthetic', p.is_synthetic, 'avatar_seed', p.avatar_seed) "
+            "FROM live JOIN users p ON p.id = live.user_b WHERE p.first_name IS NOT NULL) "
+            "AS practice_persona FROM users WHERE id = %(user)s",
+            {"user": user.id},
         )
         return await cur.fetchone()
 
