@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import IntEnum
 
 from psycopg import AsyncConnection
@@ -13,6 +13,18 @@ from psycopg.types.json import Jsonb
 log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
+BACKOFF_SECONDS = 5
+"""A failed job waits this long times its attempts before it runs again."""
+LLM_KINDS = frozenset({
+    "date.turn", "trailer.write", "premiere.review", "persona.reply", "photo.tag",
+    "card.build", "style.notes",
+})
+"""Jobs that call a language model, which may be loading or swapping for a minute."""
+LLM_BACKOFF_SECONDS = (15, 45)
+"""What an LLM job waits after its first and its second failure. The wait is spent queued,
+so it never counts towards `STALE_AFTER`."""
+STALE_AFTER = timedelta(minutes=5)
+"""A job running this long is taken to be lost with its worker."""
 
 DeadHook = Callable[[AsyncConnection, dict], Awaitable[None]]
 DEAD_HOOKS: dict[str, DeadHook] = {}
@@ -53,15 +65,22 @@ async def enqueue(
     priority: Priority,
     run_after: datetime | None = None,
     dedupe_key: str | None = None,
+    *,
+    delay: timedelta | None = None,
 ) -> int | None:
-    """Return the new job's id, or None if a queued or running job holds `dedupe_key`."""
+    """Return the new job's id, or None if a queued or running job holds `dedupe_key`.
+
+    `delay` holds the job back from the database's `now()`, the clock it is claimed by, so
+    a laptop clock that differs from the database's cannot shift it. Prefer it to
+    `run_after`."""
     async with conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
             "INSERT INTO jobs (kind, payload, priority, run_after, dedupe_key) "
-            "VALUES (%s, %s, %s, coalesce(%s::timestamptz, now()), %s) "
+            "VALUES (%s, %s, %s, coalesce(%s::timestamptz, now() + coalesce(%s::interval, "
+            "interval '0')), %s) "
             "ON CONFLICT (dedupe_key) WHERE status IN ('queued', 'running') DO NOTHING "
             "RETURNING id",
-            (kind, Jsonb(payload), priority, run_after, dedupe_key),
+            (kind, Jsonb(payload), priority, run_after, delay, dedupe_key),
         )
         row = await cur.fetchone()
     return row[0] if row else None
@@ -96,13 +115,19 @@ async def complete(conn: AsyncConnection, job_id: int) -> None:
 async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int = MAX_ATTEMPTS) -> None:
     """Requeue with back-off, or mark the job dead. `error` is logged: pass the class name only."""
     async with conn.transaction(), conn.cursor(row_factory=tuple_row) as cur:
+        first, second = LLM_BACKOFF_SECONDS
         await cur.execute(
             "UPDATE jobs SET "
-            "status = CASE WHEN attempts >= %s THEN 'dead' ELSE 'queued' END, "
-            "run_after = now() + attempts * interval '5 seconds', "
-            "last_error = %s, locked_by = NULL, updated_at = now() "
-            "WHERE id = %s RETURNING kind, status, payload",
-            (max_attempts, error, job_id),
+            "status = CASE WHEN attempts >= %(max)s THEN 'dead' ELSE 'queued' END, "
+            "run_after = now() + make_interval(secs => CASE "
+            "WHEN kind = ANY(%(llm)s) THEN CASE WHEN attempts <= 1 THEN %(first)s "
+            "ELSE %(second)s END ELSE attempts * %(step)s END), "
+            "last_error = %(error)s, locked_by = NULL, updated_at = now() "
+            "WHERE id = %(job)s RETURNING kind, status, payload",
+            {
+                "max": max_attempts, "llm": sorted(LLM_KINDS), "first": first,
+                "second": second, "step": BACKOFF_SECONDS, "error": error, "job": job_id,
+            },
         )
         row = await cur.fetchone()
         if row is None:

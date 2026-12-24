@@ -7,6 +7,7 @@ from datetime import datetime
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core import drops
+from pebblin_core.chat import tick_unanswered
 from pebblin_core.jobs import recover_stale
 from pebblin_core.premiere import fail_unreviewed, finish_sessions, lapse_invites, retry_failed
 from pebblin_worker.handlers import Deps
@@ -57,6 +58,8 @@ def _on_connection(run) -> Tick:
     return tick_on_connection
 
 
+# A persona chat whose reply job was lost gets another.
+TICKS.append(_on_connection(tick_unanswered))
 # Date Drops: expiry, preparation, batch trailers, delivery.
 TICKS.extend(_on_connection(run) for run in drops.TICKS)
 

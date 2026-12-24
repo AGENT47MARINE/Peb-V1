@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from helpers import all_
+from pebblin_core import jobs
 from pebblin_core.config import Settings
 from pebblin_core.jobs import (
     Priority,
@@ -103,7 +104,7 @@ async def test_dedupe_key(db):
 
 
 async def test_dead_after_three(db, caplog):
-    job_id = await enqueue(db, "photo.tag", {}, Priority.PHOTO)
+    job_id = await enqueue(db, "drop.prepare", {}, Priority.DROP_PREP)
     at = _now()
     for attempt in (1, 2):
         assert (await claim_next(db, "w", now=at)).attempts == attempt
@@ -120,7 +121,29 @@ async def test_dead_after_three(db, caplog):
         await fail(db, job_id, "TimeoutError")
     assert (await _job(db, job_id))[:2] == ("dead", 3)
     [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert "photo.tag" in record.getMessage() and "TimeoutError" in record.getMessage()
+    assert "drop.prepare" in record.getMessage() and "TimeoutError" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["date.turn", "trailer.write", "premiere.review", "persona.reply", "photo.tag",
+     "card.build", "style.notes"],
+)
+async def test_llm_jobs_back_off_longer(db, kind):
+    """A model that is loading or swapping needs longer than 5 s: 15 s, then 45 s. Spent
+    queued, not running, so it never counts towards a stale job's 5 minutes."""
+    job_id = await enqueue(db, kind, {"date_id": 0, "chat_id": 0}, Priority.PHOTO)
+    at = _now()
+    for attempt, seconds in ((1, 15), (2, 45)):
+        assert (await claim_next(db, "w", now=at)).attempts == attempt
+        before = _now()
+        await fail(db, job_id, "HTTPStatusError")
+        status, _, _, run_after, _ = await _job(db, job_id)
+        assert status == "queued"
+        backoff = timedelta(seconds=seconds)
+        assert backoff - timedelta(seconds=1) < run_after - before < backoff + timedelta(seconds=1)
+        at = run_after + timedelta(seconds=1)
+    assert sum(jobs.LLM_BACKOFF_SECONDS) < jobs.STALE_AFTER.total_seconds()
 
 
 async def _running_date(db, make_users) -> int:
