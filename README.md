@@ -36,5 +36,5 @@ Windows Firewall must allow ports 8000 (the API) and 8081 (Metro, which serves t
 `New-NetFirewallRule -DisplayName "PEBBLIN" -Direction Inbound -Protocol TCP -LocalPort 8000,8081 -Profile Private -Action Allow`
 
 - Tests: `npm test --prefix apps/mobile`. Type check: `npm run typecheck --prefix apps/mobile`.
-- API types: with the API running, `npm run gen:api --prefix apps/mobile`.
+- API types: after changing a route or its models, `npm run gen:api --prefix apps/mobile`. It needs no running API.
 - Developer menu (development builds only): long-press the header.

@@ -45,7 +45,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Me */
+        /**
+         * Me
+         * @description Also records the practice step once a practice date of theirs is done: here, as the
+         *     worker that ends the date knows nothing of onboarding, and the app resumes from here.
+         */
         get: operations["me_me_get"];
         put?: never;
         post?: never;
@@ -286,7 +290,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Build Card */
+        /**
+         * Build Card
+         * @description 409 before the basics are saved: the job would only die on them, after a 202.
+         */
         post: operations["build_card_me_date_card_build_post"];
         delete?: never;
         options?: never;
@@ -304,6 +311,8 @@ export interface paths {
         /**
          * Get Card
          * @description 404 while a build is waiting or running, so a card about to be replaced is not shown.
+         *     409 when the newest build died and no card has been written since: waiting would not
+         *     help, asking for a new build would.
          */
         get: operations["get_card_me_date_card_get"];
         put?: never;
@@ -460,7 +469,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete Profile Photo */
+        /**
+         * Delete Profile Photo
+         * @description 409 for an onboarded user's last profile photo: their card needs one.
+         */
         delete: operations["delete_profile_photo_me_profile_photos__photo_id__delete"];
         options?: never;
         head?: never;
@@ -552,9 +564,30 @@ export interface paths {
         /**
          * Events
          * @description The caller's activity after a reconnect's `Last-Event-ID`, else after `after_id`;
-         *     with neither, only what happens from now on. Unnamed events; ids are activity ids.
+         *     with neither, only what happens from now on. Unnamed events; ids are activity ids. First
+         *     comes one `ready` event, `{}`, whose id is the position the stream starts from.
          */
         get: operations["events_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Activity
+         * @description The caller's latest activity, newest first.
+         */
+        get: operations["activity_activity_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -634,10 +667,506 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chats
+         * @description Open chats, the most recently active first.
+         */
+        get: operations["chats_chats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chats/{chat_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chat
+         * @description The chat. Its icebreaker, copied when the chat opened, is checked again against both
+         *     people's never-share lists as they are now (C9): withheld, it is null, and so is the
+         *     trailer to report beside it.
+         */
+        get: operations["chat_chats__chat_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chats/{chat_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Messages */
+        get: operations["messages_chats__chat_id__messages_get"];
+        put?: never;
+        /**
+         * Post Message
+         * @description 409 once the chat is closed. To an AI persona, 422 `{field, message}` when the entry
+         *     checks refuse it. No pooled connection is held while the checks run (final review
+         *     C-I2): the chat is read on one connection and the message saved on another.
+         */
+        post: operations["post_message_chats__chat_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chats/{chat_id}/unmatch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unmatch Chat */
+        post: operations["unmatch_chat_chats__chat_id__unmatch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Report
+         * @description 404 for anything the caller was never shown.
+         */
+        post: operations["post_report_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{user_id}/block": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Block User
+         * @description Open to any signed-in user (A25): anyone may block anyone, from a chat or a profile.
+         *     It works both ways, and nobody is told.
+         */
+        post: operations["block_user_users__user_id__block_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Premiere
+         * @description The premiere card. 410 once the chat has closed or the premiere stopped.
+         */
+        get: operations["get_premiere_premieres__date_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/together": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Together
+         * @description Invite the other person to watch together, or get the invite or session there is.
+         *     An AI persona joins at once.
+         */
+        post: operations["together_premieres__date_id__together_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/sessions/{session_id}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Join
+         * @description Join within the invite window: both phones start after the lead-in. 410 after it.
+         */
+        post: operations["join_premieres_sessions__session_id__join_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/solo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solo
+         * @description Every line, for the phone to pace itself. Flagged lines carry `flagged: true`.
+         */
+        post: operations["solo_premieres__date_id__solo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/reactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reactions
+         * @description Both people's reactions, including those saved while one watched alone.
+         */
+        get: operations["reactions_premieres__date_id__reactions_get"];
+        put?: never;
+        /**
+         * React
+         * @description React to a line. "So me" and "Not me" only on your own agent's lines; a "Not me"
+         *     also feeds your style notes.
+         */
+        post: operations["react_premieres__date_id__reactions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream
+         * @description The latest Watch together session as it changes, and reactions as they are saved.
+         *
+         *     Unnamed events: `{"type": "session", "session", "lapsed"}`, where `lapsed` is true for
+         *     the inviter of an invite that lapsed ("They're not here right now"), and `{"type":
+         *     "reaction", ...}`, whose event id is the reaction's, so `Last-Event-ID` (or `after`)
+         *     resumes after the last one seen. `{"type": "recap"}`, with no id, says the recap was
+         *     created or refreshed, or that there is one already as the stream opens: fetch it again.
+         *     Ends with a `done` event once the session is over or
+         *     the premiere is gone. 409 when there has been no session.
+         */
+        get: operations["stream_premieres__date_id__stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/finished": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finished
+         * @description The caller watched to the end. The first to finish brings the recap card.
+         */
+        post: operations["finished_premieres__date_id__finished_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/premieres/{date_id}/recap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Recap
+         * @description The recap, once someone has finished watching (409 before). Its reactions only for a
+         *     caller who has finished too.
+         */
+        get: operations["recap_premieres__date_id__recap_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/drop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Drop
+         * @description The user's open cards, newest first: a trailer they sent their agent for moves to the
+         *     top. A drop not yet delivered shows none of its cards.
+         */
+        get: operations["get_drop_drop_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/drop/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Act On Item
+         * @description Interested or Pass on a trailer card; Like or Pass on a plain card. 409 when the
+         *     card has changed since it was shown (a plain card became a trailer).
+         */
+        post: operations["act_on_item_drop__item_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/likes-you": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Likes You
+         * @description Plain cards of the people who sent their agent to the user or are interested in them,
+         *     and are not in the user's list.
+         */
+        get: operations["get_likes_you_likes_you_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/likes-you/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Act On Liker
+         * @description Like or Pass on someone who has liked the user. 404 unless they have sent their
+         *     agent to the user or are interested in them, neither has blocked the other, and any
+         *     open card the user has for them is one they have been shown.
+         */
+        post: operations["act_on_liker_likes_you__user_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dev/drop/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Drop
+         * @description Top the caller's list up to five now with AI personas, and deliver it at once, as
+         *     the drop hour would: a card whose date is still running shows as a plain card, and turns
+         *     into a trailer card when its trailer is written. Real testers are never picked here.
+         */
+        post: operations["refresh_drop_dev_drop_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dev/reset-day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Day
+         * @description Start the caller's day again: their open cards expire and today's drop is forgotten,
+         *     so the next preparation fills a whole new drop.
+         */
+        post: operations["reset_day_dev_reset_day_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dev/synthetic/{user_id}/interested": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Persona Interested
+         * @description Make an AI persona interested in the caller, as its own answer would. 403 for anyone
+         *     who is not an AI persona.
+         */
+        post: operations["persona_interested_dev_synthetic__user_id__interested_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dev/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Me
+         * @description Delete everything of the caller's, photos included. Their session ends with it. The
+         *     photo files go once the rows' deletion has committed.
+         */
+        delete: operations["delete_me_dev_me_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Acted */
+        Acted: {
+            /** Item Id */
+            item_id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "preparing" | "plain" | "trailer" | "acted" | "expired" | "withdrawn";
+            /** Chat Id */
+            chat_id: number | null;
+        };
+        /**
+         * ActivityItem
+         * @description One row, as the stream sends it.
+         */
+        ActivityItem: {
+            /** Id */
+            id: number;
+            /** Kind */
+            kind: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string;
+        };
         /** Basics */
         Basics: {
             /** First Name */
@@ -661,6 +1190,13 @@ export interface components {
             /** Max Km */
             max_km: number;
         };
+        /** BestLine */
+        BestLine: {
+            /** Speaker Name */
+            speaker_name: string;
+            /** Text */
+            text: string;
+        };
         /** Body_add_interest_photo_me_interest_photos_post */
         Body_add_interest_photo_me_interest_photos_post: {
             /**
@@ -677,10 +1213,55 @@ export interface components {
              */
             file: string;
         };
+        /** CardAction */
+        CardAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "like" | "interested" | "pass";
+        };
         /** CardBuild */
         CardBuild: {
             /** Provisional */
             provisional: boolean;
+        };
+        /** CardFailed */
+        CardFailed: {
+            /**
+             * Detail
+             * @default We couldn't write your date card. Try again.
+             */
+            detail: string;
+            /**
+             * State
+             * @default failed
+             * @constant
+             */
+            state: "failed";
+        };
+        /** ChatSummary */
+        ChatSummary: {
+            /** Chat Id */
+            chat_id: number;
+            other: components["schemas"]["Other"];
+            last_message: components["schemas"]["MessageView"] | null;
+            premiere: components["schemas"]["Premiere"] | null;
+        };
+        /** ChatView */
+        ChatView: {
+            /** Icebreaker */
+            icebreaker: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "closed";
+            other: components["schemas"]["Other"];
+            /** Is Practice */
+            is_practice: boolean;
+            /** Trailer Id */
+            trailer_id: number | null;
         };
         /**
          * Choice
@@ -793,6 +1374,33 @@ export interface components {
              */
             intent: "long_term" | "casual" | "figuring_out";
         };
+        /** Drop */
+        Drop: {
+            /** Items */
+            items: components["schemas"]["DropItem"][];
+            /** Empty Reason */
+            empty_reason: string | null;
+            /** Preparing Eta Min */
+            preparing_eta_min: number | null;
+        };
+        /** DropItem */
+        DropItem: {
+            /** Item Id */
+            item_id: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "trailer" | "plain";
+            person: components["schemas"]["Person"];
+            trailer: components["schemas"]["TrailerView"] | null;
+            /** Like Label */
+            like_label: string;
+            /** Trailer Ready */
+            trailer_ready: boolean;
+            /** Agent On Date */
+            agent_on_date: boolean;
+        };
         /** GpsLocation */
         GpsLocation: {
             /** Lat */
@@ -804,6 +1412,25 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LikeCard */
+        LikeCard: {
+            person: components["schemas"]["Person"];
+            /** Like Label */
+            like_label: string;
+        };
+        /** LikerAction */
+        LikerAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "like" | "pass";
+        };
+        /** LikesYou */
+        LikesYou: {
+            /** Items */
+            items: components["schemas"]["LikeCard"][];
         };
         /** Locked */
         Locked: {
@@ -828,6 +1455,36 @@ export interface components {
             onboarding_step: string | null;
             /** Onboarding Complete */
             onboarding_complete: boolean;
+            /** Practice Date Id */
+            practice_date_id: number | null;
+            practice_persona: components["schemas"]["PracticePersona"] | null;
+        };
+        /** MessageView */
+        MessageView: {
+            /** Id */
+            id: number;
+            /**
+             * Sender
+             * @enum {string}
+             */
+            sender: "me" | "them";
+            /** Body */
+            body: string;
+            /** Is Ai */
+            is_ai: boolean;
+        };
+        /** Moment */
+        Moment: {
+            /** Turn Idx */
+            turn_idx: number;
+            /** Speaker Name */
+            speaker_name: string;
+            /** Text */
+            text: string;
+            /** Reactions */
+            reactions: {
+                [key: string]: number;
+            };
         };
         /** MyTag */
         MyTag: {
@@ -845,15 +1502,58 @@ export interface components {
              */
             status: "suggested" | "accepted" | "rejected";
         };
+        /** NewMessage */
+        NewMessage: {
+            /** Body */
+            body: string;
+        };
         /** NewPractice */
         NewPractice: {
             /** Persona Id */
             persona_id: number;
         };
+        /** NewReaction */
+        NewReaction: {
+            /** Turn Idx */
+            turn_idx: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "so_me" | "not_me" | "laugh" | "love" | "cringe";
+        };
+        /** NewReport */
+        NewReport: {
+            /**
+             * Target Kind
+             * @enum {string}
+             */
+            target_kind: "user" | "message" | "turn" | "trailer" | "persona_reply" | "recap";
+            /** Target Id */
+            target_id: number;
+            /** Reason */
+            reason: string;
+        };
         /** NewTag */
         NewTag: {
             /** Tag Id */
             tag_id: string;
+        };
+        /**
+         * Other
+         * @description The other person in the chat.
+         */
+        Other: {
+            /** Id */
+            id: number;
+            /** First Name */
+            first_name: string | null;
+            /** Is Synthetic */
+            is_synthetic: boolean;
+            /** Avatar Seed */
+            avatar_seed: string | null;
+            /** Photo Url */
+            photo_url: string | null;
         };
         /** Pair */
         Pair: {
@@ -863,6 +1563,27 @@ export interface components {
             left: string;
             /** Right */
             right: string;
+        };
+        /** Person */
+        Person: {
+            /** User Id */
+            user_id: number;
+            /** First Name */
+            first_name: string | null;
+            /** Age */
+            age: number | null;
+            /** Distance Band */
+            distance_band: string | null;
+            /** Is Synthetic */
+            is_synthetic: boolean;
+            /** Avatar Seed */
+            avatar_seed: string | null;
+            /** Photo Url */
+            photo_url: string | null;
+            /** Prompts */
+            prompts: components["schemas"]["PromptAnswer-Output"][];
+            /** Interests */
+            interests: string[];
         };
         /** Persona */
         Persona: {
@@ -879,6 +1600,11 @@ export interface components {
             /** Avatar Seed */
             avatar_seed: string | null;
         };
+        /** PersonaInterest */
+        PersonaInterest: {
+            /** Chat Id */
+            chat_id: number | null;
+        };
         /** Photo */
         Photo: {
             /** Id */
@@ -890,6 +1616,50 @@ export interface components {
         Practice: {
             /** Date Id */
             date_id: number;
+        };
+        /**
+         * PracticePersona
+         * @description Who a running practice date is with: what the app shows beside their lines.
+         */
+        PracticePersona: {
+            /** Id */
+            id: number;
+            /** First Name */
+            first_name: string;
+            /** Is Synthetic */
+            is_synthetic: boolean;
+            /** Avatar Seed */
+            avatar_seed: string | null;
+        };
+        /** Premiere */
+        Premiere: {
+            /** Date Id */
+            date_id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "generating" | "ready" | "unavailable";
+            /** Title */
+            title: string;
+        };
+        /** PremiereView */
+        PremiereView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "generating" | "ready";
+            /** Title */
+            title: string;
+            them: components["schemas"]["Them"];
+            /** Eta Min */
+            eta_min: number | null;
+            /** Can Watch Together */
+            can_watch_together: boolean;
+            /** Note */
+            note: string | null;
+            session: components["schemas"]["SessionView"] | null;
         };
         /** PromptAnswer */
         "PromptAnswer-Input": {
@@ -927,6 +1697,24 @@ export interface components {
              */
             choice: "left" | "right";
         };
+        /** ReactionView */
+        ReactionView: {
+            /** Id */
+            id: number;
+            /** Turn Idx */
+            turn_idx: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "so_me" | "not_me" | "laugh" | "love" | "cringe";
+            /**
+             * By
+             * @enum {string}
+             */
+            by: "me" | "them";
+            them: components["schemas"]["Them"];
+        };
         /** Readiness */
         Readiness: {
             /** Ready */
@@ -934,8 +1722,44 @@ export interface components {
             /** Missing */
             missing: ("consents" | "basics" | "location" | "prompts" | "quickfire" | "dealbreakers" | "practice")[];
         };
+        /**
+         * RecapView
+         * @description No score and no verdict: moments and a question.
+         */
+        RecapView: {
+            /** Moments */
+            moments: components["schemas"]["Moment"][];
+            /** Ask In Person */
+            ask_in_person: string | null;
+        };
+        /** Refreshed */
+        Refreshed: {
+            /** Added */
+            added: number;
+        };
+        /** Reported */
+        Reported: {
+            /** Id */
+            id: number;
+        };
         /** Saved */
         Saved: {
+            /** Removed Notice */
+            removed_notice: string[];
+        };
+        /** SentMessage */
+        SentMessage: {
+            /** Id */
+            id: number;
+            /**
+             * Sender
+             * @enum {string}
+             */
+            sender: "me" | "them";
+            /** Body */
+            body: string;
+            /** Is Ai */
+            is_ai: boolean;
             /** Removed Notice */
             removed_notice: string[];
         };
@@ -945,6 +1769,46 @@ export interface components {
             token: string;
         };
         /**
+         * SessionView
+         * @description A Watch together session. Phones show `current_line(started_at, now, n,
+         *     line_seconds)`, with `now` on the server's clock: `server_now` when this was sent.
+         */
+        SessionView: {
+            /** Id */
+            id: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "together" | "solo";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "inviting" | "playing" | "lapsed" | "done";
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Server Now
+             * Format: date-time
+             */
+            server_now: string;
+            /** N */
+            n: number;
+            /** Line Seconds */
+            line_seconds: number;
+            /**
+             * You
+             * @enum {string}
+             */
+            you: "a" | "b";
+            /**
+             * By
+             * @enum {string}
+             */
+            by: "me" | "them";
+        };
+        /**
          * Share
          * @description What the agent may talk about. There is no religion topic, and no other key is taken.
          */
@@ -952,6 +1816,13 @@ export interface components {
             work: components["schemas"]["Topic"];
             family: components["schemas"]["Topic"];
             past_relationships: components["schemas"]["Topic"];
+        };
+        /** SoloView */
+        SoloView: {
+            /** Turns */
+            turns: components["schemas"]["TurnView"][];
+            /** Line Seconds */
+            line_seconds: number;
         };
         /** Tag */
         Tag: {
@@ -972,6 +1843,16 @@ export interface components {
              */
             status: "accepted" | "rejected";
         };
+        /**
+         * Them
+         * @description The other person, so the app can badge an AI persona.
+         */
+        Them: {
+            /** First Name */
+            first_name: string;
+            /** Is Synthetic */
+            is_synthetic: boolean;
+        };
         /** Topic */
         Topic: {
             /** On */
@@ -979,10 +1860,31 @@ export interface components {
             /** Line */
             line: string | null;
         };
+        /**
+         * TrailerView
+         * @description A trailer as the app shows it. Never its hidden signals, nor the editor's flags.
+         */
+        TrailerView: {
+            /** Trailer Id */
+            trailer_id: number;
+            /** Date Id */
+            date_id: number;
+            /** Best Lines */
+            best_lines: components["schemas"]["BestLine"][];
+            /** Why Click */
+            why_click: string;
+            /** Worth Knowing */
+            worth_knowing: string | null;
+            /** Icebreaker */
+            icebreaker: string;
+            /**
+             * Label
+             * @default AI-generated from your agents' date
+             */
+            label: string;
+        };
         /** TurnView */
         TurnView: {
-            /** Withheld */
-            withheld: boolean;
             /** Id */
             id: number;
             /** Idx */
@@ -996,6 +1898,8 @@ export interface components {
             text: string;
             /** Flagged */
             flagged: boolean;
+            /** Withheld */
+            withheld: boolean;
             /**
              * You
              * @enum {string}
@@ -1585,6 +2489,15 @@ export interface operations {
                     "application/json": components["schemas"]["DateCard"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardFailed"];
+                };
+            };
         };
     };
     confirm_card_me_date_card_confirm_post: {
@@ -1959,6 +2872,37 @@ export interface operations {
             };
         };
     };
+    activity_activity_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     personas_practice_personas_get: {
         parameters: {
             query?: never;
@@ -2073,6 +3017,700 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    chats_chats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSummary"][];
+                };
+            };
+        };
+    };
+    chat_chats__chat_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    messages_chats__chat_id__messages_get: {
+        parameters: {
+            query?: {
+                after_id?: number;
+            };
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_message_chats__chat_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentMessage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unmatch_chat_chats__chat_id__unmatch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_report_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewReport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reported"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    block_user_users__user_id__block_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_premiere_premieres__date_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PremiereView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    together_premieres__date_id__together_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    join_premieres_sessions__session_id__join_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solo_premieres__date_id__solo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoloView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reactions_premieres__date_id__reactions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactionView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    react_premieres__date_id__reactions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewReaction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_premieres__date_id__stream_get: {
+        parameters: {
+            query?: {
+                after?: number;
+            };
+            header?: {
+                "last-event-id"?: number | null;
+            };
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finished_premieres__date_id__finished_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecapView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recap_premieres__date_id__recap_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                date_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecapView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_drop_drop_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Drop"];
+                };
+            };
+        };
+    };
+    act_on_item_drop__item_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CardAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Acted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_likes_you_likes_you_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LikesYou"];
+                };
+            };
+        };
+    };
+    act_on_liker_likes_you__user_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LikerAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Acted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_drop_dev_drop_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refreshed"];
+                };
+            };
+        };
+    };
+    reset_day_dev_reset_day_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    persona_interested_dev_synthetic__user_id__interested_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonaInterest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_me_dev_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -54,10 +54,7 @@ export const api = createClient<paths>({
 });
 api.use(session);
 
-/**
- * For routes the backend does not have yet, so they are not in schema.d.ts. Move each
- * caller to `api.GET`/`api.POST` once `npm run gen:api` lists its route.
- */
+/** For a path built by its caller, who also names the reply's type from schema.d.ts. */
 export function requestByPath<T>(method: 'get' | 'post' | 'delete', path: string, body?: object) {
   const request = api.request as unknown as (
     method: string,

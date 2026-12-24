@@ -1,55 +1,22 @@
-/**
- * The premiere, as pebblin_api/routes/premiere.py sends it. These routes are not in
- * schema.d.ts yet: take the types from there once `npm run gen:api` lists them.
- */
+/** The premiere: its card, Watch together, reactions and recap. */
 import { unwrap } from '../onboarding/submit';
-import type { Turn } from '../realtime/dateStream';
 import { requestByPath } from './client';
+import type { components } from './schema';
 
-export type ReactionKind = 'so_me' | 'not_me' | 'laugh' | 'love' | 'cringe';
+type Schemas = components['schemas'];
 
-export type Them = { first_name: string; is_synthetic: boolean };
+export type ReactionKind = Schemas['NewReaction']['kind'];
+export type Them = Schemas['Them'];
+export type Session = Schemas['SessionView'];
+export type PremiereView = Schemas['PremiereView'];
+export type Reaction = Schemas['ReactionView'];
 
-export type Session = {
-  id: number;
-  mode: 'together' | 'solo';
-  status: 'inviting' | 'playing' | 'lapsed' | 'done';
-  started_at: string | null;
-  server_now: string;
-  n: number;
-  line_seconds: number;
-  you: 'a' | 'b';
-  by: 'me' | 'them';
+type Moment = Omit<Schemas['Moment'], 'reactions'> & {
+  // Narrower than the schema's `{ [key: string]: number }`, so that each kind has its label.
+  // Counted by kind. The app shows which kinds, never how many.
+  reactions: Partial<Record<ReactionKind, number>>;
 };
-
-export type PremiereView = {
-  status: 'generating' | 'ready';
-  title: string;
-  them: Them;
-  eta_min: number | null;
-  can_watch_together: boolean;
-  note: string | null;
-  session: Session | null;
-};
-
-export type Reaction = {
-  id: number;
-  turn_idx: number;
-  kind: ReactionKind;
-  by: 'me' | 'them';
-  them: Them;
-};
-
-export type Recap = {
-  moments: {
-    turn_idx: number;
-    speaker_name: string;
-    text: string;
-    /** Counted by kind. The app shows which kinds, never how many. */
-    reactions: Partial<Record<ReactionKind, number>>;
-  }[];
-  ask_in_person: string | null;
-};
+export type Recap = Omit<Schemas['RecapView'], 'moments'> & { moments: Moment[] };
 
 const get = async <T>(path: string) => unwrap(await requestByPath<T>('get', path));
 const post = async <T>(path: string, body?: object) =>
@@ -61,7 +28,7 @@ export const joinSession = (sessionId: number) =>
   post<Session>(`/premieres/sessions/${sessionId}/join`);
 /** Every line. It starts nothing on the server, so Watch together reads them here too. */
 export const getLines = (id: number) =>
-  post<{ turns: Turn[]; line_seconds: number }>(`/premieres/${id}/solo`);
+  post<Schemas['SoloView']>(`/premieres/${id}/solo`);
 export const getReactions = (id: number) => get<Reaction[]>(`/premieres/${id}/reactions`);
 export const postReaction = (id: number, turn_idx: number, kind: ReactionKind) =>
   post<Reaction>(`/premieres/${id}/reactions`, { turn_idx, kind });

@@ -43,7 +43,7 @@
     "ios": "expo start --ios",
     "test": "node --no-experimental-webstorage node_modules/jest/bin/jest.js",
     "typecheck": "tsc --noEmit",
-    "gen:api": "openapi-typescript http://localhost:8000/openapi.json -o src/api/schema.d.ts"
+    "gen:api": "uv run python ../../scripts/openapi.py | openapi-typescript -o src/api/schema.d.ts"
   },
   "private": true,
   "overrides": {

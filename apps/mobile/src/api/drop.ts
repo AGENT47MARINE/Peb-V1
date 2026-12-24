@@ -1,53 +1,25 @@
-/**
- * The drop, "Likes you", reports and blocks, as routes/drops.py and routes/reports.py give
- * them. Not in schema.d.ts yet: take the types from there once `npm run gen:api` lists them.
- */
+/** The drop, "Likes you", reports and blocks. */
 import { unwrap } from '../onboarding/submit';
 import { requestByPath } from './client';
+import type { components } from './schema';
 
-export type Person = {
-  user_id: number;
-  first_name: string | null;
-  age: number | null;
-  distance_band: string | null;
-  is_synthetic: boolean;
-  avatar_seed: string | null;
-  photo_url: string | null;
-  prompts: { question: string; answer: string }[];
-  interests: string[];
-};
+type Schemas = components['schemas'];
 
-/** `TrailerView` in pebblin_core/dates/trailers.py. */
-export type Trailer = {
-  trailer_id: number;
-  date_id: number;
-  best_lines: { speaker_name: string; text: string }[];
-  why_click: string;
-  worth_knowing: string | null;
-  icebreaker: string;
-  label: string;
-};
+export type Person = Schemas['Person'];
+export type Trailer = Schemas['TrailerView'];
 
-/** A person and what liking them is called: all that "Likes you" sends. */
-export type Card = { person: Person; like_label: string; agent_on_date?: boolean };
+/** A person and what liking them is called. Only a drop item, not a liker, has a date on. */
+export type Card = Schemas['LikeCard'] & { agent_on_date?: boolean };
 
-export type DropItem = Card & {
-  item_id: number;
-  /** A trailer card for someone the user sent their agent to. */
-  trailer_ready: boolean;
-  /** Liked, and the agents are on a date: a trailer is coming. */
-  agent_on_date: boolean;
-} & ({ kind: 'trailer'; trailer: Trailer } | { kind: 'plain'; trailer: null });
+// Narrower than the schema, which cannot say that only a trailer item has a trailer.
+export type DropItem = Omit<Schemas['DropItem'], 'kind' | 'trailer'> &
+  ({ kind: 'trailer'; trailer: Trailer } | { kind: 'plain'; trailer: null });
 
-export type Drop = {
-  items: DropItem[];
-  empty_reason: string | null;
-  preparing_eta_min: number | null;
-};
+export type Drop = Omit<Schemas['Drop'], 'items'> & { items: DropItem[] };
 
-export type Action = 'like' | 'interested' | 'pass';
+export type Action = Schemas['CardAction']['action'];
 /** `recap` names a premiere by its date id. */
-export type ReportKind = 'user' | 'trailer' | 'turn' | 'message' | 'persona_reply' | 'recap';
+export type ReportKind = Schemas['NewReport']['target_kind'];
 
 export const getDrop = async () => unwrap(await requestByPath<Drop>('get', '/drop'));
 
