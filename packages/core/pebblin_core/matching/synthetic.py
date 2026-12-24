@@ -1,4 +1,4 @@
-"""AI personas: the badged users a tester can be matched with.
+"""AI personas: the badged users a tester can be matched with, and how they answer a like.
 
 A persona starts from one record of Nemotron-Personas-India. A model fills in the profile a real
 user would type, choosing from the same banks; everything that must be reliable (ids, counts,
@@ -400,3 +400,35 @@ async def insert_synthetic(
     await build.build_date_card(conn, user_id, llm, provisional=False)
     await refresh_user_vectors(conn, user_id, embedder)
     return user_id
+
+
+# How a persona answers a like (spec 5.5: demo is the default, realistic is for honest demos).
+
+SyntheticMode = Literal["demo", "realistic"]
+# (base, slope, lowest, highest): interested with probability base + score × slope, kept
+# within [lowest, highest].
+_INTEREST: dict[str, tuple[float, float, float, float]] = {
+    "demo": (0.2, 0.5, 0.30, 0.50),
+    "realistic": (0.02, 0.12, 0.05, 0.10),
+}
+_RESPONSE_SECONDS: dict[str, tuple[float, float]] = {
+    "demo": (3, 15),
+    "realistic": (5 * 60, 6 * 3600),
+}
+
+
+def interest_probability(score: float, mode: SyntheticMode) -> float:
+    """How likely a persona is to answer a like with interest, given how well the pair suit
+    each other (`score`, about 0 to 1)."""
+    base, slope, lowest, highest = _INTEREST[mode]
+    return min(highest, max(lowest, base + score * slope))
+
+
+def synthetic_interested(score: float, mode: SyntheticMode, rng: random.Random) -> bool:
+    """Whether the persona answers this like with interest. The score never leaves the server."""
+    return rng.random() < interest_probability(score, mode)
+
+
+def response_delay(mode: SyntheticMode, rng: random.Random) -> timedelta:
+    """How long a persona takes to answer: seconds in demo mode, minutes to hours otherwise."""
+    return timedelta(seconds=rng.uniform(*_RESPONSE_SECONDS[mode]))
