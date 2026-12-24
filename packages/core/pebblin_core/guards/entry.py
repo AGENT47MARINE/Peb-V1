@@ -10,7 +10,13 @@ from pebblin_core.guards.injection import INJECTION_THRESHOLD
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
-_PATTERNS_FILE = Path(__file__).parents[4] / "data" / "entry_patterns.txt"
+_DATA = Path(__file__).parents[4] / "data"
+_PATTERN_FILES = {
+    "base": ("entry_patterns.txt",),
+    # Directives and role-play read as instructions only in a profile answer (A-I9).
+    "profile": ("entry_patterns.txt", "entry_patterns_profile.txt"),
+}
+EntryKind = Literal["base", "profile"]
 _WHAT = {
     "phone": "your phone number",
     "email": "your email",
@@ -31,8 +37,12 @@ class EntryResult:
 
 
 @cache
-def _instruction_patterns() -> list[re.Pattern]:
-    lines = _PATTERNS_FILE.read_text(encoding="utf-8").splitlines()
+def _instruction_patterns(kind: EntryKind = "base") -> list[re.Pattern]:
+    lines = [
+        line
+        for name in _PATTERN_FILES[kind]
+        for line in (_DATA / name).read_text(encoding="utf-8").splitlines()
+    ]
     return [re.compile(line, re.IGNORECASE) for line in lines if line and not line.startswith("#")]
 
 
@@ -48,12 +58,17 @@ def _cut(text: str, spans: list[PiiSpan]) -> str:
     return re.sub(r" +([,.!?])", r"\1", clean).strip()
 
 
-def check_entry(text: str, detector, injection, toxicity) -> EntryResult:
-    if injection.score(text) >= INJECTION_THRESHOLD or any(
-        p.search(text) for p in _instruction_patterns()
+def check_entry(
+    text: str, detector, injection, toxicity, kind: EntryKind = "base"
+) -> EntryResult:
+    """`kind="profile"` for a profile answer, which is also checked for directives to the
+    agent and role-play; style notes and messages to personas use "base". A score that is
+    not a number (NaN) fails closed."""
+    if not injection.score(text) < INJECTION_THRESHOLD or any(
+        p.search(text) for p in _instruction_patterns(kind)
     ):
         return EntryResult("", [], "instruction")
-    if toxicity.score(text) >= TOXICITY_THRESHOLD:
+    if not toxicity.score(text) < TOXICITY_THRESHOLD:
         return EntryResult("", [], "abuse")
     removed = [s for s in detector.find(text) if s.kind in CONTACT_KINDS or s.self_ref]
     return EntryResult(_cut(text, removed), removed, None)

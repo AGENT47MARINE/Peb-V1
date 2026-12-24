@@ -23,7 +23,7 @@ export function ProfileSafety({ person, onBlocked }: Props) {
 
   const ask = () =>
     Alert.alert(
-      `Block ${person.first_name ?? 'this person'}?`,
+      `Block ${person.first_name || 'this person'}?`,
       "You won't see each other again. This can't be undone.",
       [
         { text: 'Cancel', style: 'cancel' },
@@ -34,7 +34,7 @@ export function ProfileSafety({ person, onBlocked }: Props) {
   return (
     <View style={styles.field}>
       <ReportButton targetKind="user" targetId={person.user_id} label="Report profile" />
-      <Pressable accessibilityRole="button" disabled={busy} hitSlop={8} onPress={ask}>
+      <Pressable accessibilityRole="button" disabled={busy} style={styles.touch} onPress={ask}>
         <Text style={local.link}>Block</Text>
       </Pressable>
       <ErrorText>{failure?.message}</ErrorText>

@@ -1,7 +1,7 @@
 """Spec 10.6, entry scan recall: `uv run python scripts/eval_entry.py`.
 
-Runs the entry checks, with the real CPU models (Presidio + GLiNER, the injection and
-toxicity classifiers), on the 100 hand-written sentences in
+Runs the entry checks for a profile answer, with the real CPU models (Presidio + GLiNER, the
+injection and toxicity classifiers), on the 100 hand-written sentences in
 `tests/fixtures/entry_sentences.yaml`. PASS: at least 90% of the phone numbers, emails and
 handles are removed. Recall for the writer's own names and employers is reported, with no
 pass mark, and so are names and brands removed that should have stayed. Appends its line to
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import eval_common
-from pebblin_core.guards.entry import EntryResult, check_entry
+from pebblin_core.guards.entry import EntryKind, EntryResult, check_entry
 
 FIXTURE = eval_common.FIXTURES / "entry_sentences.yaml"
 CONTACT = ("phone", "email", "handle")
@@ -105,11 +105,13 @@ def run(sentences: list[dict], check: Callable[[str], EntryResult]) -> Score:
     return score(sentences, [check(sentence["text"]) for sentence in sentences])
 
 
-def load_check() -> Callable[[str], EntryResult]:
+def load_check(kind: EntryKind = "profile") -> Callable[[str], EntryResult]:
+    """The entry checks on the real CPU models. Profile answers by default: their checks
+    are the strictest, so a sentence they let through passes every kind."""
     from pebblin_api.entry_guards import load_models
 
     detector, injection, toxicity = load_models()
-    return lambda text: check_entry(text, detector, injection, toxicity)
+    return lambda text: check_entry(text, detector, injection, toxicity, kind=kind)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -130,7 +132,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from pebblin_core.config import Settings
+    from pebblin_core.models import force_offline
     from pebblin_core.winloop import use_selector_loop
 
+    force_offline(Settings().data_dir)  # the CPU models load from disk, never the Hub
     use_selector_loop()
     sys.exit(main())

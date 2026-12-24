@@ -10,7 +10,6 @@ caller already has a transaction open, else a transaction of their own that they
 
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Literal
 
 from pgvector import Vector
@@ -32,7 +31,7 @@ Action = Literal["like", "interested", "pass"]
 Intent = Literal["sent_agent", "interested", "passed"]
 LIKES = ("sent_agent", "interested")
 OPEN_ITEMS = ["preparing", "plain", "trailer"]
-ReportKind = Literal["user", "message", "turn", "trailer", "persona_reply"]
+ReportKind = Literal["user", "message", "turn", "trailer", "persona_reply", "recap"]
 
 # The two orders of a pair, for `(x, y) IN (...)`.
 _PAIR = "((%(a)s, %(b)s), (%(b)s, %(a)s))"
@@ -183,7 +182,8 @@ async def act(
       short date's trailer if there is one, and both are told `chat_opened` (AI personas
       have no phone, so they are not). Their premiere starts, unless either has AI dates off.
     - Newly interested, the actor's `seek_vec` steps towards the target, and a real target
-      who is not chatting with them yet is told `liked_you`.
+      who is not chatting with them yet, and has not passed on them within the picks'
+      window, is told `liked_you`.
     - A new like of an AI persona queues the persona's answer, `synthetic.decide`, after a
       delay set by `settings.synthetic_mode`: one answer per like.
     - No short date is offered with someone who passed on the actor within the window.
@@ -233,7 +233,12 @@ async def act(
                 await start_premiere(conn, chat_id)  # unless either has AI dates off
         if intent == "interested" and mine != "interested":
             await _nudge_seek(conn, actor, target)
-            if chat_id is None and not target_synthetic:
+            # Never to someone who passed on the actor within the picks' window.
+            if (
+                chat_id is None
+                and not target_synthetic
+                and not await _passed_recently(conn, target, actor)
+            ):
                 await push(conn, target, "liked_you", {"user_id": actor})
         if target_synthetic and mine not in LIKES and theirs is None:
             mode = (settings or Settings()).synthetic_mode
@@ -242,7 +247,7 @@ async def act(
                 "synthetic.decide",
                 {"persona": target, "other": actor},
                 Priority.SYNTH_DECIDE,
-                run_after=datetime.now(UTC) + response_delay(mode, _rng),
+                delay=response_delay(mode, _rng),  # on the database's clock
                 dedupe_key=f"synth:{target}:{actor}",
             )
         start = (
@@ -323,10 +328,12 @@ async def block(conn: AsyncConnection, blocker: int, blocked: int) -> None:
         for (chat_id,) in await cur.fetchall():
             # After the chat's row: the order Watch together takes them in.
             await close_sessions(conn, chat_id)
-        # Unlinked, so a trailer written for a date later cannot bring a card back.
+        # Unlinked, so a trailer written for a date later cannot bring a card back. Locked
+        # in id order, as every update of several drop items is.
         await cur.execute(
-            "UPDATE drop_items SET status = 'withdrawn', date_id = NULL "
-            f"WHERE (user_id, target_id) IN {_PAIR} AND status = ANY(%(open)s)",
+            "UPDATE drop_items SET status = 'withdrawn', date_id = NULL WHERE id IN "
+            f"(SELECT id FROM drop_items WHERE (user_id, target_id) IN {_PAIR} "
+            "AND status = ANY(%(open)s) ORDER BY id FOR UPDATE)",
             {**pair, "open": OPEN_ITEMS},
         )
 
@@ -347,6 +354,12 @@ _REPORTABLE: dict[str, str] = {
     "persona_reply": _IN_THEIR_CHAT + " AND x.is_ai",
     "turn": _IN_THEIR_DATE.format("date_turns"),
     "trailer": _IN_THEIR_DATE.format("trailers"),
+    # A premiere's recap, named by the premiere's date id (contract 4).
+    "recap": (
+        "SELECT 1 FROM recaps x JOIN dates d ON d.id = x.date_id "
+        "WHERE x.date_id = %(target)s AND d.kind = 'premiere' "
+        "AND %(reporter)s IN (d.user_a, d.user_b)"
+    ),
 }
 
 

@@ -32,7 +32,9 @@ async def on_consent_change(
         await handler(conn, user_id, old, new)
 
 
-# The user's short dates with someone they are not chatting with.
+# The user's short dates with someone they are not chatting with, locked in one statement
+# in id order: live and done ones alike, so this never holds a live date while it waits on a
+# done one that a drop's batch holds (the deadlock of the final review).
 _WITHDRAWABLE = """
 SELECT d.id, d.status FROM dates d
 WHERE d.kind = 'short' AND %(user)s IN (d.user_a, d.user_b)
@@ -41,7 +43,7 @@ WHERE d.kind = 'short' AND %(user)s IN (d.user_a, d.user_b)
       WHERE c.status = 'open'
         AND least(m.user_a, m.user_b) = least(d.user_a, d.user_b)
         AND greatest(m.user_a, m.user_b) = greatest(d.user_a, d.user_b))
-ORDER BY d.id
+ORDER BY d.id FOR NO KEY UPDATE OF d
 """
 
 
@@ -71,10 +73,11 @@ async def on_mode_change(
     )
     await cur.execute("DELETE FROM date_turns WHERE date_id = ANY(%s)", (every,))
     await cur.execute("DELETE FROM trailers WHERE date_id = ANY(%s)", (every,))
-    # An item already acted on, expired or withdrawn keeps its status.
+    # An item already acted on, expired or withdrawn keeps its status. Locked in id order.
     await cur.execute(
         "UPDATE drop_items SET date_id = NULL, status = CASE WHEN status IN "
-        "('preparing', 'trailer') THEN 'plain' ELSE status END WHERE date_id = ANY(%s)",
+        "('preparing', 'trailer') THEN 'plain' ELSE status END WHERE id IN "
+        "(SELECT id FROM drop_items WHERE date_id = ANY(%s) ORDER BY id FOR UPDATE)",
         (every,),
     )
 

@@ -42,21 +42,37 @@ class StyleNotes(BaseModel):
 
 
 def _screen(
-    notes: list[str], check: Callable[[str], EntryResult], never_share: Sequence[str]
+    notes: list[str],
+    check: Callable[[str], EntryResult],
+    never_share: Sequence[str],
+    own_names: Sequence[str] = (),
 ) -> list[str]:
     """The notes fit to keep: one line each, cut to length at a word, no repeats, and nothing
-    that reads as an instruction or abuse, or holds contact details or a never-share value."""
+    that reads as an instruction or abuse, or holds contact details or a never-share value.
+    `own_names`: the owner's first name, which the card lets through (A31c)."""
     kept: dict[str, str] = {}
     for note in notes:
-        note = " ".join(note.split())  # a line break could pose as another line of the card
+        whole = " ".join(note.split())  # a line break could pose as another line of the card
+        note = whole
         if len(note) > NOTE_CHARS:
             note = note[: NOTE_CHARS + 1].rsplit(" ", 1)[0][:NOTE_CHARS]
-        if not note or note.casefold() in kept or leaks(note, list(never_share)):
+        # The whole note too: the cut can leave only a generic word of a value (item 9).
+        if not note or note.casefold() in kept or any(
+            leaks(text, list(never_share), own_names) for text in (whole, note)
+        ):
             continue
         result = check(note)
         if result.rejected is None and not result.removed:
             kept[note.casefold()] = note
     return list(kept.values())[:MAX_STYLE_NOTES]
+
+
+async def _first_name(conn: AsyncConnection, user_id: int) -> list[str]:
+    """The owner's first name, as `own_names`: the card lets it through (A31c)."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute("SELECT first_name FROM users WHERE id = %s", (user_id,))
+    row = await cur.fetchone()
+    return [row[0] or ""] if row else []
 
 
 async def derive_style_notes(
@@ -66,6 +82,7 @@ async def derive_style_notes(
     *,
     check: Callable[[str], EntryResult],
     never_share: Sequence[str] = (),
+    own_names: Sequence[str] = (),
 ) -> list[str]:
     """The new list of notes, from `(reason, line_text)` corrections and the current notes.
 
@@ -89,7 +106,7 @@ async def derive_style_notes(
         ],
         StyleNotes,
     )
-    return _screen(reply.notes, check, never_share) or existing
+    return _screen(reply.notes, check, never_share, own_names) or existing
 
 
 async def update_style_notes(
@@ -103,6 +120,7 @@ async def update_style_notes(
     async with conn.transaction():
         fields = await current_fields(conn, user_id)
         never_share = await never_share_for(conn, user_id)
+        own_names = await _first_name(conn, user_id)
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "SELECT c.id, c.reason, t.response FROM agent_corrections c "
@@ -117,7 +135,7 @@ async def update_style_notes(
     # No transaction is open while the model runs.
     notes = await derive_style_notes(
         llm, [(reason, line) for _, reason, line in rows], before,
-        check=check, never_share=never_share,
+        check=check, never_share=never_share, own_names=own_names,
     )
     async with conn.transaction():
         # The lock a delete takes, so one made while the model ran is seen here.
@@ -137,7 +155,9 @@ async def delete_style_note(conn: AsyncConnection, user_id: int, index: int) -> 
     await conn.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
     notes = (await current_fields(conn, user_id)).get("style_notes", [])
     never_share = await never_share_for(conn, user_id)
-    shown = [note for note in notes if not leaks(note, never_share)]
+    # The card's list: its owner's first name is no leak there (A31c).
+    own_names = await _first_name(conn, user_id)
+    shown = [note for note in notes if not leaks(note, never_share, own_names)]
     if not 0 <= index < len(shown):
         return False
     notes.remove(shown[index])

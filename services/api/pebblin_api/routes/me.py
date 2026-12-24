@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from pebblin_api import deps
-from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
+from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUser, connection
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
 from pebblin_core.guards.entry import removal_notice
@@ -137,15 +137,28 @@ _REJECTIONS = {
 }
 
 
-async def _check_texts(
-    conn: Conn, user_id: int, guards: EntryGuards, texts: dict[str, str]
-) -> tuple[dict[str, str], Saved]:
-    """The clean text of each field. What was cut out is added to never-share.
+class Checked:
+    """Fields that passed the entry checks, and what was cut out of them."""
 
-    One refused field refuses them all, before anything is written.
+    def __init__(self, clean: dict[str, str], removed: list):
+        self.clean, self.removed = clean, removed
+
+    async def save_removed(self, conn, user_id: int) -> Saved:
+        """Add what was cut out to the user's never-share list."""
+        await add_never_share(conn, user_id, self.removed)
+        return Saved(removed_notice=removal_notice(self.removed))
+
+
+async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
+    """The clean text of each field. One refused field refuses them all. Every caller saves
+    a profile answer, so the profile patterns apply (directives and role-play, A-I9).
+
+    The routes that call this hold no pooled connection while it runs (final review
+    C-I2): they read the session on a connection given back at once (`BriefConsentedUser`)
+    and take another for their writes once the checks are done.
     """
     clean, removed = {}, []
-    for field, result in zip(texts, await guards.check(list(texts.values()))):
+    for field, result in zip(texts, await guards.check(list(texts.values()), kind="profile")):
         if result.rejected:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         # An emoji alone is a fine name, so this applies only where something was cut.
@@ -153,8 +166,7 @@ async def _check_texts(
             raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
         clean[field] = result.clean
         removed += result.removed
-    await add_never_share(conn, user_id, removed)
-    return clean, Saved(removed_notice=removal_notice(removed))
+    return Checked(clean, removed)
 
 
 class Basics(BaseModel):
@@ -180,26 +192,30 @@ class Basics(BaseModel):
 
 
 @router.put("/basics")
-async def put_basics(body: Basics, user: ConsentedUser, conn: Conn, guards: Guards) -> Saved:
+async def put_basics(
+    body: Basics, user: BriefConsentedUser, guards: Guards, request: Request
+) -> Saved:
     if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
-    clean, saved = await _check_texts(conn, user.id, guards, {"first_name": body.first_name})
-    await conn.execute(
-        "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, interested_in = %s, "
-        "age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
-        (
-            clean["first_name"],
-            body.birth_date,
-            body.gender,
-            [g for g in get_args(Gender) if g in body.interested_in],
-            body.age_min,
-            body.age_max,
-            body.max_km,
-            user.id,
-        ),
-    )
-    await deps.advance_onboarding(conn, user.id, "basics")
-    await profile_changed(conn, user.id)
+    checked = await _check_texts(guards, {"first_name": body.first_name})
+    async with connection(request) as conn:
+        saved = await checked.save_removed(conn, user.id)
+        await conn.execute(
+            "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, "
+            "interested_in = %s, age_min = %s, age_max = %s, max_km = %s WHERE id = %s",
+            (
+                checked.clean["first_name"],
+                body.birth_date,
+                body.gender,
+                [g for g in get_args(Gender) if g in body.interested_in],
+                body.age_min,
+                body.age_max,
+                body.max_km,
+                user.id,
+            ),
+        )
+        await deps.advance_onboarding(conn, user.id, "basics")
+        await profile_changed(conn, user.id)
     return saved
 
 
@@ -276,7 +292,7 @@ def _known_and_distinct(ids: list[str], bank: dict) -> None:
         raise HTTPException(422, "Unknown or repeated id")
 
 
-async def _save(conn: Conn, user_id: int, path: str, value, step: str | None = None) -> None:
+async def _save(conn, user_id: int, path: str, value, step: str | None = None) -> None:
     await set_field(conn, user_id, path, value, "user")
     if step:
         await deps.advance_onboarding(conn, user_id, step)
@@ -291,16 +307,18 @@ class PromptAnswer(BaseModel):
 @router.put("/prompts")
 async def put_prompts(
     body: Annotated[list[PromptAnswer], Field(min_length=3, max_length=8)],
-    user: ConsentedUser,
-    conn: Conn,
+    user: BriefConsentedUser,
     guards: Guards,
+    request: Request,
 ) -> Saved:
     ids = [a.prompt_id for a in body]
     _known_and_distinct(ids, load_prompts())
     texts = {f"prompts.{a.prompt_id}": a.answer for a in body}
-    clean, saved = await _check_texts(conn, user.id, guards, texts)
-    answers = [{"prompt_id": i, "answer": clean[f"prompts.{i}"]} for i in ids]
-    await _save(conn, user.id, "prompts", answers, "prompts")
+    checked = await _check_texts(guards, texts)
+    answers = [{"prompt_id": i, "answer": checked.clean[f"prompts.{i}"]} for i in ids]
+    async with connection(request) as conn:
+        saved = await checked.save_removed(conn, user.id)
+        await _save(conn, user.id, "prompts", answers, "prompts")
     return saved
 
 
@@ -332,13 +350,15 @@ async def put_pet_peeves(
 @router.put("/hot-takes")
 async def put_hot_takes(
     body: Annotated[list[Annotated[str, _text(120)]], Field(max_length=2)],
-    user: ConsentedUser,
-    conn: Conn,
+    user: BriefConsentedUser,
     guards: Guards,
+    request: Request,
 ) -> Saved:
     texts = {f"hot_takes.{i}": take for i, take in enumerate(body)}
-    clean, saved = await _check_texts(conn, user.id, guards, texts)
-    await _save(conn, user.id, "hot_takes", list(clean.values()))
+    checked = await _check_texts(guards, texts)
+    async with connection(request) as conn:
+        saved = await checked.save_removed(conn, user.id)
+        await _save(conn, user.id, "hot_takes", list(checked.clean.values()))
     return saved
 
 
@@ -376,13 +396,17 @@ class Share(BaseModel):
 
 
 @router.put("/share")
-async def put_share(body: Share, user: ConsentedUser, conn: Conn, guards: Guards) -> Saved:
+async def put_share(
+    body: Share, user: BriefConsentedUser, guards: Guards, request: Request
+) -> Saved:
     topics = body.model_dump()
     texts = {f"share.{name}.line": t["line"] for name, t in topics.items() if t["line"]}
-    clean, saved = await _check_texts(conn, user.id, guards, texts)
+    checked = await _check_texts(guards, texts)
     for name, topic in topics.items():
-        topic["line"] = clean.get(f"share.{name}.line")
-    await _save(conn, user.id, "topics", topics, "share")
+        topic["line"] = checked.clean.get(f"share.{name}.line")
+    async with connection(request) as conn:
+        saved = await checked.save_removed(conn, user.id)
+        await _save(conn, user.id, "topics", topics, "share")
     return saved
 
 

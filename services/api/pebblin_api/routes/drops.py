@@ -75,6 +75,11 @@ class CardAction(BaseModel):
     action: Literal["like", "interested", "pass"]
 
 
+class LikerAction(BaseModel):
+    action: Literal["like", "pass"]
+    """The "Likes you" card offers Like and Pass only (final review C minor)."""
+
+
 class Acted(BaseModel):
     item_id: int
     status: Literal["preparing", "plain", "trailer", "acted", "expired", "withdrawn"]
@@ -107,6 +112,8 @@ async def people(conn: AsyncConnection, viewer: int, ids: list[int]) -> dict[int
     cards = {}
     for row in await cur.fetchall():
         tags = set(row["tags"])
+        # The card's own first name is theirs to say (A31c), even inside a never-share name.
+        own = [row["first_name"] or ""]
         cards[row["id"]] = Person(
             user_id=row["id"],
             first_name=row["first_name"],
@@ -118,7 +125,8 @@ async def people(conn: AsyncConnection, viewer: int, ids: list[int]) -> dict[int
             prompts=[
                 PromptAnswer(question=questions[a["prompt_id"]].text, answer=a["answer"])
                 for a in row["prompts"] or []
-                if a["prompt_id"] in questions and not build.leaks(a["answer"], row["never_share"])
+                if a["prompt_id"] in questions
+                and not build.leaks(a["answer"], row["never_share"], own)
             ],
             interests=[tag.label for tag_id, tag in taxonomy.items() if tag_id in tags],
         )
@@ -210,11 +218,11 @@ async def get_likes_you(user: CurrentUser, conn: Conn) -> LikesYou:
 
 @router.post("/likes-you/{user_id}")
 async def act_on_liker(
-    user_id: int, body: CardAction, user: CurrentUser, conn: Conn, request: Request
+    user_id: int, body: LikerAction, user: CurrentUser, conn: Conn, request: Request
 ) -> Acted:
-    """Like, Interested or Pass on someone who has liked the user. 404 unless they have
-    sent their agent to the user or are interested in them, and neither has blocked the
-    other."""
+    """Like or Pass on someone who has liked the user. 404 unless they have sent their
+    agent to the user or are interested in them, neither has blocked the other, and any
+    open card the user has for them is one they have been shown."""
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute("SELECT 1 FROM users WHERE id = %s", (user_id,))
     acted = None

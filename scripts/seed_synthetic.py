@@ -2,15 +2,17 @@
 
 Then `--count 300 --seed 42` overnight. `--count` is the size of the pool wanted: personas
 already there are kept and not generated again, so a stopped run can simply be started again.
-Ollama must be running; bge-m3 and the entry-check models run on the CPU. With those models
-already downloaded, set HF_HOME=<data_dir>/models and HF_HUB_OFFLINE=1.
+Ollama must be running; bge-m3 and the entry-check models run on the CPU, from the snapshots
+in `<data_dir>/models/hub`. Nothing is downloaded here: the models and the records file come
+from `scripts/fetch_models.py`, which the owner runs.
 
 The pool is half women and half men, spread evenly over the age groups 18-24, 25-29, 30-34
 and 35-40, whatever the mix of the records. Every free text the model writes passes the same
 entry checks as a real user's.
 
 The records are from nvidia/Nemotron-Personas-India (CC BY 4.0, see CREDITS.md), split en_IN,
-first of its 11 files (90,910 records, about 220 MB), kept in `<data_dir>/datasets`. Columns:
+first of its 11 files (90,910 records, about 220 MB), kept in `<data_dir>/datasets`
+(`fetch_models.py` fetches it). Columns:
 - uuid: 32 hex characters, the record id
 - sex ("Male" or "Female"), age (int), marital_status, occupation, education_level,
   education_degree, first_language, second_language, third_language, zone, state, district,
@@ -36,7 +38,6 @@ from pathlib import Path
 import httpx
 import psycopg
 import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
 from pgvector.psycopg import register_vector_async
 from psycopg.rows import tuple_row
 
@@ -45,15 +46,14 @@ from pebblin_core.config import Settings
 from pebblin_core.db import migrate
 from pebblin_core.guards.entry import EntryResult, check_entry
 from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.llm.retry import DEFAULT_BACKOFF, RetryingLLM, is_load_failure
 from pebblin_core.llm.types import LLM, LLMOutputError
 from pebblin_core.matching.synthetic import PersonaError, generate_persona, insert_synthetic
+from pebblin_core.models import PERSONA_DATASET_DIR, PERSONA_DATASET_FILE, force_offline
 from pebblin_core.persona import build
 from pebblin_core.persona.vectors import BgeM3Embedder, Embedder, refresh_user_vectors
 from pebblin_core.winloop import use_selector_loop
 
-DATASET = "nvidia/Nemotron-Personas-India"
-REVISION = "adefeefcc0fc3f85726d20bed0e4ed8d66372a54"
-DATA_FILE = "data/en_IN-00000-of-00011.parquet"
 AGES = range(18, 41)
 AGE_GROUPS = ((18, 24), (25, 29), (30, 34), (35, 40))
 # The groups in the order places are handed out, so any pool size is as even as it can be.
@@ -63,15 +63,13 @@ log = logging.getLogger("seed_synthetic")
 
 
 def dataset_file(data_dir: Path) -> Path:
-    """The records file, downloaded if it is not there yet."""
-    folder = data_dir / "datasets" / "nemotron-personas-india"
-    if (folder / DATA_FILE).exists():
-        return folder / DATA_FILE
-    return Path(
-        hf_hub_download(
-            DATASET, DATA_FILE, repo_type="dataset", revision=REVISION, local_dir=folder
+    """The records file. Never downloaded here: exits with what to run if it is missing."""
+    path = data_dir / PERSONA_DATASET_DIR / PERSONA_DATASET_FILE
+    if not path.exists():
+        raise SystemExit(
+            f"{path} is missing. The owner fetches it with `uv run python scripts/fetch_models.py`."
         )
-    )
+    return path
 
 
 def load_records(path: Path, seed: int) -> list[dict]:
@@ -122,6 +120,8 @@ async def seed(
     """Bring the pool to `count` personas, balanced by sex and age.
 
     Returns (inserted now, already there). A group with no usable record left stays short.
+    A call whose model would not load (`llm` has retried it already) passes the record over;
+    a stored profile it was completing waits for the next run.
     """
     by_id = {r["uuid"]: r for r in records}
     inserted = existing = 0
@@ -136,7 +136,13 @@ async def seed(
         if complete:
             existing += 1
         else:  # a stopped run stored the profile: only the card and vectors are missing
-            await build.build_date_card(conn, user_id, llm, provisional=False)
+            try:
+                await build.build_date_card(conn, user_id, llm, provisional=False)
+            except Exception as error:
+                if not is_load_failure(error):
+                    raise
+                log.warning("left %s for the next run: %s", user_id, type(error).__name__)
+                continue
             await refresh_user_vectors(conn, user_id, embedder)
             inserted += 1
 
@@ -156,7 +162,9 @@ async def seed(
         try:
             persona = await generate_persona(record, llm, rng, check=check)
             await insert_synthetic(conn, persona, rng, settings, llm, embedder)
-        except (PersonaError, LLMOutputError) as error:
+        except Exception as error:
+            if not isinstance(error, (PersonaError, LLMOutputError)) and not is_load_failure(error):
+                raise
             log.warning("passed over record %s: %s", record["uuid"], type(error).__name__)
             continue
         held[group] += 1
@@ -165,10 +173,15 @@ async def seed(
     return inserted, existing
 
 
+def make_llm(settings: Settings, http: httpx.AsyncClient) -> RetryingLLM:
+    """The gateway, with a call whose model failed to load tried again after a back-off."""
+    return RetryingLLM(OllamaGateway(settings, http), DEFAULT_BACKOFF)
+
+
 def load_check() -> Callable[[str], EntryResult]:
-    """`check_entry` on the models the API uses, on the CPU."""
+    """`check_entry` for a profile answer, on the models the API uses, on the CPU."""
     models = load_models()
-    return lambda text: check_entry(text, *models)
+    return lambda text: check_entry(text, *models, kind="profile")
 
 
 async def run(count: int, seed_value: int) -> int:
@@ -182,9 +195,9 @@ async def run(count: int, seed_value: int) -> int:
         await migrate(conn)
         await register_vector_async(conn)
         async with httpx.AsyncClient() as http:
-            llm = OllamaGateway(settings, http)
             inserted, existing = await seed(
-                conn, records, count, seed_value, settings, llm, embedder, check
+                conn, records, count, seed_value, settings, make_llm(settings, http), embedder,
+                check,
             )
     there = f" ({existing} already there)" if existing else ""
     print(f"{inserted} personas inserted{there}")
@@ -196,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--count", type=int, default=60)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
+    force_offline(Settings().data_dir)  # before any model library is imported
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
     log.setLevel(logging.INFO)
     use_selector_loop()

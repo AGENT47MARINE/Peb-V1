@@ -154,17 +154,20 @@ export default function Premiere() {
     markFinished(id).then(setRecap, fail);
   }, [id, fail]);
 
-  // The recap card must reach the chat, so a `finished` that did not arrive is sent again.
+  // The recap card must reach the chat, so a `finished` that did not arrive is sent again,
+  // unless the premiere is gone.
   useEffect(() => {
-    if (!finished || recap) return;
+    if (!finished || recap || gone) return;
     const timer = setInterval(() => markFinished(id).then(setRecap, fail), REACTIONS_MS);
     return () => clearInterval(timer);
-  }, [id, finished, recap, fail]);
+  }, [id, finished, recap, gone, fail]);
 
-  // The recap is recomputed as reactions arrive.
+  // The recap is recomputed as reactions arrive. It is read only once `finished` has been
+  // answered: until the server has saved that, moments come without their reactions.
+  const saved = recap !== undefined;
   useEffect(() => {
-    if (finished) getRecap(id).then(setRecap, () => {}); // 409 until `finished` is saved
-  }, [id, finished, reactions.length]);
+    if (finished && saved) getRecap(id).then(setRecap, () => {});
+  }, [id, finished, saved, reactions.length]);
 
   /** An action on the session. A refusal is shown, and the server asked how things stand. */
   const act = (work: () => Promise<Session>) =>
@@ -209,6 +212,7 @@ export default function Premiere() {
   }
 
   const them = view?.them;
+  const theirName = them?.first_name || 'Someone';
   const lapsed = session?.status === 'lapsed' && session.by === 'me' && session.id === waitedFor;
   const solo = <Button title="Watch on your own" onPress={watchAlone} />;
   const invited = session?.status === 'inviting' && session.by === 'them';
@@ -230,7 +234,7 @@ export default function Premiere() {
               : `Your agents are still on their date, about ${view.eta_min} min`}
           </Heading>
           <View style={styles.row}>
-            <Text>With {them.first_name}</Text>
+            <Text>{`With ${theirName}`}</Text>
             {them.is_synthetic && <AiPersonaBadge />}
           </View>
           <ErrorText>{failure?.message}</ErrorText>
@@ -249,7 +253,7 @@ export default function Premiere() {
               <Text>
                 {session.by === 'me'
                   ? 'Waiting for them to join'
-                  : `${them!.first_name} wants to watch together`}
+                  : `${theirName} wants to watch together`}
               </Text>
               {joinButton}
               {solo}
@@ -270,7 +274,7 @@ export default function Premiere() {
         <>
           {mode === 'solo' && invited && (
             <>
-              <Text>{`${them.first_name} wants to watch together`}</Text>
+              <Text>{`${theirName} wants to watch together`}</Text>
               {joinButton}
             </>
           )}
@@ -282,22 +286,24 @@ export default function Premiere() {
               together ? (ended ? turns.length : turns.filter((t) => t.idx <= line).length) : undefined
             }
             pace={pace.current}
-            otherName={them.first_name}
+            otherName={theirName}
             otherIsSynthetic={them.is_synthetic}
             onFinished={finish}
             onPressLine={(turn) => setOpen(open === turn.idx ? null : turn.idx)}
             // Only shown lines have this, so no reaction comes before its line.
-            below={(turn) => (
-              <ReactionBar
-                own={turn.speaker === turn.you}
-                reactions={reactions.filter((r) => r.turn_idx === turn.idx)}
-                open={open === turn.idx}
-                busy={busy}
-                onReact={(kind) => void react(turn, kind)}
-              />
-            )}
+            below={(turn) =>
+              turn.withheld ? null : (
+                <ReactionBar
+                  own={turn.speaker === turn.you}
+                  reactions={reactions.filter((r) => r.turn_idx === turn.idx)}
+                  open={open === turn.idx}
+                  busy={busy}
+                  onReact={(kind) => void react(turn, kind)}
+                />
+              )
+            }
           />
-          {recap && <RecapCard recap={recap} turns={turns} them={them} />}
+          {recap && <RecapCard recap={recap} dateId={id} turns={turns} them={them} />}
         </>
       )}
     </Page>

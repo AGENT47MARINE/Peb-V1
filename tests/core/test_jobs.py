@@ -1,10 +1,12 @@
 import asyncio
+import inspect
 import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from helpers import all_
+from pebblin_core import jobs
 from pebblin_core.config import Settings
 from pebblin_core.jobs import (
     Priority,
@@ -12,6 +14,7 @@ from pebblin_core.jobs import (
     complete,
     enqueue,
     fail,
+    recover_at_start,
     recover_stale,
 )
 from pebblin_worker import handlers, scheduler
@@ -103,7 +106,7 @@ async def test_dedupe_key(db):
 
 
 async def test_dead_after_three(db, caplog):
-    job_id = await enqueue(db, "photo.tag", {}, Priority.PHOTO)
+    job_id = await enqueue(db, "drop.prepare", {}, Priority.DROP_PREP)
     at = _now()
     for attempt in (1, 2):
         assert (await claim_next(db, "w", now=at)).attempts == attempt
@@ -120,7 +123,29 @@ async def test_dead_after_three(db, caplog):
         await fail(db, job_id, "TimeoutError")
     assert (await _job(db, job_id))[:2] == ("dead", 3)
     [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert "photo.tag" in record.getMessage() and "TimeoutError" in record.getMessage()
+    assert "drop.prepare" in record.getMessage() and "TimeoutError" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["date.turn", "trailer.write", "premiere.review", "persona.reply", "photo.tag",
+     "card.build", "style.notes"],
+)
+async def test_llm_jobs_back_off_longer(db, kind):
+    """A model that is loading or swapping needs longer than 5 s: 15 s, then 45 s. Spent
+    queued, not running, so it never counts towards a stale job's 5 minutes."""
+    job_id = await enqueue(db, kind, {"date_id": 0, "chat_id": 0}, Priority.PHOTO)
+    at = _now()
+    for attempt, seconds in ((1, 15), (2, 45)):
+        assert (await claim_next(db, "w", now=at)).attempts == attempt
+        before = _now()
+        await fail(db, job_id, "HTTPStatusError")
+        status, _, _, run_after, _ = await _job(db, job_id)
+        assert status == "queued"
+        backoff = timedelta(seconds=seconds)
+        assert backoff - timedelta(seconds=1) < run_after - before < backoff + timedelta(seconds=1)
+        at = run_after + timedelta(seconds=1)
+    assert sum(jobs.LLM_BACKOFF_SECONDS) < jobs.STALE_AFTER.total_seconds()
 
 
 async def _running_date(db, make_users) -> int:
@@ -155,14 +180,184 @@ async def test_dead_date_turn_leaves_an_aborted_date_alone(db, make_users):
     assert await all_(db, "SELECT status FROM dates") == [("aborted",)]
 
 
+async def running_for(db, minutes: int) -> None:
+    """Every running job started `minutes` ago, on the database's clock."""
+    await db.execute(
+        "UPDATE jobs SET updated_at = now() - make_interval(mins => %s) "
+        "WHERE status = 'running'",
+        (minutes,),
+    )
+
+
 async def test_recover_stale(db):
+    """After 5 minutes without a heartbeat, on the database's clock (final review B minor):
+    the worker's may differ."""
+    assert jobs.STALE_AFTER == timedelta(minutes=5)
     job_id = await enqueue(db, "x", {}, Priority.PHOTO)
     await claim_next(db, "w")
-    await recover_stale(db, _now() + timedelta(minutes=4))
+    await running_for(db, 4)
+    await recover_stale(db)
     assert (await _job(db, job_id))[0] == "running"
-    await recover_stale(db, _now() + timedelta(minutes=6))
+    await running_for(db, 6)
+    await recover_stale(db)
     status, _, _, _, locked_by = await _job(db, job_id)
     assert (status, locked_by) == ("queued", None)
+
+
+def test_the_heartbeat_beats_well_inside_the_stale_window():
+    """C8: a live job's heartbeat refreshes it every 60 s, so a job of any length stays
+    fresh; only a dead worker's job goes 5 minutes without one."""
+    from pebblin_worker import main
+
+    assert main.HEARTBEAT_SECONDS == 60
+    assert 3 * main.HEARTBEAT_SECONDS < jobs.STALE_AFTER.total_seconds()
+    # STALE_AFTER's docstring says why 5 minutes is enough.
+    doc = inspect.getsource(jobs).split("STALE_AFTER = ")[1].split('"""')[1]
+    assert "heartbeat" in doc and "dead worker" in doc
+
+
+# --- C8: a heartbeat while a handler runs ---
+
+
+async def test_a_long_job_with_its_heartbeat_is_not_recovered(pool, db, deps, monkeypatch):
+    """A job that has run longer than STALE_AFTER, with the heartbeat beating, stays
+    running through the stale sweep and then completes."""
+    from pebblin_worker import main
+
+    monkeypatch.setattr(main, "HEARTBEAT_SECONDS", 0.05)
+    seen = []
+
+    async def handler(conn, job, got_deps):
+        # Claimed longer ago than STALE_AFTER, as a slow editor job would have been.
+        await db.execute(
+            "UPDATE jobs SET updated_at = now() - %s::interval WHERE id = %s",
+            (jobs.STALE_AFTER + timedelta(minutes=1), job.id),
+        )
+        # Beats meanwhile: wait for one, however busy the machine.
+        for _ in range(250):
+            [(fresh,)] = await all_(
+                db, "SELECT now() - updated_at < interval '1 minute' FROM jobs WHERE id = %s",
+                (job.id,),
+            )
+            if fresh:
+                break
+            await asyncio.sleep(0.02)
+        await recover_stale(db)
+        seen.append((await _job(db, job.id))[0])
+
+    monkeypatch.setitem(handlers.HANDLERS, "test.long", handler)
+    job_id = await enqueue(db, "test.long", {}, Priority.PHOTO)
+    assert await run_once(pool, deps, "w")
+    assert seen == ["running"]
+    assert (await _job(db, job_id))[:2] == ("done", 1)
+
+
+async def test_a_job_whose_heartbeat_stopped_is_recovered(pool, db):
+    """The worker died: its heartbeat stopped with it, and the sweep takes the job back."""
+    from pebblin_worker import main
+
+    job_id = await enqueue(db, "x", {}, Priority.PHOTO)
+    await claim_next(db, "w")
+    stop = asyncio.Event()
+    beat = asyncio.create_task(main.beat(pool, job_id, stop, every=0.05))
+    await running_for(db, 6)
+    for _ in range(250):  # until a beat lands, however busy the machine
+        [(fresh,)] = await all_(
+            db, "SELECT now() - updated_at < interval '1 minute' FROM jobs WHERE id = %s",
+            (job_id,),
+        )
+        if fresh:
+            break
+        await asyncio.sleep(0.02)
+    await recover_stale(db)
+    assert (await _job(db, job_id))[0] == "running"  # beaten fresh
+
+    stop.set()
+    await asyncio.wait_for(beat, 5)  # no beat after this
+    await running_for(db, 6)
+    await asyncio.sleep(0.2)
+    await recover_stale(db)
+    assert (await _job(db, job_id))[0::4] == ("queued", None)
+
+
+async def test_a_beat_only_touches_a_running_job(db):
+    job_id = await enqueue(db, "x", {}, Priority.PHOTO)
+    await claim_next(db, "w")
+    await complete(db, job_id)
+    await db.execute("UPDATE jobs SET updated_at = now() - interval '1 hour'")
+    await jobs.heartbeat(db, job_id)
+    [(age,)] = await all_(db, "SELECT now() - updated_at FROM jobs")
+    assert age > timedelta(minutes=59)
+
+
+@pytest.mark.parametrize("outcome", ["complete", "fail"])
+async def test_the_heartbeat_stops_before_complete_or_fail(pool, db, deps, monkeypatch, outcome):
+    from pebblin_worker import main
+
+    monkeypatch.setattr(main, "HEARTBEAT_SECONDS", 0.02)
+    events: list[str] = []
+    real_beat, real_complete, real_fail = jobs.heartbeat, main.complete, main.fail
+
+    async def logged_beat(conn, job_id):
+        events.append("beat")
+        await real_beat(conn, job_id)
+
+    async def logged_complete(conn, job_id):
+        events.append("complete")
+        await real_complete(conn, job_id)
+
+    async def logged_fail(conn, job_id, error):
+        events.append("fail")
+        await real_fail(conn, job_id, error)
+
+    async def handler(conn, job, got_deps):
+        for _ in range(250):  # until it has beaten twice, however busy the machine
+            if events.count("beat") >= 2:
+                break
+            await asyncio.sleep(0.02)
+        if outcome == "fail":
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(main, "heartbeat", logged_beat)
+    monkeypatch.setattr(main, "complete", logged_complete)
+    monkeypatch.setattr(main, "fail", logged_fail)
+    monkeypatch.setitem(handlers.HANDLERS, "test.beat", handler)
+    await enqueue(db, "test.beat", {}, Priority.PHOTO)
+
+    assert await run_once(pool, deps, "w")
+    await asyncio.sleep(0.1)  # a beat left running would show up here
+
+    assert events.count("beat") >= 2
+    assert events[-1] == outcome and outcome not in events[:-1]
+
+
+async def test_recover_at_start_takes_back_every_job_another_worker_left_running(
+    db, make_users
+):
+    """At worker start, a job another worker id left running comes back whatever its age;
+    one at its last attempt ends dead, as a stale job does. A job the starting worker
+    itself holds is left alone. The POC runs one worker, so another id is a stopped one."""
+    date_id = await _running_date(db, make_users)
+    young = await enqueue(db, "x", {}, Priority.PHOTO)
+    await claim_next(db, "host:1")  # a minute ago, say: far from stale
+    spent = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, spent, 3)  # by worker "w"
+    mine = await enqueue(db, "y", {}, Priority.PHOTO)
+    await claim_next(db, "host:2")
+
+    await recover_at_start(db, "host:2")
+
+    assert (await _job(db, young))[0::4] == ("queued", None)
+    assert (await _job(db, spent))[:3] == ("dead", 3, "LostJob")
+    assert await all_(db, "SELECT status FROM dates") == [("failed",)]
+    assert (await _job(db, mine))[0::4] == ("running", "host:2")
+
+
+async def test_a_delay_counts_on_the_database_clock(db):
+    job_id = await enqueue(db, "x", {}, Priority.PHOTO, delay=timedelta(minutes=2))
+    [(waits,)] = await all_(db, "SELECT run_after - now() FROM jobs WHERE id = %s", (job_id,))
+    assert timedelta(minutes=2) - timedelta(seconds=1) < waits <= timedelta(minutes=2)
+    assert await claim_next(db, "w") is None
 
 
 async def _claim_times(conn, job_id, times):
@@ -177,7 +372,8 @@ async def test_stale_job_under_the_limit_is_requeued(db, make_users):
     date_id = await _running_date(db, make_users)
     job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
     await _claim_times(db, job_id, 2)
-    await recover_stale(db, _now() + timedelta(minutes=6))
+    await running_for(db, 6)
+    await recover_stale(db)
     status, attempts, _, _, locked_by = await _job(db, job_id)
     assert (status, attempts, locked_by) == ("queued", 2, None)
     assert await all_(db, "SELECT status FROM dates") == [("running",)]
@@ -188,10 +384,12 @@ async def test_stale_job_at_the_limit_is_dead_and_fails_its_date(db, make_users,
     date_id = await _running_date(db, make_users)
     job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
     await _claim_times(db, job_id, 3)
-    await recover_stale(db, _now() + timedelta(minutes=4))  # not stale yet
+    await running_for(db, 4)
+    await recover_stale(db)  # not stale yet
     assert (await _job(db, job_id))[0] == "running"
+    await running_for(db, 6)
     with caplog.at_level(logging.WARNING):
-        await recover_stale(db, _now() + timedelta(minutes=6))
+        await recover_stale(db)
     status, attempts, last_error, _, locked_by = await _job(db, job_id)
     assert (status, attempts, last_error, locked_by) == ("dead", 3, "StaleJob", None)
     [(date_status, ended_at)] = await all_(db, "SELECT status, ended_at FROM dates")
@@ -268,6 +466,7 @@ async def test_tick_recovers_stale_jobs(pool, deps):
     async with pool.connection() as conn:
         job_id = await enqueue(conn, "x", {}, Priority.PHOTO)
         await claim_next(conn, "dead-worker")
-    await scheduler.tick(pool, deps, _now() + timedelta(minutes=6))
+        await running_for(conn, 16)
+    await scheduler.tick(pool, deps, _now())
     async with pool.connection() as conn:
         assert (await _job(conn, job_id))[0] == "queued"

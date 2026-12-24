@@ -1,12 +1,12 @@
 """The practice date: choose an AI persona, watch the agents' date, then say where your own
 agent did not sound like you. Corrections are chips only, never free text."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from pebblin_api.deps import Conn, CurrentUser, advance_onboarding
 from pebblin_core.dates.runner import start_date
@@ -112,8 +112,13 @@ async def start_practice(body: NewPractice, user: CurrentUser, conn: Conn) -> Pr
     return Practice(date_id=date_id)
 
 
+MAX_CORRECTIONS = 64
+"""Corrections one request may send (final review C minor)."""
+
+
 class Correction(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # no free text, so nothing can be injected
+    # No free text, so nothing can be injected. Frozen, so repeats can be told apart.
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     turn_idx: int
     reason: Literal[
@@ -123,8 +128,12 @@ class Correction(BaseModel):
 
 @router.post("/practice/{date_id}/corrections", status_code=202)
 async def correct(
-    date_id: int, body: list[Correction], user: CurrentUser, conn: Conn
+    date_id: int,
+    body: Annotated[list[Correction], Field(max_length=MAX_CORRECTIONS)],
+    user: CurrentUser,
+    conn: Conn,
 ) -> None:
+    body = list(dict.fromkeys(body))  # a repeat inside one request is one correction
     cur = await conn.execute(
         "SELECT 1 FROM dates WHERE id = %s AND kind = 'practice' AND user_a = %s", (date_id, user.id)
     )

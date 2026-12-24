@@ -87,6 +87,17 @@ async def test_stored_summary_that_names_a_secret_is_not_embedded(db, uid):
     assert embedder.texts[0].endswith("Pet peeve: Being late without saying so")
 
 
+async def test_stored_summary_may_say_the_owners_first_name(db, uid):
+    """C1: the owner's first name, a word of their never-share full name, is no leak."""
+    await add_never_share(db, uid, [PiiSpan("Asha Zorvathi", "person", 0, 13, True)])
+    await db.execute("""UPDATE date_cards SET card = '{"style_summary": "Asha is dry."}'""")
+    embedder = StubEmbedder()
+
+    await refresh_user_vectors(db, uid, embedder)
+
+    assert embedder.texts[0].endswith("Asha is dry.")
+
+
 async def test_worker_refreshes_vectors_from_the_job(pool, db, uid, settings):
     from pebblin_worker.handlers import Deps
     from pebblin_worker.main import run_once

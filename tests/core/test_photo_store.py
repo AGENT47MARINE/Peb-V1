@@ -168,7 +168,9 @@ def test_photos_dir_not_synced(settings):
     assert "onedrive" not in str(settings.data_dir).lower()
 
 
-@pytest.mark.parametrize(("score", "flagged"), [(0.79, False), (0.8, True), (0.99, True)])
+@pytest.mark.parametrize(
+    ("score", "flagged"), [(0.79, False), (0.8, True), (0.99, True), (float("nan"), True)]
+)
 def test_nsfw_threshold(monkeypatch, score, flagged):
     classifier = NsfwClassifier()
     monkeypatch.setattr(classifier, "score", lambda img: score)

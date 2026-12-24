@@ -39,7 +39,9 @@ async def _activity_events(request: Request, user_id: int, after: int) -> AsyncI
                 yield sse.event(row, id=row["id"])
                 after = row["id"]
             if len(rows) < PAGE and not await sse.woken(queue):
-                yield sse.comment("keep-alive")
+                if (ping := await sse.keep_alive(request, user_id)) is None:
+                    return  # signed out, or the session ran out
+                yield ping
     finally:
         hub.unsubscribe(channel, queue)
 

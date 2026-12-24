@@ -2,6 +2,7 @@
 expiry, acting on cards and "Likes you" (spec 5.5, A20, A21)."""
 
 import asyncio
+import logging
 import math
 from datetime import UTC, date, datetime, timedelta
 
@@ -239,6 +240,22 @@ async def test_no_mirror_item_for_a_blocked_pair(db, person, tess):
     assert await all_(db, "SELECT count(*) FROM drop_items") == [(0,)]
 
 
+async def test_a_relinked_plain_card_shows_the_trailer_already_written(db, person, tess):
+    """Final review B minor: a plain card re-linked to a date whose trailer is written
+    already becomes a trailer card, as `save_trailer` would have made it."""
+    ravi, kiran = await person("Ravi"), await person("Kiran")
+    with_trailer, without = await insert_date(db, tess, ravi), await insert_date(db, tess, kiran)
+    await insert_trailer(db, with_trailer)
+    card = await insert_item(db, tess, ravi)
+    other_card = await insert_item(db, tess, kiran)
+
+    await drops._add_mirror(db, tess, ravi, "preparing", with_trailer, NOW)
+    await drops._add_mirror(db, tess, kiran, "preparing", without, NOW)
+
+    assert await item(db, card) == ("trailer", with_trailer)
+    assert await item(db, other_card) == ("plain", without)
+
+
 # --- the batch, and delivery (A21) ---
 
 
@@ -292,6 +309,40 @@ async def test_trailer_not_lost_when_a_date_ends_at_the_drop_hour(pool, db, pers
         ({"date_id": d}, Priority.TRAILER, f"trailer:{d}")
     ]
     assert waited  # the delivery waited on the date the final turn held
+
+
+@pytest.mark.parametrize("fn", ["tick_batch_trailers", "tick_deliver"])
+async def test_one_failing_drop_does_not_stall_the_tick(
+    db, person, tess, monkeypatch, caplog, fn
+):
+    """Final review B minor: each drop in its own try, so one that raises is logged (its
+    class name only) and the next drop goes ahead."""
+    ravi = await person("Ravi")
+    yesterday = date.today() - timedelta(days=1)
+    broken, fine = await insert_drop(db, tess, day=yesterday), await insert_drop(db, ravi)
+    await insert_drop(db, tess, day=yesterday - timedelta(days=1))  # neither is a first drop
+    await insert_drop(db, ravi, day=yesterday - timedelta(days=1))
+    await db.execute(
+        "UPDATE drops SET prepared_at = NULL, delivered_at = NULL WHERE id IN (%s, %s)",
+        (broken, fine),
+    )
+    target = "close_batch_if_done" if fn == "tick_batch_trailers" else "deliver"
+    real = getattr(drops, target)
+
+    async def raise_for_broken(conn, drop_id, now):
+        if drop_id == broken:
+            raise RuntimeError("a turn's text")
+        return await real(conn, drop_id, now)
+
+    monkeypatch.setattr(drops, target, raise_for_broken)
+    with caplog.at_level(logging.ERROR, logger="pebblin_core.drops"):
+        await tick(db, getattr(drops, fn), at(21, 0))
+
+    prepared, delivered = await drop_row(db, fine)
+    assert prepared and (delivered or fn == "tick_batch_trailers")
+    assert await drop_row(db, broken) == (False, False)
+    assert f"drop {broken}" in caplog.text and "RuntimeError" in caplog.text
+    assert "a turn's text" not in caplog.text
 
 
 async def test_lost_trailers_are_queued_by_the_tick(db, person, tess):
@@ -494,13 +545,14 @@ async def test_dead_first_drop_is_queued_again(pool, db, person, tess, monkeypat
     now = datetime.now(UTC)
     await tick(db, drops.tick_prepare, now)
 
-    [(payload, priority, key, run_after)] = await all_(
+    [(payload, priority, key, waits)] = await all_(
         db,
-        "SELECT payload, priority, dedupe_key, run_after FROM jobs "
+        "SELECT payload, priority, dedupe_key, run_after - now() FROM jobs "
         "WHERE kind = 'drop.first' AND status = 'queued'",
     )
     assert (payload, priority, key) == ({"user_id": tess}, Priority.DROP_PREP, f"first-drop:{tess}")
-    assert run_after == now + drops.RETRY_AFTER
+    # On the database's clock (final review B minor).
+    assert drops.RETRY_AFTER - timedelta(seconds=2) < waits <= drops.RETRY_AFTER
     await tick(db, drops.tick_prepare, now)  # never twice
     assert len(await jobs_of(db, "drop.first")) == 1
 

@@ -1,18 +1,26 @@
 """A two-label Hugging Face text classifier on the CPU."""
 
-from pebblin_core.config import Settings
+from pathlib import Path
+
+from pebblin_core.models import HF_REVISIONS, hub_cache
 
 
 class BinaryClassifier:
     model_id: str
 
-    def __init__(self, device: str = "cpu"):
+    def __init__(self, device: str = "cpu", data_dir: Path | None = None):
+        """Loads the pinned snapshot from `<data_dir>/models/hub`, or with no `data_dir`
+        from `HF_HOME`. Never downloads."""
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        cache = Settings().data_dir / "models" / "hub"
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_id, cache_dir=cache)
+        pinned = {
+            "cache_dir": hub_cache(data_dir),
+            "revision": HF_REVISIONS[self.model_id],
+            "local_files_only": True,
+        }
+        self._tokenizer = AutoTokenizer.from_pretrained(self.model_id, **pinned)
         self._model = AutoModelForSequenceClassification.from_pretrained(
-            self.model_id, cache_dir=cache
+            self.model_id, **pinned
         ).to(device)
         self._model.eval()
         self._device = device

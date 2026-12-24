@@ -10,6 +10,7 @@ Current paths and their values:
 - `style_notes`: `[text]`, at most 5; `style_notes_upto`: the last correction they cover
 """
 
+import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -20,6 +21,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
+from pebblin_core.guards.common_words import is_common, is_hinglish
 from pebblin_core.guards.pii import PiiSpan
 
 _DATA_DIR = Path(__file__).resolve().parents[4] / "data"
@@ -55,10 +57,32 @@ async def current_fields(conn: AsyncConnection, user_id: int) -> dict[str, Any]:
     return dict(await cur.fetchall())
 
 
+_NAME_KINDS = frozenset({"person", "org"})
+
+
+def _worth_listing(span: PiiSpan) -> bool:
+    """False for a span that would withhold ordinary talk if it were listed (C4, D1): one
+    common word ("love" of a misread "Insta: love it", "@love" too), one with no letters,
+    one under 3 characters, a contact of letters only and 3 letters or fewer ("Men" of
+    "X-Men"), or one Hinglish word ("kuch" of "insta: kuch bhi"). A phone number has no
+    letters by nature and is listed; so is a span with a digit, "_" or "." ("asha_k99",
+    "k99"), and a short name or employer ("Rao", "TCS")."""
+    text = span.text.strip()
+    if len(text) < 3:
+        return False
+    if not any(c.isalpha() for c in text):
+        return span.kind == "phone"
+    if text.isalpha() and len(text) <= 3 and span.kind not in _NAME_KINDS:
+        return False
+    words = re.findall(r"[^\W_]+|_", text)
+    return not (len(words) == 1 and (is_common(words[0]) or is_hinglish(words[0])))
+
+
 async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:
     """Add the values not already listed. They are for the output checker only, and never logged.
 
-    The user's own stored first name is left out, so that their agent can say it.
+    The user's own stored first name is left out, so that their agent can say it, and so is
+    a span `_worth_listing` refuses. Either way the span stays cut from what was typed.
     """
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
@@ -69,6 +93,8 @@ async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSp
         own = first_name.casefold() if first_name else None
         for span in spans:
             if span.kind == "person" and span.self_ref and span.text.casefold() == own:
+                continue
+            if not _worth_listing(span):
                 continue
             await conn.execute(
                 "INSERT INTO never_share (user_id, value, kind) SELECT %(user)s, %(value)s, %(kind)s "
@@ -82,6 +108,22 @@ async def never_share_for(conn: AsyncConnection, user_id: int) -> list[str]:
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute("SELECT value FROM never_share WHERE user_id = %s ORDER BY id", (user_id,))
     return [value for (value,) in await cur.fetchall()]
+
+
+async def never_share_and_names(
+    conn: AsyncConnection, user_ids: list[int]
+) -> tuple[list[str], list[str]]:
+    """Every never-share value of `user_ids` as they are now, and their first names, which
+    either side may say (A31c): what stored text is checked against again when it is read
+    (item 9, C9)."""
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT u.first_name, ARRAY(SELECT n.value FROM never_share n "
+        "WHERE n.user_id = u.id ORDER BY n.id) FROM users u WHERE u.id = ANY(%s) ORDER BY u.id",
+        (list(user_ids),),
+    )
+    rows = await cur.fetchall()
+    return [value for _, values in rows for value in values], [name for name, _ in rows if name]
 
 
 @dataclass(frozen=True)

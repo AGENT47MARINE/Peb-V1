@@ -37,3 +37,12 @@ Openverse, re-encoded as a JPEG of at most 1024 px with metadata removed. The ti
 licence and source page of every file are listed in
 [`tests/fixtures/sensitive/SOURCES.md`](tests/fixtures/sensitive/SOURCES.md). The authors do
 not endorse PEBBLIN.
+
+## Common English words (`data/common_words.txt`)
+
+The top 20,000 word-initial pieces of the SentencePiece vocabulary in the tokenizer of
+**protectai/deberta-v3-base-prompt-injection-v2** by Protect AI,
+<https://huggingface.co/protectai/deberta-v3-base-prompt-injection-v2>, licensed under
+[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), ranked by the vocabulary's own
+scores (`scripts/build_common_words.py`), plus a short hand-written list of everyday
+Indian-English words.

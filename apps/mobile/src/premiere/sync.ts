@@ -45,10 +45,14 @@ export function createSync(session: SyncSession, now: () => number = Date.now) {
     take,
     /** The last line has had its time. */
     ended: (t = now()) => elapsed(t) >= current.n * pace(),
-    /** With the session as just fetched: resets the clock, and returns only new lines. */
+    /**
+     * With the session as just fetched, returns only new lines. A reply's `server_now` is
+     * old by the time it arrives, never early, so the largest offset seen in the session
+     * is the closest to the truth.
+     */
     onRejoin(fetched: SyncSession): number[] {
       current = fetched;
-      offset = millis(fetched.server_now) - now();
+      offset = Math.max(offset, millis(fetched.server_now) - now());
       return take();
     },
   };

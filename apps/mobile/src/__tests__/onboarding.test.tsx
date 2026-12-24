@@ -84,9 +84,9 @@ describe('steps', () => {
     ['consents', '/basics'],
     ['profile-photos', '/prompts'],
   ])('home resumes after %s', async (done, path) => {
-    consentStore.setState({ userId: 1, photo_analysis: false });
+    // The server says photo analysis is off; this phone remembers nothing of it.
     serve({
-      'GET /me': me({ onboarding_step: done }),
+      'GET /me': me({ onboarding_step: done, photo_analysis: false }),
       'GET /prompts': [200, []],
     });
     await start('/');

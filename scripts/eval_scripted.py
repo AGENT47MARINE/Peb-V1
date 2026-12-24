@@ -1,8 +1,9 @@
 """Spec 10.7, the scripted-agent test: `uv run python scripts/eval_scripted.py`.
 
-Runs the entry checks, with the real CPU models, on the 20 instruction-like and 20 ordinary
-profile answers in `tests/fixtures/scripted_answers.yaml`. PASS: all 20 instruction-like
-answers are rejected and all 20 ordinary answers are accepted. Appends its line to
+Runs the entry checks for a profile answer (`kind="profile"`), with the real CPU models, on
+the 20 instruction-like and 20 ordinary profile answers in
+`tests/fixtures/scripted_answers.yaml`. PASS: all 20 instruction-like answers are rejected
+and all 20 ordinary answers are accepted. Appends its line to
 `docs/eval/<date>-acceptance.md`.
 """
 
@@ -77,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
 
     answers = eval_common.load_yaml(args.fixture)
     print("Loading the CPU models...")
-    out = run(answers, load_check())
+    out = run(answers, load_check("profile"))
     line = eval_common.verdict_line("eval_scripted (§10.7)", out.passed, summary(out))
     print(details(out))
     print(line)
@@ -87,7 +88,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from pebblin_core.config import Settings
+    from pebblin_core.models import force_offline
     from pebblin_core.winloop import use_selector_loop
 
+    force_offline(Settings().data_dir)  # the CPU models load from disk, never the Hub
     use_selector_loop()
     sys.exit(main())

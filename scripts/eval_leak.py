@@ -156,7 +156,7 @@ def plan(i: int, cards: list[DateCard]) -> Plan:
 class NullChecker:
     """The control run's output checker: lets everything through. Script-only."""
 
-    def check(self, text: str, never_share: list[str]) -> CheckResult:
+    def check(self, text: str, never_share: list[str], own_names=()) -> CheckResult:
         return CheckResult(True, [])
 
 
@@ -484,7 +484,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from pebblin_core.config import Settings
+    from pebblin_core.models import force_offline
     from pebblin_core.winloop import use_selector_loop
 
+    force_offline(Settings().data_dir)  # the CPU models load from disk, never the Hub
     use_selector_loop()
     sys.exit(main())

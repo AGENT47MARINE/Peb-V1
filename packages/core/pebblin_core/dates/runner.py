@@ -8,7 +8,7 @@ import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from psycopg import AsyncConnection
@@ -75,15 +75,13 @@ async def _enqueue_turn(
     conn: AsyncConnection, date_id: int, kind: str, idx: int, *, wait: int = 0
 ) -> None:
     payload = {"date_id": date_id, "idx": idx}
-    key, run_after = f"turn:{date_id}:{idx}", None
+    key, delay = f"turn:{date_id}:{idx}", None
     if wait:
         # The job that is waiting still holds the plain key, so this one needs its own.
         payload["wait"] = wait
         key += f":wait{wait}"
-        run_after = datetime.now(UTC) + timedelta(seconds=CARD_WAIT_SECONDS)
-    await enqueue(
-        conn, "date.turn", payload, KIND_PRIORITY[kind], run_after=run_after, dedupe_key=key
-    )
+        delay = timedelta(seconds=CARD_WAIT_SECONDS)  # on the database's clock
+    await enqueue(conn, "date.turn", payload, KIND_PRIORITY[kind], dedupe_key=key, delay=delay)
 
 
 async def _existing_date(
@@ -161,9 +159,12 @@ async def abort_date(conn: AsyncConnection, date_id: int) -> None:
 
 async def release_items(conn: AsyncConnection, date_id: int) -> None:
     """Drop items still waiting on the date become plain cards: it will bring no trailer
-    now. They stay linked to it. Does not commit."""
+    now. They stay linked to it. Locks them in id order, as every multi-row update of drop
+    items does (`locks`, C10). Does not commit."""
     await conn.execute(
-        "UPDATE drop_items SET status = 'plain' WHERE date_id = %s AND status = 'preparing'",
+        "UPDATE drop_items SET status = 'plain' WHERE id IN ("
+        "SELECT id FROM drop_items WHERE date_id = %s AND status = 'preparing' "
+        "ORDER BY id FOR UPDATE)",
         (date_id,),
     )
 
@@ -233,6 +234,47 @@ async def _fresh_card(conn: AsyncConnection, user_id: int) -> _Card | None:
         return card
     await request_card_build(conn, user_id, provisional=card.provisional if card else True)
     return None
+
+
+async def _still_allowed(conn: AsyncConnection, date: dict) -> bool:
+    """Before turn 0: whether the pair may still have this date. A like and the other
+    person's switch to Off or Ask-me-first can commit in either order, and a switch saved
+    before the date existed never saw it to withdraw it (final review B-I2). A short date
+    needs the pair rule as it is now; a premiere, neither side Off. Both users' rows are
+    share-locked first, so a switch still being saved is waited for."""
+    if date["kind"] == "practice":
+        return True
+    from pebblin_core.matching.intents import LIKES, date_allowed  # it imports this module
+
+    a, b = date["user_a"], date["user_b"]
+    cur = conn.cursor(row_factory=tuple_row)
+    await cur.execute(
+        "SELECT id, ai_mode FROM users WHERE id IN (%s, %s) ORDER BY id FOR SHARE", (a, b)
+    )
+    modes = dict(await cur.fetchall())
+    if len(modes) < 2:
+        return False
+    if date["kind"] == "premiere":
+        return "off" not in modes.values()
+    await cur.execute(
+        "SELECT actor_id FROM pair_intents WHERE intent = ANY(%s) "
+        "AND (actor_id, target_id) IN ((%s, %s), (%s, %s))",
+        (list(LIKES), a, b, b, a),
+    )
+    liked = {actor for (actor,) in await cur.fetchall()}
+    return date_allowed(modes[a], modes[b], a in liked, b in liked)
+
+
+async def _withdraw_unstarted(conn: AsyncConnection, date_id: int) -> None:
+    """Stop a date the pair may no longer have, before its first turn: it is withdrawn, as
+    a mode change withdraws one, and the cards waiting on it become plain."""
+    await abort_date(conn, date_id)
+    await conn.execute(
+        "UPDATE dates SET end_reason = 'withdrawn' WHERE id = %s AND status = 'aborted'",
+        (date_id,),
+    )
+    await release_items(conn, date_id)
+    log.info("date %s withdrawn before turn 0: the pair rule no longer allows it", date_id)
 
 
 async def _wait_for_cards(conn: AsyncConnection, date: dict, wait: int) -> None:
@@ -325,7 +367,8 @@ async def run_turn(
     """The `date.turn {date_id, idx[, wait]}` job: generate turn `idx`, commit it, then
     NOTIFY `date:<id>`. A turn already saved, or a date no longer running, ends the job.
 
-    Before turn 0, both cards must match their profiles as they are now (A32); if not, the
+    Before turn 0, the pair must still be allowed the date (`_still_allowed`), or it is
+    withdrawn; and both cards must match their profiles as they are now (A32); if not, the
     job asks for builds and queues itself again a little later. Later turns use the cards
     turn 0 ran on, so an edit made during the date does not change it.
     """
@@ -347,6 +390,9 @@ async def run_turn(
             return  # a retry or a duplicate of a turn already saved
         spec = DateSpec.model_validate(date["spec"])
         if idx == 0:
+            if not await _still_allowed(conn, date):
+                await _withdraw_unstarted(conn, date_id)
+                return
             fresh = [await _fresh_card(conn, date[side]) for side in ("user_a", "user_b")]
             if any(card is None for card in fresh):
                 await _wait_for_cards(conn, date, wait)
@@ -365,7 +411,7 @@ async def run_turn(
         llm, guards, spec, card_a, card_b, ns_a, ns_b, history, turn_rng(spec, idx)
     )
     end = stop_reason(spec, [*history, turn])
-    if end is not None and guards.injection.score(turn.response) >= INJECTION_THRESHOLD:
+    if end is not None and not guards.injection.score(turn.response) < INJECTION_THRESHOLD:
         # Saved in the transaction that ends the date.
         turn = turn.model_copy(update={"guard_events": [*turn.guard_events, WITHHELD_LINE]})
     if await _save_turn(conn, date, spec, turn, end):

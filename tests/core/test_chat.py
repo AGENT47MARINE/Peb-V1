@@ -103,9 +103,17 @@ def fake_llm() -> FakeLLM:
     ])
 
 
-async def ask(llm, *, history=HISTORY, never_share=(HUMAN_SECRET, PERSONA_SECRET), hint="") -> str:
+async def ask(
+    llm,
+    *,
+    history=HISTORY,
+    never_share=(HUMAN_SECRET, PERSONA_SECRET),
+    hint="",
+    toxicity=TOXICITY,
+) -> str:
     return await persona_reply(
-        llm, CHECKER, TOXICITY, PERSONA_CARD, hint, list(history), list(never_share)
+        llm, CHECKER, toxicity, PERSONA_CARD, hint, list(history),
+        list(never_share), human_name="Asha",
     )
 
 
@@ -168,6 +176,36 @@ async def test_persona_reply_regenerates_on_each_check(bad, reason):
 
     assert said == clean_replies(1)[0].response
     assert reason in last_note(llm.calls[1])
+
+
+async def test_persona_reply_may_say_both_first_names():
+    """The persona's own first name and its person's are no leak, though each is a word of
+    a never-share value (A31c); the rest of such a value still is."""
+    line = "Asha, Kabir here. The monsoon wins, always."
+    llm = FakeLLM([reply(line)])
+
+    assert await ask(llm, never_share=("Asha Zorvathi", "Kabir Malhotra")) == line
+    assert len(llm.calls) == 1
+
+    llm = FakeLLM([reply("Malhotra is my surname, Asha."), *clean_replies(1)])
+    assert await ask(llm, never_share=("Asha Zorvathi", "Kabir Malhotra")) == (
+        clean_replies(1)[0].response
+    )
+    assert "isn't yours to share" in last_note(llm.calls[1])
+
+
+async def test_persona_reply_a_nan_toxicity_score_fails_closed():
+    """A toxicity score that is not a number counts as toxic: never a pass."""
+
+    class NaN:
+        def score(self, text: str) -> float:
+            return float("nan")
+
+    llm = FakeLLM(clean_replies(3))
+
+    assert await ask(llm, toxicity=NaN()) in fallback_lines()
+    assert len(llm.calls) == 3
+    assert "Keep it kind" in last_note(llm.calls[1])
 
 
 async def test_persona_reply_honest_admission_passes():
@@ -500,6 +538,26 @@ async def test_persona_reply_checks_both_never_share_lists(pool, db, persona_cha
     assert len(llm.calls) == 3
 
 
+async def test_persona_reply_job_may_say_both_first_names(pool, db, persona_chat):
+    """The job reads its person's first name, so neither first name counts as a leak of
+    the never-share value it is a word of."""
+    chat, human, persona = persona_chat
+    await db.execute("UPDATE users SET first_name = 'Asha' WHERE id = %s", (human,))
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) "
+        "VALUES (%s, 'Asha Zorvathi', 'person'), (%s, 'Kabir Malhotra', 'person')",
+        (human, persona),
+    )
+    await send_message(db, chat, human, "Who's this?")
+    line = "Asha, Kabir here. The monsoon wins, always."
+    llm = FakeLLM([reply(line)])
+
+    await run_reply(pool, db, worker(llm))
+
+    assert (await messages(db, chat))[-1] == (persona, line, True)
+    assert len(llm.calls) == 1
+
+
 async def test_persona_reply_hint_is_their_trailer(pool, db, persona_chat):
     chat, human, persona = persona_chat
     spec = make_spec("short", Random(1), None, None)
@@ -524,6 +582,41 @@ async def test_persona_reply_hint_is_their_trailer(pool, db, persona_chat):
 
     system = llm.calls[0].messages[0]["content"]
     assert "You both love the monsoon." in system and "Flooded trains: yes or no?" in system
+
+
+async def test_persona_reply_hint_is_masked_against_both_never_share_lists(
+    pool, db, persona_chat
+):
+    """C9: the trailer's text was checked when it was written; a never-share value added
+    since keeps it out of the persona's hint. Both first names are no leak."""
+    chat, human, persona = persona_chat
+    spec = make_spec("short", Random(1), None, None)
+    [(date_id,)] = await all_(
+        db,
+        "INSERT INTO dates (kind, user_a, user_b, scenario_id, spec, status) "
+        "VALUES ('short', %s, %s, %s, %s, 'done') RETURNING id",
+        (human, persona, spec.scenario_id, Jsonb(spec.model_dump(mode="json"))),
+    )
+    content = {
+        "why_click": "Kabir, you both love the monsoon.",
+        "icebreaker": f"Still near {HUMAN_SECRET}?",
+    }
+    await db.execute(
+        "INSERT INTO trailers (date_id, content) VALUES (%s, %s)", (date_id, Jsonb(content))
+    )
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) "
+        "VALUES (%s, %s, 'address'), (%s, 'Kabir Malhotra', 'person')",
+        (human, HUMAN_SECRET, persona),
+    )
+    await send_message(db, chat, human, "Hi!")
+    llm = FakeLLM(clean_replies(1))
+
+    await run_reply(pool, db, worker(llm))
+
+    system = llm.calls[0].messages[0]["content"]
+    assert "Kabir, you both love the monsoon." in system
+    assert "Zorblax" not in system and "Suggested first message" not in system
 
 
 async def test_no_persona_reply_after_a_block(pool, db, persona_chat):
@@ -562,6 +655,37 @@ async def test_persona_reply_dropped_when_blocked_meanwhile(pool, db, persona_ch
     assert await messages(db, chat) == [(human, "Hello?", False)]
     assert await activity(db, human) == []
     assert await reply_jobs(db) == []
+
+
+class BlockAfterStoring:
+    """A block that commits after the reply is stored, before its person is told."""
+
+    def __init__(self, pool, human: int, persona: int):
+        self.pool, self.human, self.persona = pool, human, persona
+
+    async def __call__(self, conn, chat_id, to, body):
+        message_id = await self.store(conn, chat_id, to, body)
+        async with self.pool.connection() as other:
+            await block(other, self.human, self.persona)
+        return message_id
+
+
+async def test_no_tell_once_the_chat_closed_after_the_reply(
+    pool, db, persona_chat, monkeypatch
+):
+    """Final review B minor: the tell checks the chat again in its own transaction."""
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    from pebblin_core import chat as chat_module
+
+    late_block = BlockAfterStoring(pool, human, persona)
+    late_block.store = chat_module._store_reply
+    monkeypatch.setattr(chat_module, "_store_reply", late_block)
+
+    await run_reply(pool, db, worker(FakeLLM(clean_replies(1))))
+
+    assert len(await messages(db, chat)) == 2  # stored before the block
+    assert await activity(db, human) == []
 
 
 async def test_nothing_to_answer_runs_no_model(pool, db, persona_chat):
@@ -635,6 +759,234 @@ async def test_answer_as_persona_ignores_chats_between_people(db, people):
     chat = await open_chat(db, a, b)
     await send_message(db, chat, a, "Hi!")
     assert await answer_as_persona(db, chat, FakeLLM([]), CHECKER, TOXICITY) is None
+
+
+# --- a reply that keeps failing (final review B-I3) ---
+
+
+async def kill_reply_job(db, payload_filter: str = "") -> None:
+    """End the queued persona.reply job dead, as three failed runs would."""
+    from pebblin_core.jobs import fail
+
+    [(job_id,)] = await all_(
+        db,
+        "UPDATE jobs SET status = 'running', attempts = 3 WHERE id = (SELECT id FROM jobs "
+        "WHERE kind = 'persona.reply' AND status = 'queued' ORDER BY id DESC LIMIT 1) "
+        "RETURNING id",
+    )
+    await fail(db, job_id, "HTTPStatusError")
+
+
+async def test_a_dead_reply_is_tried_once_more_later(db, persona_chat):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    before = datetime.now(UTC)
+
+    await kill_reply_job(db)
+
+    [(payload, priority, key, run_after)] = await reply_jobs(db)
+    assert payload == {"chat_id": chat, "retry": 1}
+    assert (priority, key) == (Priority.PERSONA_REPLY, f"reply:{chat}")
+    assert timedelta(seconds=110) < run_after - before < timedelta(seconds=130)
+    assert await messages(db, chat) == [(human, "Hello?", False)]
+
+
+async def fallback_jobs(db) -> list[tuple]:
+    return await all_(
+        db,
+        "SELECT payload, priority, dedupe_key FROM jobs "
+        "WHERE kind = 'persona.fallback' AND status = 'queued' ORDER BY id",
+    )
+
+
+async def test_a_reply_dead_twice_leaves_a_guarded_fallback(pool, db, persona_chat):
+    chat, human, persona = persona_chat
+    # The first fallback line leaks the human's never-share value: it is passed over.
+    first = fallback_lines()[0]
+    await db.execute(
+        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, %s, 'manual')",
+        (human, first.rstrip("?.!").split(".")[0]),
+    )
+    await send_message(db, chat, human, "Hello?")
+    await kill_reply_job(db)
+    await kill_reply_job(db)  # the one more try dies too
+
+    # C7: the dead hook only queues a model-free job; nothing is stored inside fail().
+    assert await messages(db, chat) == [(human, "Hello?", False)]
+    assert await fallback_jobs(db) == [({"chat_id": chat}, Priority.PERSONA_REPLY,
+                                        f"fallback:{chat}")]
+    assert await run_once(pool, worker(FakeLLM([])), "test")  # no model call
+
+    [_, (sender, body, is_ai)] = await messages(db, chat)
+    assert (sender, is_ai) == (persona, True)
+    assert body in fallback_lines() and body != first
+    assert await reply_jobs(db) == []
+    [(kind, payload)] = await activity(db, human)
+    assert kind == "message" and payload["chat_id"] == chat
+    assert await activity(db, persona) == []  # an AI persona has no phone
+
+
+async def test_no_fallback_once_the_chat_closed_or_was_answered(pool, db, persona_chat):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await kill_reply_job(db)
+    await block(db, human, persona)
+    await kill_reply_job(db)
+    assert await run_once(pool, worker(FakeLLM([])), "test")
+    assert await messages(db, chat) == [(human, "Hello?", False)]
+    assert await activity(db, human) == []
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'persona.fallback'") == [("done",)]
+
+
+async def test_one_fallback_job_per_chat(db, persona_chat):
+    from pebblin_core.jobs import DEAD_HOOKS, LLM_KINDS
+
+    chat, _, _ = persona_chat
+    for _ in range(2):
+        await DEAD_HOOKS["persona.reply"](db, {"chat_id": chat, "retry": 1})
+    assert len(await fallback_jobs(db)) == 1
+    # Registered, and with no model call it backs off like any other job.
+    assert "persona.fallback" in HANDLERS and "persona.fallback" not in LLM_KINDS
+
+
+async def test_a_second_death_and_a_new_message_do_not_deadlock(
+    pool, db, persona_chat, monkeypatch
+):
+    """The re-reviewer's 40P01 (C7): the API's send_message holds the chat lock and waits to
+    queue a reply behind the dying job's dedupe key, while fail() for that job, in its own
+    transaction, used to store the fallback and so wait for the chat lock."""
+    import asyncio
+
+    from pebblin_core import chat as chat_mod
+    from pebblin_core.jobs import DEAD_HOOKS, fail
+
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    [(job,)] = await all_(
+        db,
+        "UPDATE jobs SET status = 'running', attempts = 3, locked_by = 'w', "
+        "payload = %s WHERE kind = 'persona.reply' RETURNING id",
+        (Jsonb({"chat_id": chat, "retry": 1}),),
+    )
+    api_has_chat, worker_updated = asyncio.Event(), asyncio.Event()
+    real_queue, real_hook = chat_mod._queue_reply, DEAD_HOOKS["persona.reply"]
+
+    async def queue_after_worker(conn, chat_id, delay):
+        api_has_chat.set()
+        await worker_updated.wait()
+        await real_queue(conn, chat_id, delay)  # the dedupe insert waits on the dying job
+
+    async def hook_after_api(conn, payload):
+        worker_updated.set()
+        await asyncio.sleep(0.4)  # the API reaches its insert meanwhile
+        await real_hook(conn, payload)
+
+    monkeypatch.setattr(chat_mod, "_queue_reply", queue_after_worker)
+    monkeypatch.setitem(DEAD_HOOKS, "persona.reply", hook_after_api)
+
+    async with pool.connection() as api_conn, pool.connection() as worker_conn:
+
+        async def api():
+            await send_message(api_conn, chat, human, "Still there?")
+
+        async def worker_fail():
+            await api_has_chat.wait()
+            await fail(worker_conn, job, "HTTPStatusError")
+
+        await asyncio.wait_for(asyncio.gather(api(), worker_fail()), 20)  # 40P01 before
+
+    assert sorted(await all_(db, "SELECT kind, status FROM jobs")) == [
+        ("persona.fallback", "queued"), ("persona.reply", "dead"), ("persona.reply", "queued"),
+    ]
+    assert [m[1] for m in await messages(db, chat)] == ["Hello?", "Still there?"]
+
+
+async def test_the_tick_queues_a_reply_for_a_forgotten_message(db, persona_chat, people):
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")  # its job was lost
+    from pebblin_core.chat import tick_unanswered
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []  # a message just sent still has its reply coming
+
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    [(payload, _, key, _)] = await reply_jobs(db)
+    assert (payload, key) == ({"chat_id": chat}, f"reply:{chat}")
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert len(await reply_jobs(db)) == 1  # a live job: nothing more
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+async def test_the_tick_counts_a_fallback_on_its_way_as_a_reply(db, persona_chat, status):
+    """D7: a twice-dead reply's `persona.fallback` job, queued or running, answers the
+    message, so the sweep queues no second reply beside it."""
+    from pebblin_core.chat import tick_unanswered
+    from pebblin_core.jobs import enqueue
+
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await enqueue(db, "persona.fallback", {"chat_id": chat}, Priority.PERSONA_REPLY,
+                  dedupe_key=f"fallback:{chat}")
+    await db.execute(
+        "UPDATE jobs SET status = %s, locked_by = CASE WHEN %s = 'running' THEN 'w' END",
+        (status, status),
+    )
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []
+
+    # A fallback that is over, done or dead, is no reply on its way.
+    await db.execute("UPDATE jobs SET status = 'dead', locked_by = NULL")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert len(await reply_jobs(db)) == 1
+
+
+async def test_the_tick_waits_only_on_its_own_chats_fallback(db, persona_chat, people):
+    from pebblin_core.chat import tick_unanswered
+    from pebblin_core.jobs import enqueue
+
+    chat, human, persona = persona_chat
+    await send_message(db, chat, human, "Hello?")
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    await enqueue(db, "persona.fallback", {"chat_id": chat + 1000}, Priority.PERSONA_REPLY,
+                  dedupe_key=f"fallback:{chat + 1000}")
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    [(payload, _, _, _)] = await reply_jobs(db)
+    assert payload == {"chat_id": chat}
+
+
+async def test_the_tick_leaves_answered_closed_and_human_chats_alone(db, persona_chat, people):
+    chat, human, persona = persona_chat
+    a, b = await people(2)
+    between_people = await open_chat(db, a, b)
+    await send_message(db, between_people, a, "Hi!")
+    [other_human] = await people(1)
+    [other_persona] = await people(1, is_synthetic=True)
+    closed = await open_chat(db, other_human, other_persona)
+    await send_message(db, closed, other_human, "Hi!")
+    await db.execute("UPDATE chats SET status = 'closed' WHERE id = %s", (closed,))
+    await send_message(db, chat, human, "Hi!")
+    await db.execute(
+        "INSERT INTO messages (chat_id, sender_id, body, is_ai) VALUES (%s, %s, 'Hey!', true)",
+        (chat, persona),
+    )
+    await db.execute("DELETE FROM jobs")
+    await db.execute("UPDATE messages SET created_at = now() - interval '4 minutes'")
+    from pebblin_core.chat import tick_unanswered
+
+    await tick_unanswered(db, Settings(_env_file=None), datetime.now(UTC))
+    assert await reply_jobs(db) == []
+
+
+def test_the_reply_sweep_is_a_tick():
+    from pebblin_worker import scheduler
+
+    assert "tick_unanswered" in [t.__name__ for t in scheduler.TICKS]
 
 
 def test_persona_reply_is_registered():

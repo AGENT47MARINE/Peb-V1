@@ -20,10 +20,10 @@ from pydantic import BaseModel, ConfigDict
 
 from pebblin_api import deps, sse
 from pebblin_api.deps import Conn, CurrentUser
-from pebblin_api.routes.dates import Side, TurnView, visible_turns
+from pebblin_api.routes.dates import Side, TurnView, never_share_and_names, visible_turns
 from pebblin_core import premiere
 from pebblin_core.config import Settings
-from pebblin_core.dates.prompts import WITHHELD
+from pebblin_core.guards.output import mask_never_share
 from pebblin_core.premiere import (
     LIVE_SESSION,
     OWN_LINES_ONLY,
@@ -163,9 +163,7 @@ async def _moment_lines(conn: AsyncConnection, found: Premiere) -> list[MomentTu
     _, turns = await visible_turns(conn, found.id, "a", -1)
     names = {"a": found.names[0], "b": found.names[1]}
     return [
-        MomentTurn(t.idx, names[t.speaker], t.text)
-        for t in turns
-        if not t.flagged and t.text != WITHHELD
+        MomentTurn(t.idx, names[t.speaker], t.text) for t in turns if not (t.flagged or t.withheld)
     ]
 
 
@@ -193,7 +191,7 @@ async def get_premiere(
         status=status,
         title=found.title,
         them=_them(found, user.id),
-        eta_min=None if found.reviewed else found.eta_minutes(settings.p50_turn_seconds),
+        eta_min=None if found.reviewed else found.eta_minutes(settings),
         can_watch_together=found.can_watch_together,
         note=None if found.can_watch_together else UNAVAILABLE,
         session=session,
@@ -256,7 +254,7 @@ async def react(date_id: int, body: NewReaction, user: CurrentUser, conn: Conn) 
     you = found.side(user.id)
     _, turns = await visible_turns(conn, date_id, you, -1)
     line = next((t for t in turns if t.idx == body.turn_idx), None)
-    if line is None or line.text == WITHHELD:
+    if line is None or line.withheld:
         raise HTTPException(422, "No such line")
     if body.kind in OWN_LINES_ONLY and line.speaker != you:
         raise HTTPException(422, "That's for your own agent's lines")
@@ -303,7 +301,9 @@ async def _session_events(
                 yield sse.event({"you": you, "status": view.status}, name="done")
                 return
             if not await sse.woken(queue):
-                yield sse.comment("keep-alive")
+                if (ping := await sse.keep_alive(request, user_id)) is None:
+                    return  # signed out, or the session ran out
+                yield ping
     finally:
         hub.unsubscribe(channel, queue)
 
@@ -332,17 +332,60 @@ async def stream(
     return sse.response(_session_events(request, date_id, user.id, found.side(user.id), start))
 
 
+async def _masked(conn: AsyncConnection, recap: RecapView, date_id: int) -> RecapView:
+    """The stored recap checked again against both people's never-share lists as they are
+    now (C9): a moment that holds a value is left out, and so is such a question."""
+    never_share, own_names = await never_share_and_names(conn, date_id)
+    return RecapView(
+        moments=[
+            m for m in recap.moments
+            if mask_never_share(m.text, never_share, None, own_names) is not None
+        ],
+        ask_in_person=recap.ask_in_person
+        and mask_never_share(recap.ask_in_person, never_share, None, own_names),
+    )
+
+
+async def _for_viewer(
+    conn: AsyncConnection, recap: RecapView, date_id: int, user_id: int
+) -> RecapView:
+    """The recap as `user_id` may see it, masked (`_masked`): until they have watched to
+    the end themselves, every moment's reactions are left out and the moments come in line
+    order, so neither the counts nor a ranking by them can spoil it (contract 2). The
+    moments' text and the question stay."""
+    recap = await _masked(conn, recap, date_id)
+    cur = await conn.execute(
+        "SELECT 1 FROM premiere_finishes WHERE date_id = %s AND user_id = %s", (date_id, user_id)
+    )
+    if await cur.fetchone() is not None:
+        return recap
+    return RecapView(
+        moments=[
+            m.model_copy(update={"reactions": {}})
+            for m in sorted(recap.moments, key=lambda m: m.turn_idx)
+        ],
+        ask_in_person=recap.ask_in_person,
+    )
+
+
 @router.post("/{date_id}/finished")
 async def finished(date_id: int, user: CurrentUser, conn: Conn) -> RecapView:
     """The caller watched to the end. The first to finish brings the recap card."""
     found = await _watchable(conn, date_id, user.id)
-    return await _refresh_recap(conn, found, create=True)
+    await conn.execute(
+        "INSERT INTO premiere_finishes (date_id, user_id) VALUES (%s, %s) "
+        "ON CONFLICT DO NOTHING",
+        (date_id, user.id),
+    )
+    recap = await _refresh_recap(conn, found, create=True)
+    return await _for_viewer(conn, recap, date_id, user.id)
 
 
 @router.get("/{date_id}/recap")
 async def recap(date_id: int, user: CurrentUser, conn: Conn) -> RecapView:
-    """The recap, once someone has finished watching (409 before)."""
+    """The recap, once someone has finished watching (409 before). Its reactions only for a
+    caller who has finished too."""
     await _watchable(conn, date_id, user.id)
     if (saved := await premiere.saved_recap(conn, date_id)) is None:
         raise HTTPException(409, "No recap yet")
-    return saved
+    return await _for_viewer(conn, saved, date_id, user.id)

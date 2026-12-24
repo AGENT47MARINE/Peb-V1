@@ -135,8 +135,11 @@ async def test_card_excludes_never_share_and_off_topics(db, uid, fake_llm):
         ("9876543210", "phone", "ring 98765 43210 any time"),
         ("TCS", "org", "The TCS canteen is great"),
         ("Infosys Limited", "org", "I adore Infosys Limted"),
+        # C2: a possessive is no way round the never-share list.
+        ("Asha Zorvathi", "person", "Zorvathi's my surname, ask me why"),
+        ("Asha Zorvathi", "person", "Zorvathi\u2019s kitchen is the best"),
     ],
-    ids=["respaced", "short value", "fuzzy"],
+    ids=["respaced", "short value", "fuzzy", "possessive", "curly possessive"],
 )
 async def test_card_drops_variants_of_a_secret(db, uid, fake_llm, value, kind, answer):
     await secret(db, uid, value, kind)
@@ -162,6 +165,16 @@ async def test_summary_that_names_a_secret_is_left_out(db, uid):
     card = await build_date_card(db, uid, FakeLLM(["Loves Infosys."]), provisional=False)
 
     assert card.style_summary == ""
+
+
+async def test_summary_may_say_the_owners_first_name(db, uid):
+    """C1: the summary check passes the owner's first name, like the rest of the card, so
+    a never-share full name's first word is theirs to say."""
+    await secret(db, uid, "Asha Zorvathi", "person")
+
+    card = await build_date_card(db, uid, FakeLLM(["Asha is warm and dry."]), provisional=False)
+
+    assert card.style_summary == "Asha is warm and dry."
 
 
 async def test_style_summary_is_at_most_60_words(db, uid):

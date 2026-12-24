@@ -111,6 +111,47 @@ async def test_drop_shows_trailer_and_plain_cards(client, app, db, token, drop_t
     assert (await client.get(photo, headers=auth(token))).status_code == 200
 
 
+async def test_a_card_answer_may_say_its_owners_first_name(client, db, token, drop_tester, man):
+    """A card's own first name is no leak, though it is a word of the owner's never-share
+    full name (A31c); another word of that value still hides the answer."""
+    ravi = await man("Ravi")
+    await set_field(db, ravi, "prompts", [
+        {"prompt_id": "perfect_sunday", "answer": "Ravi, chai lover, at your service."},
+        {"prompt_id": "green_flag", "answer": "Ask me about the Mehra side of the family."},
+    ], "user")
+    await add_never_share(db, ravi, [PiiSpan("Ravi Mehra", "person", 0, 10, True)])
+    await insert_item(db, drop_tester, ravi)
+
+    [item] = (await get_drop(client, token))["items"]
+
+    assert item["person"]["prompts"] == [
+        {"question": "My perfect Sunday", "answer": "Ravi, chai lover, at your service."}
+    ]
+
+
+async def test_a_possessive_never_share_word_hides_the_answer(
+    client, db, token, drop_tester, man
+):
+    """C2: "Zorvathi's" is the never-share surname, possessive; an everyday word of a
+    never-share address ("park") is not withheld."""
+    ravi = await man("Ravi")
+    await set_field(db, ravi, "prompts", [
+        {"prompt_id": "perfect_sunday", "answer": "Zorvathi's kitchen, every Sunday."},
+        {"prompt_id": "green_flag", "answer": "Walking in the park."},
+    ], "user")
+    await add_never_share(db, ravi, [
+        PiiSpan("Ravi Zorvathi", "person", 0, 13, True),
+        PiiSpan("Flat 4, Hiranandani Park, Powai", "address", 0, 31, True),
+    ])
+    await insert_item(db, drop_tester, ravi)
+
+    [item] = (await get_drop(client, token))["items"]
+
+    assert item["person"]["prompts"] == [
+        {"question": "A green flag I always notice", "answer": "Walking in the park."}
+    ]
+
+
 async def test_cards_not_to_show_are_hidden(client, db, token, drop_tester, man):
     await insert_drop(db, drop_tester, day=date.today() - timedelta(days=1))
     undelivered = await insert_drop(db, drop_tester, delivered=False)
@@ -273,18 +314,50 @@ async def test_likes_you_shape_and_photo(client, app, db, token, drop_tester, ma
     assert (await client.get(photo, headers=auth(token))).status_code == 404
 
 
-@pytest.mark.parametrize("action", ["like", "interested"])
-async def test_acting_on_likes_you(client, db, token, drop_tester, man, action):
+async def test_acting_on_likes_you(client, db, token, drop_tester, man):
     ravi = await man("Ravi")
     await set_intent(db, ravi, drop_tester, "interested")
     headers = auth(token)
 
-    response = await client.post(f"/likes-you/{ravi}", json={"action": action}, headers=headers)
+    response = await client.post(f"/likes-you/{ravi}", json={"action": "like"}, headers=headers)
 
     body = response.json()
     assert response.status_code == 200
     assert body["status"] == "acted" and body["chat_id"] is not None
     assert (await client.get("/likes-you", headers=headers)).json() == {"items": []}
+
+
+async def test_likes_you_takes_only_like_or_pass(client, db, token, drop_tester, man):
+    """Final review C minor: the card offers Like and Pass, nothing else."""
+    ravi = await man("Ravi")
+    await set_intent(db, ravi, drop_tester, "interested")
+    response = await client.post(
+        f"/likes-you/{ravi}", json={"action": "interested"}, headers=auth(token)
+    )
+    assert response.status_code == 422
+    assert await all_(db, "SELECT count(*) FROM pair_intents WHERE actor_id = %s",
+                      (drop_tester,)) == [(0,)]
+
+
+async def test_likes_you_acts_only_on_a_card_the_user_can_see(
+    client, db, token, drop_tester, man
+):
+    """Final review C minor: an open card the user has not been shown yet (its drop not
+    delivered) is not acted on from "Likes you"; once shown, it is."""
+    ravi = await man("Ravi")
+    await set_intent(db, ravi, drop_tester, "interested")
+    drop_id = await insert_drop(db, drop_tester, delivered=False)
+    item_id = await insert_item(db, drop_tester, ravi, "plain", drop_id=drop_id)
+    headers = auth(token)
+
+    response = await client.post(f"/likes-you/{ravi}", json={"action": "like"}, headers=headers)
+    assert response.status_code == 404
+    assert (await item(db, item_id))[0] == "plain"
+
+    await db.execute("UPDATE drops SET delivered_at = now() WHERE id = %s", (drop_id,))
+    response = await client.post(f"/likes-you/{ravi}", json={"action": "like"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["item_id"] == item_id
 
 
 async def test_likes_you_refuses_who_has_not_liked(client, db, token, drop_tester, man):

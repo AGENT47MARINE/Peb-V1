@@ -16,7 +16,7 @@ export function PersonHeader({ person }: { person: Person }) {
     <View style={local.header}>
       {person.photo_url ? (
         <Image
-          accessibilityLabel={`Photo of ${person.first_name ?? 'this person'}`}
+          accessibilityLabel={`Photo of ${person.first_name || 'this person'}`}
           style={local.photo}
           // Photos are served only to those allowed to see them.
           source={{ uri: API_URL + person.photo_url, headers: { Authorization: `Bearer ${token}` } }}
@@ -25,7 +25,7 @@ export function PersonHeader({ person }: { person: Person }) {
         <Avatar seed={person.avatar_seed ?? String(person.user_id)} size={FACE} />
       )}
       <View style={local.about}>
-        <Text style={styles.heading}>{person.first_name}</Text>
+        <Text style={styles.heading}>{person.first_name || 'Someone'}</Text>
         <Text>{[person.age, person.distance_band].filter((fact) => fact != null).join(' · ')}</Text>
         {person.is_synthetic && <AiPersonaBadge />}
       </View>

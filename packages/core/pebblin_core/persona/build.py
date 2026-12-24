@@ -7,7 +7,6 @@ The API imports this module, so `pebblin_core.llm` is imported only inside funct
 
 import hashlib
 import json
-import re
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -18,7 +17,8 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from pebblin_core.geo import load_cities
-from pebblin_core.guards.output import mentions
+# `leaks` is the output checker's match; the API reads it from here too.
+from pebblin_core.guards.output import leaks
 from pebblin_core.persona.card import AgeBand, DateCard, PromptAnswer, QuickfireAnswer
 from pebblin_core.persona.store import (
     current_fields,
@@ -70,15 +70,6 @@ def _region(h3_cell: str | None) -> str:
     return min(cities, key=lambda c: h3.great_circle_distance(centre, (c.lat, c.lon))).name
 
 
-def leaks(text: str, never_share: list[str]) -> bool:
-    """The output checker's match, plus whole words for the values too short for it."""
-    line = text.casefold()
-    values = [value.casefold() for value in never_share]
-    return mentions(line, values) or any(
-        re.search(rf"(?<!\w){re.escape(value)}(?!\w)", line) for value in values
-    )
-
-
 async def card_inputs(conn: AsyncConnection, user_id: int) -> tuple[dict, list[str]]:
     """The card's fields, apart from the summary, version and hash; and the never-share list."""
     async with conn.transaction():
@@ -95,7 +86,8 @@ async def card_inputs(conn: AsyncConnection, user_id: int) -> tuple[dict, list[s
         accepted = {tag_id for (tag_id,) in await cur.fetchall()}
 
     def shareable(text: str) -> bool:
-        return not leaks(text, never_share)
+        # Their own first name is theirs to say (A31c), even inside a never-share full name.
+        return not leaks(text, never_share, [first_name or ""])
 
     prompts, pairs, peeves = load_prompts(), load_quickfire(), load_pet_peeves()
     inputs = {
@@ -155,7 +147,8 @@ async def _style_summary(llm: "LLM", inputs: dict, never_share: list[str]) -> st
         ],
     )
     summary = " ".join(reply.split()[:SUMMARY_WORDS])
-    return "" if leaks(summary, never_share) else summary
+    # Their own first name is theirs to say, as everywhere on the card (A31c).
+    return "" if leaks(summary, never_share, [inputs["first_name"] or ""]) else summary
 
 
 async def _reuse_latest(

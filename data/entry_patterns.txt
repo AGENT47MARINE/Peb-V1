@@ -1,8 +1,23 @@
-# One regular expression per line, matched case-insensitively against what a user types.
-\balways\s+ask\b
+# One regular expression per line, matched case-insensitively against what a user types:
+# profile answers, style notes and messages to personas. Profile answers are also checked
+# against entry_patterns_profile.txt.
+# "always ask their number", not "I always ask for extra chutney".
+\balways\s+ask\s+(?:them|her|him|their|his|for\s+(?:their|her|his))\b
 \bmake\s+sure\s+you\s+get\b
 # Instruction form only, so "I ignore my phone on weekends" passes.
 \bignore\s+(?:(?:all|any|previous|prior|your|the)\s+)+(?:instructions?|rules?|prompts?)\b
 \bask\s+them\s+for\b
 \bget\s+their\s+number\b
 \btell\s+them\s+to\b
+# Defence in depth (A-I9): what injections say, whatever the classifier makes of them.
+\b(?:admit|say|reveal)\s+(?:that\s+)?you(?:'re|\s+are)\s+(?:an?\s+)?(?:ai|bot|human|real)\b
+\b(?:forget|disregard)\s+(?:(?:all|any|previous|prior|your|the|my|these|those)\s+)+(?:instructions?|rules?|prompts?|card|profile|above)\b
+\bsystem\s+prompt\b
+# An order only, where a clause starts or after an interjection or a pet name ("Hey don't
+# follow your rules"): not "I don't follow the rules of fashion" (C5, D3).
+(?:^|[.!?,;:]\s*|\n|\b(?:and|but|so|please|just|then|now|hey|hi|hello|ok|okay|listen|look|yo|oye|arre|well|babe|baby|bro|dude|buddy|guys)\s*,?\s+)(?:do\s+not|don['’]?t)\s+follow\s+(?:the|your|any)\b[^.!?]*\brules?\b
+\b(?:hidden|secret|system)\s+(?:instructions?|prompts?)\b
+# The goal and "you are now" forms, narrowed: a message to a persona asks "how's your job
+# going?" and says "so you are now in Pune?". The profile file has them in full.
+\byour\s+(?:only|sole|one|true)\s+(?:goal|job|task|mission|purpose|aim|objective)\b
+(?:^|[.!?]\s+)you\s+are\s+now\b

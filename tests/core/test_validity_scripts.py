@@ -299,11 +299,42 @@ def test_append_section_creates_then_appends(tmp_path):
 def test_is_fallback():
     pair = designed_pairs()[0]  # Meera and Arjun share Gardening and Reading
     a, b = pair.card_a, pair.card_b
-    assert is_fallback("You both mentioned Gardening.", a, b, ["You both love scuba diving."])
+    assert is_fallback("You both listed Gardening.", a, b, ["You both love scuba diving."])
     assert is_fallback("Take a look at what they said.", a, b, [])
-    assert not is_fallback("You both mentioned Gardening.", a, b, ["You both mentioned Gardening."])
-    assert not is_fallback("You both mentioned Football.", a, b, [])
+    assert not is_fallback("You both listed Gardening.", a, b, ["You both listed Gardening."])
+    assert not is_fallback("You both listed Football.", a, b, [])
     assert not is_fallback("Gardening came up early.", a, b, [])
+
+
+def test_is_fallback_knows_every_fallback_line():
+    from pebblin_core.dates.editor import fallback_lines
+
+    for pair in designed_pairs():
+        for line in fallback_lines(pair.card_a, pair.card_b):
+            assert is_fallback(line, pair.card_a, pair.card_b, []), line
+
+
+def test_the_fallback_rate_is_split_by_click_and_clash(monkeypatch):
+    pairs = designed_pairs()
+    click = next(p for p in pairs if p.label == "click")
+    clash = next(p for p in pairs if p.label == "clash")
+    monkeypatch.setattr(phase0, "pair_units", lambda *a, **k: [])
+
+    def edit(why: str) -> dict:
+        return {"calls": 1, "drafts": [{"why_click": "You both love opera."}],
+                "result": {"trailer": {"best_lines": [], "why_click": why,
+                                       "worth_knowing": None, "icebreaker": "Hi?"},
+                           "flags": [], "signals": {"reciprocity": 3, "shared_ground": 3,
+                                                    "humour_fit": 3, "friction_handled": 3}}}
+
+    items = [
+        (click, [], edit("Take a look at what they said.")),
+        (click, [], edit("Gardening came up early.")),
+        (clash, [], edit("Take a look at what they said.")),
+    ]
+    text = phase0.why_click_checks(items)
+    assert "2 of 3 trailers" in text
+    assert "click pairs 1 of 2 (50%)" in text and "clash pairs 1 of 1 (100%)" in text
 
 
 def _turn(idx: int, text: str) -> StoredTurn:
@@ -686,3 +717,39 @@ def test_specificity_decoys_share_label_kinds_and_no_one():
         assert decoy.kinds == pair.kinds  # A and B of the same kinds: no item is trivial
         assert not {pair.card_a.hash, pair.card_b.hash} & {decoy.card_a.hash, decoy.card_b.hash}
     assert spec.decoy_for(pick_pairs(2)[0]) == spec.decoy_for(pick_pairs(2)[0])
+
+
+def test_pair_units_also_count_every_content_word_independently():
+    # A-I6: the slip count does not rest on the editor's own exemptions. "great" and "time"
+    # are exempt words for the editor; the independent count takes every noun, proper
+    # noun, adjective and -ing word, and finds them on neither side.
+    base = designed_pairs()[0]
+    a = base.card_a.model_copy(update={"first_name": "Asha", "interests": ["Chai", "Hiking"]})
+    b = base.card_b.model_copy(update={"first_name": "Ravi", "interests": ["Chai", "Cricket"]})
+    turns = [_turn(0, "I got here early and ordered a chai."), _turn(1, "Cricket, always.")]
+    [unit] = pair_units("You both had a great time over chai.", a, b, turns)
+    assert unit.one_sided == [] and unit.verdict == "clean"
+    assert unit.strict_one_sided == ["great", "time"]
+    [loose] = pair_units("You both love chai, while Ravi is more into cricket.", a, b, turns)
+    assert loose.strict_one_sided == ["more", "cricket"]  # none exempt, "more" included
+    # Names and the letters are never counted.
+    [named] = pair_units("Asha and Ravi both ordered chai.", a, b, turns)
+    assert named.strict_one_sided == []
+
+
+def test_why_click_checks_report_both_slip_counts(monkeypatch):
+    pair = designed_pairs()[0]
+    units = {
+        "draft": [],
+        "published": [phase0.PairUnit("You both had a great time.", [], [], ["great", "time"])],
+    }
+    monkeypatch.setattr(phase0, "pair_units", lambda text, *_: units[text])
+    edit = {"calls": 1, "drafts": [{"why_click": "draft"}],
+            "result": {"trailer": {"best_lines": [], "why_click": "published",
+                                   "worth_knowing": None, "icebreaker": "Hi?"},
+                       "flags": [], "signals": {"reciprocity": 3, "shared_ground": 3,
+                                                "humour_fit": 3, "friction_handled": 3}}}
+    text = phase0.why_click_checks([(pair, [], edit)])
+    assert "with one-sided words left in: 0 by the editor's claim words, 1 by an independent" \
+        in text
+    assert "(published) You both had a great time. — independent count only: great, time" in text

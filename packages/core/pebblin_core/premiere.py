@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from pebblin_core.activity import notify, push
+from pebblin_core.config import Settings
 from pebblin_core.dates.runner import (
     DONE_HANDLERS,
     WITHHELD_LINE,
@@ -132,10 +133,13 @@ class Premiere:
     def title(self) -> str:
         return load_scenarios()[self.scenario_id].title
 
-    def eta_minutes(self, turn_seconds: float) -> int:
-        """Minutes until it is ready: the turns it may still take, then the review."""
+    def eta_minutes(self, settings: Settings) -> int:
+        """Minutes until it is ready: the turns it may still take, then the swap to the
+        editor and its review, timed as the first drop's estimate times a trailer."""
         left = max(self.max_turns - self.saved_turns, 0)
-        return math.ceil(left * turn_seconds / 60) + 1
+        seconds = left * settings.p50_turn_seconds
+        seconds += settings.editor_swap_seconds + settings.trailer_seconds
+        return math.ceil(seconds / 60) + 1
 
 
 _PREMIERE = """
@@ -242,14 +246,15 @@ async def run_review(
     async with conn.transaction():
         cur = conn.cursor(row_factory=dict_row)
         await cur.execute(
-            "SELECT user_a, user_b, card_a_id, card_b_id FROM dates d WHERE id = %s "
-            "AND kind = 'premiere' AND status = 'done' "
+            "SELECT user_a, user_b, card_a_id, card_b_id FROM dates d "
+            "JOIN chats c ON c.id = d.chat_id WHERE d.id = %s "
+            "AND d.kind = 'premiere' AND d.status = 'done' AND c.status = 'open' "
             "AND NOT EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id)",
             (date_id,),
         )
         date = await cur.fetchone()
         if date is None:
-            return  # reviewed already, or deleted
+            return  # reviewed already, deleted, or its chat closed: no editor call
         turns = await load_turns(conn, date_id)
         card_a, card_b = await cards_by_id(conn, date["card_a_id"], date["card_b_id"])
         ns_a = await never_share_for(conn, date["user_a"])
@@ -266,6 +271,16 @@ async def run_review(
         await cur.execute("SELECT status FROM dates WHERE id = %s FOR NO KEY UPDATE", (date_id,))
         row = await cur.fetchone()
         if row is None or row[0] != "done":
+            return
+        # Then its chat, shared: a block or an unmatch closing it now is waited for and
+        # seen, so nobody it shuts out is told the premiere is ready (final review B minor).
+        await cur.execute(
+            "SELECT c.status FROM dates d JOIN chats c ON c.id = d.chat_id WHERE d.id = %s "
+            "FOR SHARE OF c",
+            (date_id,),
+        )
+        chat = await cur.fetchone()
+        if chat is None or chat[0] != "open":
             return
         await cur.execute(
             "INSERT INTO premiere_reviews (date_id, default_moments, ask_in_person, signals) "
@@ -310,23 +325,25 @@ async def _review_dead(conn: AsyncConnection, payload: dict) -> None:
 DEAD_HOOKS["premiere.review"] = _review_dead
 
 
-async def fail_unreviewed(conn: AsyncConnection, now: datetime) -> list[int]:
+async def fail_unreviewed(conn: AsyncConnection) -> list[int]:
     """Finished premieres whose review is not coming fail, so their chat can try again:
     no review saved, and no `premiere.review` job queued, running, or ended in the last
     `REVIEW_GRACE`. A review job that dies fails its premiere itself; this is the backstop
-    for one that was lost. Returns their ids."""
-    cutoff = now - REVIEW_GRACE
+    for one that was lost. Returns their ids. On the database's clock, which wrote the
+    times compared (final review B minor)."""
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
-            "UPDATE dates d SET status = 'failed', end_reason = 'no_review', ended_at = %(now)s "
-            "WHERE d.kind = 'premiere' AND d.status = 'done' AND d.ended_at < %(cutoff)s "
+            "UPDATE dates d SET status = 'failed', end_reason = 'no_review', ended_at = now() "
+            "WHERE d.kind = 'premiere' AND d.status = 'done' "
+            "AND d.ended_at < now() - %(grace)s::interval "
             "AND NOT EXISTS (SELECT 1 FROM premiere_reviews r WHERE r.date_id = d.id) "
             "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'premiere.review' "
             "AND j.payload->>'date_id' = d.id::text "
-            "AND (j.status IN ('queued', 'running') OR j.updated_at >= %(cutoff)s)) "
+            "AND (j.status IN ('queued', 'running') "
+            "OR j.updated_at >= now() - %(grace)s::interval)) "
             "RETURNING d.id",
-            {"now": now, "cutoff": cutoff},
+            {"grace": REVIEW_GRACE},
         )
         failed = [date_id for (date_id,) in await cur.fetchall()]
     for date_id in failed:
@@ -334,10 +351,10 @@ async def fail_unreviewed(conn: AsyncConnection, now: datetime) -> list[int]:
     return failed
 
 
-async def retry_failed(conn: AsyncConnection, now: datetime) -> list[int]:
-    """Open chats whose newest premiere failed at least `RETRY_AFTER` ago get a new one,
-    until `MAX_FAILED` have failed. An aborted premiere is not tried again: only its
-    chat closing aborts it. Returns the new premieres' ids.
+async def retry_failed(conn: AsyncConnection) -> list[int]:
+    """Open chats whose newest premiere failed at least `RETRY_AFTER` ago, on the
+    database's clock, get a new one, until `MAX_FAILED` have failed. An aborted premiere is
+    not tried again: only its chat closing aborts it. Returns the new premieres' ids.
 
     Each chat's try runs in a transaction of its own that takes the pair's lock first, as
     `block` and `unmatch` do, then checks again that the chat is open. A try that raises is
@@ -349,10 +366,11 @@ async def retry_failed(conn: AsyncConnection, now: datetime) -> list[int]:
             "JOIN LATERAL (SELECT d.status, coalesce(d.ended_at, d.created_at) AS ended "
             "FROM dates d WHERE d.chat_id = c.id AND d.kind = 'premiere' "
             "ORDER BY d.id DESC LIMIT 1) newest ON true "
-            "WHERE c.status = 'open' AND newest.status = 'failed' AND newest.ended <= %s "
+            "WHERE c.status = 'open' AND newest.status = 'failed' "
+            "AND newest.ended <= now() - %s::interval "
             "AND (SELECT count(*) FROM dates d WHERE d.chat_id = c.id "
             "AND d.kind = 'premiere' AND d.status = 'failed') < %s ORDER BY c.id",
-            (now - RETRY_AFTER, MAX_FAILED),
+            (RETRY_AFTER, MAX_FAILED),
         )
         chats = await cur.fetchall()
     started = []

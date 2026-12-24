@@ -7,6 +7,7 @@ from datetime import datetime
 from psycopg_pool import AsyncConnectionPool
 
 from pebblin_core import drops
+from pebblin_core.chat import tick_unanswered
 from pebblin_core.jobs import recover_stale
 from pebblin_core.premiere import fail_unreviewed, finish_sessions, lapse_invites, retry_failed
 from pebblin_worker.handlers import Deps
@@ -18,7 +19,7 @@ Tick = Callable[[AsyncConnectionPool, Deps, datetime], Awaitable[None]]
 
 async def recover_stale_jobs(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
     async with pool.connection() as conn:
-        await recover_stale(conn, now)
+        await recover_stale(conn)  # on the database's clock
 
 
 TICKS: list[Tick] = [recover_stale_jobs]
@@ -38,9 +39,9 @@ TICKS.append(tick_lapse)
 async def tick_premiere_retry(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
     """A finished premiere whose review is not coming fails, and an open chat whose
     premiere failed gets another, a few times."""
-    async with pool.connection() as conn:
-        await fail_unreviewed(conn, now)
-        await retry_failed(conn, now)
+    async with pool.connection() as conn:  # on the database's clock
+        await fail_unreviewed(conn)
+        await retry_failed(conn)
 
 
 TICKS.append(tick_premiere_retry)
@@ -57,6 +58,8 @@ def _on_connection(run) -> Tick:
     return tick_on_connection
 
 
+# A persona chat whose reply job was lost gets another.
+TICKS.append(_on_connection(tick_unanswered))
 # Date Drops: expiry, preparation, batch trailers, delivery.
 TICKS.extend(_on_connection(run) for run in drops.TICKS)
 

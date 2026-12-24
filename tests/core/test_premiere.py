@@ -2,8 +2,10 @@
 with reactions and a recap computed in code (spec 5.8)."""
 
 import asyncio
+import dataclasses
 import json
 import logging
+import math
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -13,6 +15,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from drops_helpers import blocked
 from helpers import TEST_DSN, all_, save_fresh_card
 from pebblin_api.privacy import assert_no_private
 from pebblin_core import premiere
@@ -353,6 +356,82 @@ def premiere_review_draft():
     )
 
 
+async def test_no_review_once_the_chat_closed(pool, db, people):
+    """Final review B minor: a premiere whose chat was closed (a block, an unmatch) before
+    its review ran calls no editor and tells nobody."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    date_id = await insert_premiere(db, a, b, reviewed=False, chat_id=chat_id)
+    await with_cards(db, date_id, a, b)
+    await db.execute("UPDATE chats SET status = 'closed' WHERE id = %s", (chat_id,))
+    llm = FakeLLM([])  # any model call would raise
+    async with pool.connection() as conn:
+        await premiere.run_review(conn, date_id, llm, worker(llm).turn_guards)
+    assert llm.calls == []
+    assert await all_(db, "SELECT date_id FROM premiere_reviews") == []
+    assert await activity(db, a) == [] and await activity(db, b) == []
+
+
+class BlockingEditor(FakeLLM):
+    """An editor still reading when one of the pair blocks the other: the block closes the
+    chat but has not committed when the review saves."""
+
+    def __init__(self, pool, a: int, b: int):
+        super().__init__([premiere_review_draft()])
+        self.pool, self.a, self.b = pool, a, b
+        self.blocker = None
+
+    async def generate_json(self, *args, **kwargs):
+        self.blocker = await self.pool.getconn()
+        await self.blocker.execute("UPDATE chats SET status = 'closed'")  # not committed
+        return await super().generate_json(*args, **kwargs)
+
+
+async def test_a_review_saved_while_a_block_commits_tells_nobody(pool, db, people):
+    """The review reads the chat `FOR SHARE`: it waits for the closing chat's commit and then
+    sees it closed, so no `premiere_ready` reaches someone just blocked."""
+    a, b = await people(2)
+    chat_id = await open_chat(db, a, b)
+    date_id = await insert_premiere(db, a, b, reviewed=False, chat_id=chat_id)
+    await with_cards(db, date_id, a, b)
+    llm = BlockingEditor(pool, a, b)
+
+    try:
+        async with pool.connection() as conn:
+            review = asyncio.create_task(
+                premiere.run_review(conn, date_id, llm, worker(llm).turn_guards)
+            )
+            while llm.blocker is None:
+                await asyncio.sleep(0.01)
+            waited = await blocked(db, conn, review)
+            await llm.blocker.commit()
+            await review
+    finally:
+        if llm.blocker is not None:
+            await llm.blocker.rollback()  # never leave the chat's row locked
+            await pool.putconn(llm.blocker)
+    assert waited
+    assert await activity(db, a) == [] and await activity(db, b) == []
+
+
+def test_premiere_eta_counts_the_editor_too():
+    """Final review B minor: the turns left, then the editor's swap and its review, with the
+    first drop's settings."""
+    settings = Settings(_env_file=None)
+    found = premiere.Premiere(
+        id=1, chat_id=1, users=(1, 2), names=("A", "B"), synthetic=(False, False),
+        watch_together=(True, True), status="running", chat_open=True, reviewed=False,
+        scenario_id="x", max_turns=12, saved_turns=2,
+    )
+    seconds = 10 * settings.p50_turn_seconds + settings.editor_swap_seconds
+    seconds += settings.trailer_seconds
+    assert found.eta_minutes(settings) == math.ceil(seconds / 60) + 1
+    done = dataclasses.replace(found, saved_turns=12)
+    assert done.eta_minutes(settings) == math.ceil(
+        (settings.editor_swap_seconds + settings.trailer_seconds) / 60
+    ) + 1
+
+
 async def test_a_review_runs_once(pool, db, people):
     a, b = await people(2)
     date_id = await insert_premiere(db, a, b)
@@ -386,9 +465,11 @@ async def test_a_dead_review_job_fails_the_premiere_at_once(pool, db, people):
     assert await all_(db, "SELECT status, end_reason FROM dates") == [("failed", "no_review")]
     assert await all_(db, "SELECT date_id FROM premiere_reviews") == []
     assert await activity(db, a) == [] and await activity(db, b) == []
-    later = datetime.now(UTC) + premiere.RETRY_AFTER + timedelta(minutes=1)
+    await db.execute(
+        "UPDATE dates SET ended_at = now() - %s - interval '1 minute'", (premiere.RETRY_AFTER,)
+    )
     async with pool.connection() as conn:  # no sweep needed first
-        [retry] = await premiere.retry_failed(conn, later)
+        [retry] = await premiere.retry_failed(conn)
     assert await all_(db, "SELECT id, status FROM dates WHERE id <> %s", (date_id,)) == [
         (retry, "queued")
     ]
@@ -401,11 +482,11 @@ async def test_a_review_that_lands_after_the_sweep_stores_nothing(pool, db, peop
     chat_id = await open_chat(db, a, b)
     date_id = await insert_premiere(db, a, b, reviewed=False, chat_id=chat_id)
     await with_cards(db, date_id, a, b)
-    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    await db.execute("UPDATE dates SET ended_at = now() - interval '601 seconds'")
 
     class SweptMeanwhile(FakeLLM):
         async def generate_json(self, *args, **kwargs):
-            await premiere.fail_unreviewed(db, dt(601))
+            await premiere.fail_unreviewed(db)
             return await super().generate_json(*args, **kwargs)
 
     llm = SweptMeanwhile([premiere_review_draft()] * 2)
@@ -727,27 +808,44 @@ async def test_a_review_that_never_finishes_fails_the_premiere(pool, db, people)
     waiting = await insert_premiere(db, *next(pairs), reviewed=False)  # its job is queued
     never = await insert_premiere(db, *next(pairs), reviewed=False)  # no review job saved
     reviewed = await insert_premiere(db, *next(pairs))
-    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
-    for date_id, status, updated in [(stuck, "dead", dt(300)), (waiting, "queued", T0)]:
+    for date_id, status in [(stuck, "dead"), (waiting, "queued")]:
         await db.execute(
-            "INSERT INTO jobs (kind, payload, priority, status, updated_at) "
-            "VALUES ('premiere.review', %s, %s, %s, %s)",
-            (Jsonb({"date_id": date_id}), Priority.PREMIERE_REVIEW, status, updated),
+            "INSERT INTO jobs (kind, payload, priority, status) "
+            "VALUES ('premiere.review', %s, %s, %s)",
+            (Jsonb({"date_id": date_id}), Priority.PREMIERE_REVIEW, status),
         )
 
-    await scheduler.tick_premiere_retry(pool, deps, dt(599))
+    async def since_the_end(seconds: int) -> None:
+        """Move the dates' end `seconds` back on the database's clock, and the end of the
+        stuck review job 300 s after it (final review B minor: no laptop clock)."""
+        await db.execute(
+            "UPDATE dates SET ended_at = now() - make_interval(secs => %s)", (seconds,)
+        )
+        await db.execute(
+            "UPDATE jobs SET updated_at = now() - make_interval(secs => %s) "
+            "WHERE status = 'dead'",
+            (seconds - 300,),
+        )
+
+    await since_the_end(599)
+    await scheduler.tick_premiere_retry(pool, deps, datetime.now(UTC))
     assert await all_(db, "SELECT status FROM dates ORDER BY id") == [("done",)] * 4
 
-    await scheduler.tick_premiere_retry(pool, deps, dt(601))  # 10 min after it ended
+    await since_the_end(601)  # 10 min after it ended
+    await scheduler.tick_premiere_retry(pool, deps, datetime.now(UTC))
     assert await all_(db, "SELECT id, status FROM dates ORDER BY id") == [
         (stuck, "done"), (waiting, "done"), (never, "failed"), (reviewed, "done")
     ]
     assert scheduler.tick_premiere_retry in scheduler.TICKS
-    await scheduler.tick_premiere_retry(pool, deps, dt(901))  # 10 min after its job died
-    [(status, ended_at)] = await all_(
-        db, "SELECT status, ended_at FROM dates WHERE id = %s", (stuck,)
+    await since_the_end(901)  # 10 min after its job died
+    await scheduler.tick_premiere_retry(pool, deps, T0)  # the laptop's clock plays no part
+    [(status, ended)] = await all_(
+        db,
+        "SELECT status, ended_at BETWEEN now() - interval '5 seconds' AND now() "
+        "FROM dates WHERE id = %s",
+        (stuck,),
     )
-    assert (status, ended_at) == ("failed", dt(901))
+    assert (status, ended) == ("failed", True)
     assert [s for (s,) in await all_(db, "SELECT status FROM dates WHERE id = %s", (waiting,))] == [
         "done"
     ]
@@ -760,17 +858,19 @@ async def test_a_failed_premiere_is_tried_again_up_to_three_times(pool, db, peop
     async with pool.connection() as conn:
         await premiere.start_premiere(conn, chat_id)
 
-    async def fail_newest(at: datetime) -> None:
+    async def fail_newest(seconds_ago: int) -> None:
         await db.execute(
-            "UPDATE dates SET status = 'failed', ended_at = %s WHERE id = "
-            "(SELECT max(id) FROM dates WHERE chat_id = %s)",
-            (at, chat_id),
+            "UPDATE dates SET status = 'failed', ended_at = now() - make_interval(secs => %s) "
+            "WHERE id = (SELECT max(id) FROM dates WHERE chat_id = %s)",
+            (seconds_ago, chat_id),
         )
 
-    await fail_newest(T0)
-    await scheduler.tick_premiere_retry(pool, deps, dt(599))
+    now = datetime.now(UTC)
+    await fail_newest(599)
+    await scheduler.tick_premiere_retry(pool, deps, now)
     assert await premiere_rows(db, chat_id) == [("failed",)]
-    await scheduler.tick_premiere_retry(pool, deps, dt(600))
+    await fail_newest(601)
+    await scheduler.tick_premiere_retry(pool, deps, now)
     assert await premiere_rows(db, chat_id) == [("failed",), ("queued",)]
     [(payload,)] = await all_(
         db, "SELECT payload FROM jobs WHERE kind = 'date.turn' AND status = 'queued' "
@@ -778,11 +878,11 @@ async def test_a_failed_premiere_is_tried_again_up_to_three_times(pool, db, peop
     )
     assert payload["date_id"] == (await all_(db, "SELECT max(id) FROM dates"))[0][0]
 
-    await fail_newest(dt(1000))
-    await scheduler.tick_premiere_retry(pool, deps, dt(1600))
+    await fail_newest(601)
+    await scheduler.tick_premiere_retry(pool, deps, now)
     assert await premiere_rows(db, chat_id) == [("failed",), ("failed",), ("queued",)]
-    await fail_newest(dt(2000))
-    await scheduler.tick_premiere_retry(pool, deps, dt(9000))
+    await fail_newest(7000)
+    await scheduler.tick_premiere_retry(pool, deps, now)
     assert await premiere_rows(db, chat_id) == [("failed",)] * 3  # no fourth try
 
 
@@ -792,22 +892,22 @@ async def test_no_retry_after_a_closed_chat_or_an_abort(pool, db, people, how):
     chat_id = await open_chat(db, a, b)
     status = "aborted" if how == "aborted" else "failed"
     await insert_premiere(db, a, b, status=status, reviewed=False, chat_id=chat_id)
-    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    await db.execute("UPDATE dates SET ended_at = now() - interval '1 hour'")
     if how == "closed_chat":
         await db.execute("UPDATE chats SET status = 'closed'")
 
-    await scheduler.tick_premiere_retry(pool, worker(FakeLLM([])), dt(3600))
+    await scheduler.tick_premiere_retry(pool, worker(FakeLLM([])), datetime.now(UTC))
 
     assert await premiere_rows(db, chat_id) == [(status,)]
 
 
 async def failed_premiere_chats(db, users: list[int]) -> list[int]:
-    """An open chat for each two of `users`, whose premiere failed at T0."""
+    """An open chat for each two of `users`, whose premiere failed an hour ago."""
     chats = []
     for a, b in zip(users[::2], users[1::2]):
         chats.append(chat_id := await open_chat(db, a, b))
         await insert_premiere(db, a, b, status="failed", reviewed=False, chat_id=chat_id)
-    await db.execute("UPDATE dates SET ended_at = %s", (T0,))
+    await db.execute("UPDATE dates SET ended_at = now() - interval '1 hour'")
     return chats
 
 
@@ -819,7 +919,7 @@ async def test_a_retry_takes_turns_with_a_block(pool, db, people):
 
     async def retry() -> list[int]:
         async with pool.connection() as conn:
-            return await premiere.retry_failed(conn, dt(3600))
+            return await premiere.retry_failed(conn)
 
     async with pool.connection() as blocker:
         async with blocker.transaction():
@@ -845,7 +945,7 @@ async def test_one_failing_retry_does_not_stall_the_rest(pool, db, people, monke
     monkeypatch.setattr(premiere, "start_premiere", start_or_raise)
     with caplog.at_level(logging.WARNING, logger="pebblin_core.premiere"):
         async with pool.connection() as conn:
-            started = await premiere.retry_failed(conn, dt(3600))
+            started = await premiere.retry_failed(conn)
 
     assert await premiere_rows(db, broken) == [("failed",)]
     assert await premiere_rows(db, fine) == [("failed",), ("queued",)]
