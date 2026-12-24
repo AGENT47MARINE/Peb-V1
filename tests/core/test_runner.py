@@ -84,8 +84,10 @@ def deps(fake_llm) -> Deps:
 
 @pytest.fixture
 async def pair(db, make_users) -> tuple[int, int]:
-    """Two users whose cards match their profiles."""
-    a, b = await make_users(2, birth_date=date(1998, 7, 14), h3_cell=MUMBAI.h3_cell)
+    """Two scouting users whose cards match their profiles."""
+    a, b = await make_users(
+        2, birth_date=date(1998, 7, 14), h3_cell=MUMBAI.h3_cell, ai_mode="scout"
+    )
     await save_fresh_card(db, a)
     await save_fresh_card(db, b)
     return a, b
@@ -482,7 +484,9 @@ async def test_a_missing_card_is_requested_at_start(pool, db, make_users, deps):
 
 
 async def test_waiting_for_a_card_gives_up_and_fails_the_date(pool, db, make_users, deps):
-    a, b = await make_users(2, birth_date=date(1998, 7, 14), h3_cell=MUMBAI.h3_cell)
+    a, b = await make_users(
+        2, birth_date=date(1998, 7, 14), h3_cell=MUMBAI.h3_cell, ai_mode="scout"
+    )
     date_id = await start(pool, "short", a, b)
     await db.execute("DELETE FROM jobs")
     payload = {"date_id": date_id, "idx": 0, "wait": runner.MAX_CARD_WAITS}
@@ -490,6 +494,126 @@ async def test_waiting_for_a_card_gives_up_and_fails_the_date(pool, db, make_use
     assert await run_once(pool, deps, "test")
     assert (await date_row(db, date_id))[:2] == ("failed", "no_card")
     assert await live_jobs(db, "date.turn") == []
+
+
+# --- the pair rule, again before turn 0 (final review B-I2) ---
+
+
+async def short_date_with_items(pool, db, a: int, b: int) -> tuple[int, list[int]]:
+    """A short date, as a like starts it, with both people's cards waiting on it."""
+    date_id = await start(pool, "short", a, b)
+    items = []
+    for user, target in ((a, b), (b, a)):
+        [(item_id,)] = await all_(
+            db,
+            "INSERT INTO drop_items (user_id, target_id, status, date_id, expires_at) "
+            "VALUES (%s, %s, 'preparing', %s, now() + interval '6 days') RETURNING id",
+            (user, target, date_id),
+        )
+        items.append(item_id)
+    return date_id, items
+
+
+@pytest.mark.parametrize(
+    "mode, b_liked_a, runs",
+    [("off", False, False), ("off", True, False), ("ask", False, False), ("ask", True, True),
+     ("scout", False, True)],
+)
+async def test_turn_zero_checks_the_pair_rule_again(
+    pool, db, pair, deps, fake_llm, mode, b_liked_a, runs
+):
+    """A like and the target's switch to Off or Ask-me-first can commit in either order:
+    the switch then withdrew the user's dates before this one existed. Turn 0 reads both
+    modes and likes again, and the date runs only if the pair rule still allows it."""
+    a, b = pair
+    date_id, items = await short_date_with_items(pool, db, a, b)
+    await db.execute(
+        "INSERT INTO pair_intents (actor_id, target_id, intent) VALUES (%s, %s, 'interested')",
+        (a, b),
+    )
+    if b_liked_a:
+        await db.execute(
+            "INSERT INTO pair_intents (actor_id, target_id, intent) VALUES (%s, %s, 'sent_agent')",
+            (b, a),
+        )
+    # The switch, committed between the like and turn 0, without its handler seeing the date.
+    await db.execute("UPDATE users SET ai_mode = %s WHERE id = %s", (mode, b))
+
+    assert await run_once(pool, deps, "test")
+
+    statuses = await all_(
+        db, "SELECT status FROM drop_items WHERE id = ANY(%s) ORDER BY id", (items,)
+    )
+    if runs:
+        assert [idx for idx, _, _ in await turn_rows(db, date_id)] == [0]
+        assert (await date_row(db, date_id))[0] == "running"
+        assert statuses == [("preparing",), ("preparing",)]
+    else:
+        assert await turn_rows(db, date_id) == [] and fake_llm.calls == []
+        assert (await date_row(db, date_id))[:2] == ("aborted", "withdrawn")
+        assert statuses == [("plain",), ("plain",)]  # released: no trailer is coming
+        assert await live_jobs(db, "date.turn") == []
+
+
+async def test_turn_zero_waits_for_a_switch_being_saved(pool, db, pair, deps, fake_llm):
+    """The switch's transaction holds the user's row: turn 0 waits for its commit, and then
+    sees the new mode."""
+    a, b = pair
+    date_id, _ = await short_date_with_items(pool, db, a, b)
+    async with pool.connection() as api:
+        async with api.transaction():
+            await api.execute("SELECT 1 FROM users WHERE id = %s FOR NO KEY UPDATE", (b,))
+            await api.execute("UPDATE users SET ai_mode = 'off' WHERE id = %s", (b,))
+            job = asyncio.create_task(run_once(pool, deps, "test"))
+            for _ in range(250):
+                [(waiting,)] = await all_(
+                    db,
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock'",
+                )
+                if waiting or job.done():
+                    break
+                await asyncio.sleep(0.02)
+            assert waiting and not job.done()
+        assert await job
+    assert (await date_row(db, date_id))[:2] == ("aborted", "withdrawn")
+    assert fake_llm.calls == []
+
+
+@pytest.mark.parametrize("off", ["a", "b"])
+async def test_a_premiere_stops_before_turn_zero_when_a_side_is_off(
+    pool, db, pair, deps, fake_llm, off
+):
+    a, b = pair
+    [(match_id,)] = await all_(
+        db, "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'open') RETURNING id",
+        (min(a, b), max(a, b)),
+    )
+    [(chat_id,)] = await all_(
+        db, "INSERT INTO chats (match_id, status) VALUES (%s, 'open') RETURNING id", (match_id,)
+    )
+    date_id = await start(pool, "premiere", a, b, chat_id=chat_id)
+    await db.execute("UPDATE users SET ai_mode = 'off' WHERE id = %s", (a if off == "a" else b,))
+
+    assert await run_once(pool, deps, "test")
+
+    assert await turn_rows(db, date_id) == [] and fake_llm.calls == []
+    assert (await date_row(db, date_id))[:2] == ("aborted", "withdrawn")
+
+
+async def test_a_premiere_with_both_on_runs(pool, db, pair, deps):
+    a, b = pair
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id IN (%s, %s)", (a, b))
+    [(match_id,)] = await all_(
+        db, "INSERT INTO matches (user_a, user_b, status) VALUES (%s, %s, 'open') RETURNING id",
+        (min(a, b), max(a, b)),
+    )
+    [(chat_id,)] = await all_(
+        db, "INSERT INTO chats (match_id, status) VALUES (%s, 'open') RETURNING id", (match_id,)
+    )
+    date_id = await start(pool, "premiere", a, b, chat_id=chat_id)
+    assert await run_once(pool, deps, "test")
+    assert [idx for idx, _, _ in await turn_rows(db, date_id)] == [0]
 
 
 # --- activity ---
