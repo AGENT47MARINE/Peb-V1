@@ -13,7 +13,7 @@ import random
 import re
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -27,13 +27,15 @@ from pebblin_core.dates.editor_models import PremiereReview, Signals, TrailerRes
 from pebblin_core.dates.engine import StoredTurn, TurnGuards
 from pebblin_core.dates.scenarios import PREMIERE_SCENARIOS, DateKind, DateSpec, make_spec
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
+from pebblin_core.llm.retry import DEFAULT_BACKOFF, RetryingLLM
+from pebblin_core.llm.retry import is_load_failure as _is_load_failure
 from pebblin_core.llm.types import LLM, LLMOutputError, Message, Role
 from pebblin_core.persona.card import DateCard
 from pebblin_core.validity.designed import DesignedPair, designed_pairs
 
 REPO = Path(__file__).resolve().parents[4]
 EVAL_DIR = REPO / "docs" / "eval"
-RETRY_BACKOFF = (20.0, 60.0, 120.0)
+RETRY_BACKOFF = DEFAULT_BACKOFF
 """Seconds to wait before each retry of a call whose model failed to load: 3 retries."""
 GPU_POLL_SECONDS = 60
 DESIGNED_SEED = 100
@@ -48,49 +50,11 @@ def say(text: str) -> None:
 
 
 # --- a model that may fail to load ---
+# The wrapper is pebblin_core.llm.retry's, which the worker and the seed script use too.
 
 
-def _is_load_failure(error: Exception) -> bool:
-    """A server error (llama-server crashing on load gives HTTP 500) or a dropped connection.
-    Not a bad answer: the gateway and the editor deal with those."""
-    if isinstance(error, httpx.HTTPStatusError):
-        return error.response.status_code >= 500
-    return isinstance(error, httpx.TransportError)
-
-
-class RetryingLLM(LLM):
-    """Retries a call whose model failed to load, after a back-off: phi4 has crashed
-    llama-server on load (Task 5). Gives up after the last retry and raises."""
-
-    def __init__(
-        self,
-        inner: LLM,
-        backoff: tuple[float, ...] = RETRY_BACKOFF,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
-        self._inner, self._backoff, self._sleep = inner, backoff, sleep
-        self.retries = 0
-
-    async def _call(self, make: Callable[[], Awaitable]):
-        for wait in (*self._backoff, None):
-            try:
-                return await make()
-            except Exception as error:
-                if wait is None or not _is_load_failure(error):
-                    raise
-                self.retries += 1
-                say(f"model call failed ({type(error).__name__}); retrying in {wait:.0f} s")
-                await self._sleep(wait)
-
-    async def generate_json[T: BaseModel](
-        self, role: Role, messages: list[Message], schema: type[T], *, images=None
-    ) -> T:
-        return await self._call(
-            lambda: self._inner.generate_json(role, messages, schema, images=images)
-        )
-
-    async def generate_text(self, role: Role, messages: list[Message]) -> str:
-        return await self._call(lambda: self._inner.generate_text(role, messages))
+def _print_retry(error: BaseException, wait: float) -> None:
+    say(f"model call failed ({type(error).__name__}); retrying in {wait:.0f} s")
 
 
 class Recorder(LLM):
@@ -550,7 +514,9 @@ class Session:
 
         keep_awake(True)
         self.http = httpx.AsyncClient()
-        self.llm = RetryingLLM(OllamaGateway(self.settings, self.http))
+        self.llm = RetryingLLM(
+            OllamaGateway(self.settings, self.http), RETRY_BACKOFF, on_retry=_print_retry
+        )
         say(f"models: agent {self.models[0]}, editor {self.models[1]}; runs in {self.out}")
         return self
 
@@ -628,6 +594,7 @@ def load_guards() -> TurnGuards:
 
 __all__ = [
     "PREMIERE_SCENARIOS", "Job", "PairUnit", "Recorder", "RetryingLLM", "Session", "Store",
+    "_is_load_failure",
     "append_section", "balanced_scenarios", "injection_check", "is_fallback", "pair_units",
     "pick_pairs", "run_cards_only", "run_dates", "run_edits", "why_click_checks",
 ]

@@ -46,6 +46,7 @@ from pebblin_core.config import Settings
 from pebblin_core.db import migrate
 from pebblin_core.guards.entry import EntryResult, check_entry
 from pebblin_core.llm.gateway import OllamaGateway
+from pebblin_core.llm.retry import DEFAULT_BACKOFF, RetryingLLM, is_load_failure
 from pebblin_core.llm.types import LLM, LLMOutputError
 from pebblin_core.matching.synthetic import PersonaError, generate_persona, insert_synthetic
 from pebblin_core.models import PERSONA_DATASET_DIR, PERSONA_DATASET_FILE, force_offline
@@ -119,6 +120,8 @@ async def seed(
     """Bring the pool to `count` personas, balanced by sex and age.
 
     Returns (inserted now, already there). A group with no usable record left stays short.
+    A call whose model would not load (`llm` has retried it already) passes the record over;
+    a stored profile it was completing waits for the next run.
     """
     by_id = {r["uuid"]: r for r in records}
     inserted = existing = 0
@@ -133,7 +136,13 @@ async def seed(
         if complete:
             existing += 1
         else:  # a stopped run stored the profile: only the card and vectors are missing
-            await build.build_date_card(conn, user_id, llm, provisional=False)
+            try:
+                await build.build_date_card(conn, user_id, llm, provisional=False)
+            except Exception as error:
+                if not is_load_failure(error):
+                    raise
+                log.warning("left %s for the next run: %s", user_id, type(error).__name__)
+                continue
             await refresh_user_vectors(conn, user_id, embedder)
             inserted += 1
 
@@ -153,13 +162,20 @@ async def seed(
         try:
             persona = await generate_persona(record, llm, rng, check=check)
             await insert_synthetic(conn, persona, rng, settings, llm, embedder)
-        except (PersonaError, LLMOutputError) as error:
+        except Exception as error:
+            if not isinstance(error, (PersonaError, LLMOutputError)) and not is_load_failure(error):
+                raise
             log.warning("passed over record %s: %s", record["uuid"], type(error).__name__)
             continue
         held[group] += 1
         inserted += 1
         log.info("persona %d of %d", inserted + existing, count)
     return inserted, existing
+
+
+def make_llm(settings: Settings, http: httpx.AsyncClient) -> RetryingLLM:
+    """The gateway, with a call whose model failed to load tried again after a back-off."""
+    return RetryingLLM(OllamaGateway(settings, http), DEFAULT_BACKOFF)
 
 
 def load_check() -> Callable[[str], EntryResult]:
@@ -179,9 +195,9 @@ async def run(count: int, seed_value: int) -> int:
         await migrate(conn)
         await register_vector_async(conn)
         async with httpx.AsyncClient() as http:
-            llm = OllamaGateway(settings, http)
             inserted, existing = await seed(
-                conn, records, count, seed_value, settings, llm, embedder, check
+                conn, records, count, seed_value, settings, make_llm(settings, http), embedder,
+                check,
             )
     there = f" ({existing} already there)" if existing else ""
     print(f"{inserted} personas inserted{there}")
