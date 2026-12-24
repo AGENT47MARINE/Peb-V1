@@ -5,7 +5,8 @@ const person = (over: object) => ({
   age: 29,
   distance_band: '2–5 km',
   is_synthetic: false,
-  avatar_seed: 'ravi',
+  avatar_seed: 'ravi' as string | null,
+  photo_url: null as string | null,
   prompts: [] as object[],
   interests: [] as string[],
   ...over,
@@ -30,6 +31,8 @@ export const trailerItem = (trailer: object = {}, who: object = {}) => ({
     ...trailer,
   },
   like_label: 'Interested',
+  trailer_ready: false,
+  agent_on_date: false,
 });
 
 const meera = {
@@ -46,8 +49,10 @@ export const plainItem = (item: object = {}, who: object = {}) => ({
   person: person({ ...meera, ...who }),
   trailer: null,
   like_label: 'Like',
+  trailer_ready: false,
+  agent_on_date: false,
   ...item,
 });
 
-/** A plain card with no drop item behind it. */
+/** A card as `GET /likes-you` sends it: no drop item behind it. */
 export const card = (who: object = {}) => ({ person: person(who), like_label: 'Like' });

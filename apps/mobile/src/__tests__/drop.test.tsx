@@ -1,5 +1,7 @@
 import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
 
+import { Alert, type AlertButton } from 'react-native';
+
 import { authStore } from '../auth/store';
 import { bodyOf, me, requests, serve, useFakeServer } from './support/server';
 import { card, plainItem, trailerItem } from './support/drop';
@@ -134,11 +136,112 @@ test('a person with a photo gets it with the session token, and no badge', async
   expect(screen.queryByText('AI persona')).toBeNull();
 });
 
-test('trailers are marked "Trailer ready" and listed first', async () => {
-  serve({ 'GET /drop': dropOf({ items: [plainItem(), trailerItem()] }) });
+test('only cards the server marks say "Trailer ready", and they are listed first', async () => {
+  serve({
+    'GET /drop': dropOf({
+      items: [
+        plainItem(),
+        trailerItem({}, { first_name: 'Dev' }),
+        { ...trailerItem({}, {}), item_id: 9, trailer_ready: true },
+      ],
+    }),
+  });
   await start('/drop');
   expect(await screen.findByText('Trailer ready')).toBeTruthy();
-  expect(screen.getAllByText(/^(Ravi|Meera)$/).map((n) => n.props.children)).toEqual(['Ravi', 'Meera']);
+  const names = screen.getAllByText(/^(Ravi|Meera|Dev)$/).map((n) => n.props.children);
+  expect(names).toEqual(['Ravi', 'Meera', 'Dev']);
+});
+
+test('a card whose agents are on a date says so, and offers only Pass', async () => {
+  serve({ 'GET /drop': dropOf({ items: [plainItem({ agent_on_date: true })] }) });
+  await start('/drop');
+  expect(await screen.findByText('Your agents are on a date. A trailer is coming.')).toBeTruthy();
+  expect(screen.queryByText('Like')).toBeNull();
+  expect(screen.getByText('Pass')).toBeTruthy();
+});
+
+test('missing profile facts are left out, not printed as null', async () => {
+  serve({
+    'GET /drop': dropOf({
+      items: [plainItem({}, { age: null, distance_band: null, avatar_seed: null })],
+    }),
+  });
+  await start('/drop');
+  await screen.findByText('Meera');
+  expect(shownText(screen.toJSON())).not.toMatch(/null|undefined/);
+});
+
+test('loading, then something to read even when there is nothing to show', async () => {
+  let reply = (_: [number, object]) => {};
+  serve({ 'GET /drop': () => new Promise<[number, object]>((resolve) => (reply = resolve)) });
+  await start('/drop');
+  expect(screen.getByText('Loading your drop…')).toBeTruthy();
+  await act(async () => reply(dropOf({})));
+  expect(await screen.findByText('Nothing to show right now. Check back later.')).toBeTruthy();
+  expect(screen.queryByText('Loading your drop…')).toBeNull();
+});
+
+test('an onboarding refusal does not send a finished user into onboarding', async () => {
+  serve({
+    'GET /drop': dropOf({ items: [plainItem()] }),
+    'POST /drop/8': [409, { detail: 'AI dates are turned off' }],
+  });
+  await start('/drop');
+  await fireEvent.press(await screen.findByText('Like'));
+  expect(await screen.findByText('AI dates are turned off')).toBeTruthy();
+  expect(screen).toHavePathname('/drop');
+});
+
+describe('report and block on profile cards', () => {
+  let buttons: AlertButton[];
+  let alert: jest.SpyInstance;
+  beforeEach(() => {
+    buttons = [];
+    alert = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, b) => void (buttons = b ?? []));
+  });
+  afterEach(() => alert.mockRestore());
+
+  test.each([
+    ['a plain card', plainItem(), 4],
+    ['a trailer card', trailerItem(), 3],
+  ])('%s reports the person', async (_, item, user_id) => {
+    serve({ 'GET /drop': dropOf({ items: [item] }), 'POST /reports': [201, { id: 1 }] });
+    await start('/drop');
+    await fireEvent.press(await screen.findByText('Report profile'));
+    await press('Fake profile');
+    expect(await screen.findByText('Reported. Thank you.')).toBeTruthy();
+    await expect(bodyOf('POST /reports')).resolves.toEqual({
+      target_kind: 'user',
+      target_id: user_id,
+      reason: 'Fake profile',
+    });
+  });
+
+  test.each([
+    ['/drop', 'GET /drop', dropOf({ items: [trailerItem()] }), dropOf({})],
+    ['/likes', 'GET /likes-you', [200, { items: [card()] }], [200, { items: [] }]],
+  ])('%s: blocking asks first, then removes the card', async (url, route, before, after) => {
+    let blocked = false;
+    serve({
+      [route]: () => (blocked ? after : before) as [number, object],
+      'POST /users/3/block': () => {
+        blocked = true;
+        return [204];
+      },
+    });
+    await start(url);
+    await fireEvent.press(await screen.findByText('Block'));
+    expect(alert).toHaveBeenCalledWith(
+      'Block Ravi?',
+      "You won't see each other again. This can't be undone.",
+      expect.any(Array),
+    );
+    expect(buttons.map((b) => b.text)).toEqual(['Cancel', 'Block']);
+    expect(requests()).not.toContain('POST /users/3/block');
+    await act(async () => buttons[1].onPress!());
+    await waitFor(() => expect(screen.queryByText('Ravi')).toBeNull());
+    expect(requests()).toContain('POST /users/3/block');
+  });
 });
 
 test.each([
@@ -205,30 +308,59 @@ describe('full date', () => {
 
   test("shows the server's refusal", async () => {
     serve({ 'GET /dates/90/turns': [409, { detail: "The trailer isn't ready yet" }] });
-    await start('/date/90');
+    await start('/date/90?name=Ravi&synthetic=no');
     expect(await screen.findByText("The trailer isn't ready yet")).toBeTruthy();
+  });
+
+  test('is loading until the lines arrive', async () => {
+    serve({ 'GET /dates/90/turns': () => new Promise<[number]>(() => {}) });
+    await start('/date/90?name=Ravi&synthetic=no');
+    expect(screen.getByText('Loading the date…')).toBeTruthy();
+  });
+
+  test('does not show a date without knowing whether to badge it', async () => {
+    serve({ 'GET /dates/90/turns': [200, turns] });
+    await start('/date/90');
+    expect(await screen.findByText('Open this date from its trailer card.')).toBeTruthy();
+    expect(screen.queryByText('Chai first, always')).toBeNull();
+    expect(requests()).not.toContain('GET /dates/90/turns');
   });
 });
 
 describe('likes you', () => {
-  test('shows plain cards, badged, and likes one that is in the list', async () => {
+  test('shows plain cards, badged, and likes a person by their id', async () => {
+    let items = [card({ is_synthetic: true })];
     serve({
-      'GET /likes-you': [200, [card({ is_synthetic: true }), plainItem({}, { first_name: 'Dev' })]],
-      'POST /drop/8': [200, {}],
+      'GET /likes-you': () => [200, { items }],
+      'POST /likes-you/3': () => {
+        items = [];
+        return [200, { item_id: 31, status: 'acted', chat_id: 5 }];
+      },
     });
     await start('/likes');
     expect(await screen.findByText('AI persona')).toBeTruthy();
-    expect(screen.getByText('Dev')).toBeTruthy();
-    // Only the card with an item can be acted on.
-    expect(screen.getAllByText('Like')).toHaveLength(1);
-    await press('Like');
-    await expect(bodyOf('POST /drop/8')).resolves.toEqual({ action: 'like' });
     noPercentages();
+    await press('Like');
+    await expect(bodyOf('POST /likes-you/3')).resolves.toEqual({ action: 'like' });
+    expect(await screen.findByText('No likes yet.')).toBeTruthy();
   });
 
-  test('says when there is no one', async () => {
-    serve({ 'GET /likes-you': [200, []] });
+  test('passing is sent the same way', async () => {
+    serve({
+      'GET /likes-you': [200, { items: [card()] }],
+      'POST /likes-you/3': [200, { item_id: 31, status: 'acted', chat_id: null }],
+    });
     await start('/likes');
+    await fireEvent.press(await screen.findByText('Pass'));
+    await expect(bodyOf('POST /likes-you/3')).resolves.toEqual({ action: 'pass' });
+  });
+
+  test('is loading, then says when there is no one', async () => {
+    let reply = (_: [number, object]) => {};
+    serve({ 'GET /likes-you': () => new Promise<[number, object]>((resolve) => (reply = resolve)) });
+    await start('/likes');
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    await act(async () => reply([200, { items: [] }]));
     expect(await screen.findByText('No likes yet.')).toBeTruthy();
   });
 });

@@ -50,7 +50,12 @@ async function routedToEarlierStep(error: ApiError, current: Step): Promise<bool
   return true;
 }
 
-export function useSubmit(step: Step) {
+/**
+ * Busy state and server errors for one action. Onboarding screens name their `step`, to be
+ * sent back to an unfinished earlier one; everywhere else leaves it out and just shows
+ * what the server said.
+ */
+export function useSubmit(step?: Step) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const running = useRef(false); // `busy` is not yet set when a second tap lands at once
@@ -64,7 +69,7 @@ export function useSubmit(step: Step) {
       await work();
     } catch (error) {
       if (!(error instanceof ApiError)) setFailure({ message: "Can't reach the server" });
-      else if (!(await routedToEarlierStep(error, step).catch(() => false))) {
+      else if (!step || !(await routedToEarlierStep(error, step).catch(() => false))) {
         setFailure(error.failure);
       }
     } finally {

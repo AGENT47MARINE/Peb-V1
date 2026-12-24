@@ -289,6 +289,11 @@ describe('practice', () => {
     await tick(4000);
     const reports = screen.getAllByText('Report this AI message');
     expect(reports).toHaveLength(2);
+    // A screen reader reaches only the outermost accessible view, so the link must not
+    // sit inside the long-pressable line: its own button is its one accessible ancestor.
+    for (let node = reports[0].parent, seen = 0; node; node = node.parent) {
+      if (node.props.accessible) expect(++seen).toBe(1);
+    }
     await fireEvent.press(reports[1]);
     noTextInput();
     await press('Shares private details');
