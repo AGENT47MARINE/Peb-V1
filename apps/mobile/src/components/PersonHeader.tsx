@@ -10,7 +10,13 @@ import { Avatar } from './Avatar';
 
 const FACE = 72;
 
-export function PersonHeader({ person }: { person: Person }) {
+/** A chat knows no age or distance. */
+type Props = {
+  person: Omit<Person, 'age' | 'distance_band' | 'prompts' | 'interests'> &
+    Partial<Pick<Person, 'age' | 'distance_band'>>;
+};
+
+export function PersonHeader({ person }: Props) {
   const token = authStore((state) => state.token);
   return (
     <View style={local.header}>
@@ -26,7 +32,7 @@ export function PersonHeader({ person }: { person: Person }) {
       )}
       <View style={local.about}>
         <Text style={styles.heading}>{person.first_name}</Text>
-        <Text>{`${person.age} · ${person.distance_band}`}</Text>
+        {person.age !== undefined && <Text>{`${person.age} · ${person.distance_band}`}</Text>}
         {person.is_synthetic && <AiPersonaBadge />}
       </View>
     </View>

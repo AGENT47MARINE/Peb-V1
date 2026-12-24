@@ -42,7 +42,7 @@ export type Drop = {
 };
 
 export type Action = 'like' | 'interested' | 'pass';
-export type ReportKind = 'trailer' | 'turn';
+export type ReportKind = 'trailer' | 'turn' | 'persona_reply' | 'user';
 
 export const getDrop = async () => unwrap(await requestByPath<Drop>('get', '/drop'));
 

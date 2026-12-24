@@ -47,6 +47,8 @@ class MessageView(BaseModel):
 
 
 class Premiere(BaseModel):
+    date_id: int
+    """For `/premieres/{date_id}`."""
     status: str
     title: str
 
@@ -131,14 +133,14 @@ async def chats(user: CurrentUser, conn: Conn) -> list[ChatSummary]:
     await cur.execute(
         f"""
         SELECT x.*, lm.id, lm.sender_id, lm.body, lm.is_ai, pr.status AS premiere_status,
-               pr.scenario_id
+               pr.scenario_id, pr.id AS premiere_id
         FROM ({_CHATS} AND c.status = 'open') x
         LEFT JOIN LATERAL (
             SELECT id, sender_id, body, is_ai, created_at FROM messages
             WHERE chat_id = x.chat_id ORDER BY id DESC LIMIT 1
         ) lm ON true
         LEFT JOIN LATERAL (
-            SELECT status, scenario_id FROM dates
+            SELECT id, status, scenario_id FROM dates
             WHERE kind = 'premiere' AND chat_id = x.chat_id ORDER BY id DESC LIMIT 1
         ) pr ON true
         ORDER BY coalesce(lm.created_at, x.matched_at) DESC, x.chat_id DESC
@@ -152,6 +154,7 @@ async def chats(user: CurrentUser, conn: Conn) -> list[ChatSummary]:
             other=_other(row),
             last_message=_message(row, user.id) if row["id"] is not None else None,
             premiere=Premiere(
+                date_id=row["premiere_id"],
                 status=row["premiere_status"], title=scenarios[row["scenario_id"]].title
             )
             if row["premiere_status"]

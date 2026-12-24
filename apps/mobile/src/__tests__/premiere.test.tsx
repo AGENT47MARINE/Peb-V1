@@ -1,0 +1,347 @@
+import { act, fireEvent, renderRouter, screen, waitFor, within } from 'expo-router/testing-library';
+import { Alert, AppState, type AppStateStatus } from 'react-native';
+
+import { authStore } from '../auth/store';
+import {
+  bodyOf,
+  persona,
+  premiere,
+  reaction,
+  recap,
+  requests,
+  serve,
+  session,
+  turns,
+} from './support/premiere';
+import { useFakeServer } from './support/server';
+import { shownText } from './support/shown';
+import { lastStream, liveStreams, useFakeXhr } from './support/xhr';
+
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async () => null),
+  setItemAsync: jest.fn(async () => {}),
+  deleteItemAsync: jest.fn(async () => {}),
+}));
+const mockActivity = new Set<(event: { id: string; data: unknown }) => void>();
+jest.mock('../realtime/events', () => ({
+  startRealtime: jest.fn(() => jest.fn()),
+  onActivity: jest.fn((listener) => {
+    mockActivity.add(listener);
+    return () => mockActivity.delete(listener);
+  }),
+}));
+
+useFakeServer();
+useFakeXhr();
+
+let appState: ((state: AppStateStatus) => void)[] = [];
+beforeEach(() => {
+  mockActivity.clear();
+  appState = [];
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
+    appState.push(listener as (state: AppStateStatus) => void);
+    return { remove: () => void (appState = appState.filter((l) => l !== listener)) };
+  });
+  authStore.getState().signIn('t1');
+});
+afterEach(() => jest.restoreAllMocks());
+
+const start = (url = '/premiere/90') => renderRouter('./app', { initialUrl: url });
+/** In steps, so that effects run between one timer and the next, as on a phone. */
+const wait = async (ms: number) => {
+  for (let done = 0; done < ms; done += 500) await act(() => jest.advanceTimersByTimeAsync(500));
+};
+const press = (text: string) => fireEvent.press(screen.getByText(text));
+const count = (key: string) => requests().filter((r) => r === key).length;
+const line = (idx: number) => within(screen.getByTestId(`line-${idx}`));
+const noPercentages = () => {
+  const text = shownText(screen.toJSON());
+  expect(text).toContain('weekend trip'); // the scan did reach the screen
+  expect(text).not.toMatch(/\d+\s?%/);
+};
+const stream = (data: object, id?: number) =>
+  act(async () =>
+    lastStream().receive(`${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`),
+  );
+
+/** A ready premiere with its lines and no reactions. */
+function ready(view: () => object = () => premiere(), more: Parameters<typeof serve>[0] = {}) {
+  serve({
+    'GET /premieres/90': () => [200, view()],
+    'POST /premieres/90/solo': [200, { turns, line_seconds: 3.5 }],
+    'GET /premieres/90/reactions': [200, []],
+    'POST /premieres/90/finished': [200, recap],
+    'GET /premieres/90/recap': [200, recap],
+    ...more,
+  });
+}
+
+test('a premiere still being made says how long', async () => {
+  serve({
+    'GET /premieres/90': [200, premiere({ status: 'generating', eta_min: 4 })],
+  });
+  await start();
+  expect(
+    await screen.findByText('Your agents are still on their date, about 4 min'),
+  ).toBeTruthy();
+  expect(screen.queryByText('Watch on your own')).toBeNull();
+});
+
+test('a chat that cannot watch together offers only solo, with the note', async () => {
+  ready(() =>
+    premiere({ can_watch_together: false, note: "Watch together isn't available for this chat" }),
+  );
+  await start();
+  expect(await screen.findByText("Watch together isn't available for this chat")).toBeTruthy();
+  expect(screen.getByText('Watch on your own')).toBeTruthy();
+  expect(screen.queryByText('Watch together')).toBeNull();
+});
+
+test('so me / not me only on own lines', async () => {
+  ready(undefined, {
+    'POST /premieres/90/reactions': [201, reaction(1, 0, 'so_me', { by: 'me' })],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(12_000);
+
+  await fireEvent.press(line(0).getByText('Mountains, obviously'));
+  for (const label of ['So me', 'Not me', '😂', '🥰', '😬']) {
+    expect(line(0).getByText(label)).toBeTruthy();
+  }
+  await fireEvent.press(line(1).getByText('Beaches or nothing'));
+  expect(line(1).getByText('😂')).toBeTruthy();
+  expect(line(1).queryByText('So me')).toBeNull();
+  expect(line(1).queryByText('Not me')).toBeNull();
+
+  expect(line(0).queryByText('So me')).toBeNull(); // one line's buttons at a time
+  await fireEvent.press(line(0).getByText('Mountains, obviously'));
+  await fireEvent.press(line(0).getByText('So me'));
+  await expect(bodyOf('POST /premieres/90/reactions')).resolves.toEqual({
+    turn_idx: 0,
+    kind: 'so_me',
+  });
+  expect(await line(0).findByText('You: So me')).toBeTruthy();
+});
+
+test('solo: paced on the phone, reactions wait for their line, then the recap', async () => {
+  ready(() => premiere({ them: persona }), {
+    'GET /premieres/90/reactions': [
+      200,
+      [reaction(1, 2, 'love', { them: persona }), reaction(2, 0, 'so_me', { them: persona })],
+    ],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(2_000);
+  expect(line(0).getByText('Kabir: So me')).toBeTruthy();
+  expect(screen.queryByText('Kabir: 🥰')).toBeNull(); // line 2 has not played
+  expect(screen.queryByText('Window or aisle?')).toBeNull();
+
+  await wait(10_000);
+  expect(line(2).getByText('Kabir: 🥰')).toBeTruthy();
+  expect(line(2).getByText('not confirmed: ask them')).toBeTruthy();
+  expect(await screen.findByText('Window or aisle?')).toBeTruthy();
+  expect(count('POST /premieres/90/finished')).toBe(1);
+  // The persona is badged on the header, their lines, their reactions and the recap.
+  expect(line(1).getAllByText('AI persona').length).toBeGreaterThan(0);
+  expect(line(2).getByText('AI persona')).toBeTruthy(); // on the reaction: the line is yours
+  const card = within(screen.getByTestId('recap'));
+  expect(card.getByText('AI persona')).toBeTruthy();
+  expect(card.getByText('🥰')).toBeTruthy(); // which reactions, never how many
+  expect(card.getByText('Report this AI message')).toBeTruthy();
+  expect(screen.getAllByText('Report this AI message')).toHaveLength(4);
+  expect(shownText(screen.toJSON())).not.toMatch(/🥰 ?\d/);
+  noPercentages();
+});
+
+test('lapse copy', async () => {
+  let current: object | null = null;
+  ready(() => premiere({ session: current }), {
+    'POST /premieres/90/together': () => {
+      current = session({ status: 'inviting', started_at: null });
+      return [200, current];
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch together'));
+  expect(await screen.findByText('Waiting for them to join')).toBeTruthy();
+  await wait(1_000);
+  expect(lastStream().url).toBe('http://localhost:8000/premieres/90/stream?after=0');
+  expect(lastStream().headers.Authorization).toBe('Bearer t1');
+
+  current = session({ status: 'lapsed', started_at: null });
+  await stream({ type: 'session', session: current, lapsed: true });
+  expect(screen.getByText("They're not here right now")).toBeTruthy();
+  expect(screen.getByText('Watch on your own')).toBeTruthy();
+  expect(screen.getByText('Try again later')).toBeTruthy();
+  noPercentages();
+
+  await press('Watch on your own');
+  await wait(2_000);
+  expect(screen.getByText('Mountains, obviously')).toBeTruthy();
+  expect(screen.queryByText("They're not here right now")).toBeNull();
+});
+
+test('the invited one joins, and both phones follow the server', async () => {
+  const invite = session({ status: 'inviting', started_at: null, by: 'them' });
+  let current: object = invite;
+  // As the server does, each reply carries its clock's time.
+  ready(() => premiere({ session: { ...current, server_now: new Date().toISOString() } }), {
+    'POST /premieres/sessions/5/join': () => {
+      current = session({ by: 'them' });
+      return [200, current];
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Join'));
+  expect(await screen.findByText('Mountains, obviously')).toBeTruthy();
+  expect(screen.queryByText('Beaches or nothing')).toBeNull();
+  expect(screen.getByTestId('typing')).toBeTruthy();
+  await wait(1_000);
+
+  await stream({ type: 'reaction', ...reaction(3, 1, 'laugh') }, 3);
+  expect(screen.queryByText('Ravi: 😂')).toBeNull(); // not before its line
+  await wait(3_000);
+  expect(screen.getByText('Beaches or nothing')).toBeTruthy();
+  expect(line(1).getByText('Ravi: 😂')).toBeTruthy();
+  await stream({ type: 'reaction', ...reaction(4, 0, 'love') }, 4);
+  expect(line(0).getByText('Ravi: 🥰')).toBeTruthy();
+
+  await wait(8_000);
+  expect(await screen.findByText('Window or aisle?')).toBeTruthy();
+  expect(screen.queryByTestId('typing')).toBeNull();
+  noPercentages();
+});
+
+test('back from the background, it rejoins at the server line with nothing twice', async () => {
+  const startedAt = new Date(Date.now()).toISOString();
+  let behind = 0;
+  ready(() =>
+    premiere({
+      session: session({
+        n: 3,
+        started_at: startedAt,
+        server_now: new Date(Date.now() + behind).toISOString(),
+      }),
+    }),
+  );
+  await start();
+  await screen.findByText('Mountains, obviously');
+  await wait(1_000);
+  await stream({ type: 'reaction', ...reaction(3, 0, 'love') }, 3);
+
+  await act(async () => appState.forEach((l) => l('background')));
+  expect(liveStreams()).toHaveLength(0);
+  behind = 6_000; // the server is two lines on
+  await act(async () => appState.forEach((l) => l('active')));
+  await wait(500);
+  expect(screen.getByText('We could do both')).toBeTruthy();
+  for (const text of ['Mountains, obviously', 'Beaches or nothing', 'We could do both']) {
+    expect(screen.getAllByText(text)).toHaveLength(1);
+  }
+  // It asks only for the reactions it has not seen.
+  expect(lastStream().url).toBe('http://localhost:8000/premieres/90/stream?after=3');
+});
+
+test('a premiere that is gone says so and stops asking', async () => {
+  serve({ 'GET /premieres/90': [410, { detail: 'This premiere is no longer available' }] });
+  await start();
+  expect(await screen.findByText('This premiere is no longer available')).toBeTruthy();
+  await wait(60_000);
+  expect(count('GET /premieres/90')).toBe(1);
+  expect(screen.queryByText('Watch on your own')).toBeNull();
+  expect(screen.getByText('Back to chats')).toBeTruthy();
+});
+
+test('a stream that closes because the chat ended leads to the gone state', async () => {
+  let gone = false;
+  serve({
+    'GET /premieres/90': () =>
+      gone ? [410, {}] : [200, premiere({ session: session({ status: 'inviting' }) })],
+  });
+  await start();
+  await screen.findByText('Waiting for them to join');
+  await wait(1_000);
+  gone = true;
+  await act(async () =>
+    lastStream().receive('event: done\ndata: {"you":"a","status":"closed"}\n\n'),
+  );
+  expect(await screen.findByText('This premiere is no longer available')).toBeTruthy();
+});
+
+test('an invite to watch prompts, only while it still stands', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  let current: object = session({ status: 'lapsed', by: 'them' });
+  serve({
+    'GET /premieres/90': () => [200, premiere({ session: current })],
+    'GET /drop': [200, { items: [], empty_reason: 'Nothing', preparing_eta_min: null }],
+  });
+  await start('/drop');
+  const invite = (id: number) =>
+    act(async () => {
+      mockActivity.forEach((l) =>
+        l({ id: String(id), data: { id, kind: 'watch_invite', payload: { date_id: 90 } } }),
+      );
+      await jest.advanceTimersByTimeAsync(100);
+    });
+  await invite(1);
+  expect(alert).not.toHaveBeenCalled();
+
+  current = session({ status: 'inviting', started_at: null, by: 'them' });
+  await invite(2);
+  expect(alert.mock.calls[0][0]).toBe("You're invited to watch together");
+  await act(async () => alert.mock.calls[0][2]?.find((b) => b.text === 'Open')?.onPress?.());
+  await waitFor(() => expect(screen).toHavePathname('/premiere/90'));
+  expect(await screen.findByText('Join')).toBeTruthy();
+});
+
+test('an invite that arrives while watching alone can still be joined', async () => {
+  let current: object | null = null;
+  ready(() => premiere({ session: current }), {
+    'POST /premieres/sessions/5/join': () => {
+      current = session({ by: 'them' });
+      return [200, current];
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(2_000);
+  current = session({ status: 'inviting', started_at: null, by: 'them' });
+  await wait(10_000);
+  await fireEvent.press(screen.getByText('Join'));
+  await wait(500);
+  // Back to the first line, on the server's clock.
+  expect(screen.getByTestId('line-0')).toBeTruthy();
+  expect(screen.queryByTestId('line-1')).toBeNull();
+});
+
+test('joining an invite that has just lapsed says so, and the premiere stays', async () => {
+  let status = 'inviting';
+  ready(() => premiere({ session: session({ status, started_at: null, by: 'them' }) }), {
+    'POST /premieres/sessions/5/join': () => {
+      status = 'lapsed';
+      return [410, { detail: 'The invite has lapsed' }];
+    },
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Join'));
+  expect(await screen.findByText('The invite has lapsed')).toBeTruthy();
+  expect(screen.getByText('Watch together')).toBeTruthy();
+  expect(screen.queryByText("They're not here right now")).toBeNull(); // that is the inviter's
+});
+
+test('a recap that could not be saved is asked for again', async () => {
+  let down = true;
+  ready(undefined, {
+    'POST /premieres/90/finished': () => (down ? [500, {}] : [200, recap]),
+    'GET /premieres/90/recap': [409, { detail: 'No recap yet' }],
+  });
+  await start();
+  await fireEvent.press(await screen.findByText('Watch on your own'));
+  await wait(12_000);
+  expect(screen.queryByTestId('recap')).toBeNull();
+  down = false;
+  await wait(6_000);
+  expect(screen.getByTestId('recap')).toBeTruthy();
+});

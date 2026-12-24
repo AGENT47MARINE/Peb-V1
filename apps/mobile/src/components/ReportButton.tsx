@@ -1,4 +1,4 @@
-/** Reporting an AI-written line. The reason is picked, never typed. */
+/** Reporting an AI-written line, or a person. The reason is picked, never typed. */
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -8,7 +8,15 @@ import { Chip, ErrorText, styles } from '../onboarding/ui';
 
 const REASONS = ['Made something up', 'Rude or unsafe', 'Shares private details', 'Something else'];
 
-export function ReportButton({ targetKind, targetId }: { targetKind: ReportKind; targetId: number }) {
+type Props = {
+  targetKind: ReportKind;
+  targetId: number;
+  label?: string;
+  reasons?: string[];
+};
+
+export function ReportButton(props: Props) {
+  const { targetKind, targetId, label = 'Report this AI message', reasons = REASONS } = props;
   const [stage, setStage] = useState<'closed' | 'choosing' | 'sent'>('closed');
   const { busy, failure, submit } = useSubmit('consents');
 
@@ -32,11 +40,11 @@ export function ReportButton({ targetKind, targetId }: { targetKind: ReportKind;
         accessibilityRole="button"
         hitSlop={8}
         onPress={() => setStage(stage === 'closed' ? 'choosing' : 'closed')}>
-        <Text style={local.link}>Report this AI message</Text>
+        <Text style={local.link}>{label}</Text>
       </Pressable>
       {stage === 'choosing' && (
         <View style={styles.row}>
-          {REASONS.map((reason) => (
+          {reasons.map((reason) => (
             <Chip key={reason} label={reason} disabled={busy} onPress={() => void report(reason)} />
           ))}
         </View>

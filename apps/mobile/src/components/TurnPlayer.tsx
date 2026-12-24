@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Turn } from '../realtime/dateStream';
@@ -18,18 +18,25 @@ type Props = {
   onLongPressOwnLine?(turn: Turn): void;
   /** Every line of a finished date has been shown. */
   onFinished?(): void;
+  /** How many lines to show, when someone else keeps the time (Watch together). */
+  count?: number;
+  onPressLine?(turn: Turn): void;
+  /** Shown under a line, once the line is. */
+  below?(turn: Turn): ReactNode;
 };
 
 /** Plays a date back line by line, each after a typing indicator. */
 export function TurnPlayer(props: Props) {
-  const { turns, stream, pace = 3500, otherName, otherIsSynthetic } = props;
+  const { turns, stream, pace = 3500, otherName, otherIsSynthetic, count } = props;
   const [shown, setShown] = useState(0);
   const [typing, setTyping] = useState(false);
   const lastAt = useRef(0);
-  const waiting = shown < turns.length;
+  const paced = count !== undefined;
+  const visible = count ?? shown;
+  const waiting = visible < turns.length;
 
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting || paced) return;
     const rest = shown === 0 ? 0 : Math.max(0, pace - TYPING_MS - (Date.now() - lastAt.current));
     let next: ReturnType<typeof setTimeout>;
     const start = setTimeout(() => {
@@ -44,7 +51,7 @@ export function TurnPlayer(props: Props) {
       clearTimeout(start);
       clearTimeout(next);
     };
-  }, [shown, waiting, pace]);
+  }, [shown, waiting, paced, pace]);
 
   const finished = !stream && !waiting;
   const onFinished = props.onFinished;
@@ -54,13 +61,16 @@ export function TurnPlayer(props: Props) {
 
   return (
     <View style={styles.lines}>
-      {turns.slice(0, shown).map((turn) => {
+      {turns.slice(0, visible).map((turn) => {
         const own = turn.speaker === turn.you;
         return (
+          <View key={turn.idx} testID={`line-${turn.idx}`} style={styles.entry}>
           <Pressable
-            key={turn.idx}
             style={[styles.line, own ? styles.own : styles.other]}
-            accessibilityHint={own ? "Long press to say that's not you" : undefined}
+            accessibilityHint={
+              own && props.onLongPressOwnLine ? "Long press to say that's not you" : undefined
+            }
+            onPress={props.onPressLine && (() => props.onPressLine?.(turn))}
             onLongPress={own ? () => props.onLongPressOwnLine?.(turn) : undefined}>
             <Text style={styles.speaker}>{own ? 'Your agent' : otherName}</Text>
             {!own && otherIsSynthetic && <AiPersonaBadge />}
@@ -68,9 +78,11 @@ export function TurnPlayer(props: Props) {
             {turn.flagged && <Text style={styles.flag}>not confirmed: ask them</Text>}
             <ReportButton targetKind="turn" targetId={turn.id} />
           </Pressable>
+          {props.below?.(turn)}
+          </View>
         );
       })}
-      {(typing || (stream && !waiting)) && (
+      {(typing || (stream && waiting === paced)) && (
         <Text testID="typing" accessibilityLabel="Typing" style={styles.typing}>
           • • •
         </Text>
@@ -81,6 +93,7 @@ export function TurnPlayer(props: Props) {
 
 const styles = StyleSheet.create({
   lines: { gap: 12 },
+  entry: { gap: 4 },
   line: { borderRadius: 12, gap: 4, maxWidth: '85%', padding: 12 },
   own: { alignSelf: 'flex-end', backgroundColor: '#e3f2fd' },
   other: { alignSelf: 'flex-start', backgroundColor: '#f1f1f1' },

@@ -83,6 +83,7 @@ async def test_chat_list_and_detail(
         (ravi, "C:/data/photos/zz99.webp", ravi, "C:/data/photos/ab12cd.webp"),
     )
     title = await insert_premiere(db, with_ravi, tester_id, ravi)
+    [(date_id,)] = await all_(db, "SELECT id FROM dates")
     hello = await insert_message(db, with_ravi, ravi, "Hello")
     await insert_message(db, with_kabir, tester_id, "Hi Kabir")
     hey = await insert_message(db, with_kabir, persona, "Hey! Monsoon fan?", is_ai=True)
@@ -118,7 +119,7 @@ async def test_chat_list_and_detail(
             "chat_id": with_ravi,
             "other": ravi_view,
             "last_message": {"id": hello, "sender": "them", "body": "Hello", "is_ai": False},
-            "premiere": {"status": "running", "title": title},
+            "premiere": {"date_id": date_id, "status": "running", "title": title},
         },
     ]
 
