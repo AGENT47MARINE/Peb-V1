@@ -14,6 +14,7 @@ from pebblin_api import deps
 from pebblin_api.deps import Conn, ConsentedUser, CurrentUser
 from pebblin_api.limits import too_large
 from pebblin_core.config import Settings
+from pebblin_core.drops import VISIBLE
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import CONSENT_HANDLERS, Consents
 from pebblin_core.persona.refresh import profile_changed
@@ -152,9 +153,10 @@ async def delete_interest_photo(photo_id: int, user: CurrentUser, conn: Conn) ->
     await profile_changed(conn, user.id)
 
 
-# Interest photos are for their owner. A profile photo is also for a viewer who has the
-# owner in their drop, in an open match or in "Likes you", unless either blocked the other.
-_VISIBLE = """
+# Interest photos are for their owner. A profile photo is also for a viewer who is shown
+# the owner's card in their drop, has an open match with them or has them in "Likes you",
+# unless either blocked the other.
+_VISIBLE = f"""
 SELECT 1 FROM interest_photos WHERE path = %(path)s AND user_id = %(viewer)s
 UNION ALL
 SELECT 1 FROM profile_photos p WHERE p.path = %(path)s AND (
@@ -170,9 +172,8 @@ SELECT 1 FROM profile_photos p WHERE p.path = %(path)s AND (
     )
     AND (
         EXISTS (
-            SELECT 1 FROM drop_items
-            WHERE user_id = %(viewer)s AND target_id = p.user_id
-            AND status IN ('plain', 'trailer')
+            SELECT 1 FROM drop_items i
+            WHERE i.user_id = %(viewer)s AND i.target_id = p.user_id AND {VISIBLE}
         )
         OR EXISTS (
             SELECT 1 FROM matches

@@ -59,6 +59,9 @@ ACCESS_CASES: list[AccessCase] = [
     AccessCase("GET", "/premieres/{date_id}/stream", "watched_premiere"),
     AccessCase("POST", "/premieres/{date_id}/finished", "ready_premiere"),
     AccessCase("GET", "/premieres/{date_id}/recap", "ready_premiere"),
+    AccessCase("POST", "/drop/{item_id}", "owned_drop_item", body={"action": "pass"}),
+    # Only someone who has liked the caller: anyone else is a 404.
+    AccessCase("POST", "/likes-you/{user_id}", "liker", body={"action": "pass"}),
 ]
 
 

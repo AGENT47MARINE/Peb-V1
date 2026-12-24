@@ -4,6 +4,7 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
+from pebblin_core import drops
 from pebblin_core.activity import push
 from pebblin_core.chat import answer_as_persona
 from pebblin_core.config import Settings
@@ -291,3 +293,18 @@ async def premiere_review(conn: AsyncConnection, job: Job, deps: Deps) -> None:
 
 
 HANDLERS["premiere.review"] = premiere_review
+
+
+# drop.prepare, drop.first (the ticks that queue them are in the scheduler)
+
+
+async def drop_prepare(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await drops.run_prepare(conn, job.payload, datetime.now(UTC))
+
+
+async def drop_first(conn: AsyncConnection, job: Job, deps: Deps) -> None:
+    await drops.run_first_drop(conn, job.payload, datetime.now(UTC))
+
+
+HANDLERS["drop.prepare"] = drop_prepare
+HANDLERS["drop.first"] = drop_first

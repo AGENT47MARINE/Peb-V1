@@ -137,6 +137,35 @@ async def test_off_like_is_interested_but_never_dates(pool, db, people):
     assert icebreaker is None
 
 
+@pytest.mark.parametrize("ask_first", [True, False])
+async def test_ask_and_off_mutual_like_opens_the_chat(pool, db, people, ask_first):
+    """No date can run with an Off user, so an Ask-me-first Like is plain interest there:
+    a mutual like opens the chat (spec 5.3), whoever likes first."""
+    [ask] = await people(1, ai_mode="ask")
+    [off] = await people(1, ai_mode="off")
+    order = [(ask, off), (off, ask)] if ask_first else [(off, ask), (ask, off)]
+
+    first = await act_in(pool, *order[0], "like")
+    assert first == IntentResult(None, start_short_date=False)
+    second = await act_in(pool, *order[1], "like")
+
+    [(chat_id, *_)] = await chats(db)
+    assert second == IntentResult(chat_id, start_short_date=False)
+    assert await intents(db) == {(ask, off): "interested", (off, ask): "interested"}
+
+
+async def test_ask_like_sent_before_the_other_turned_off_becomes_interest(pool, db, people):
+    [ask] = await people(1, ai_mode="ask")
+    [other] = await people(1)
+    await act_in(pool, ask, other, "like")
+    assert await intents(db) == {(ask, other): "sent_agent"}
+    await db.execute("UPDATE users SET ai_mode = 'off' WHERE id = %s", (other,))
+
+    await act_in(pool, ask, other, "like")
+
+    assert await intents(db) == {(ask, other): "interested"}
+
+
 async def test_repeated_like_is_idempotent(pool, db, people, persona):
     a, b = await people(2)
 

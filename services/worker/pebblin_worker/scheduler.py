@@ -6,6 +6,7 @@ from datetime import datetime
 
 from psycopg_pool import AsyncConnectionPool
 
+from pebblin_core import drops
 from pebblin_core.jobs import recover_stale
 from pebblin_core.premiere import fail_unreviewed, finish_sessions, lapse_invites, retry_failed
 from pebblin_worker.handlers import Deps
@@ -43,6 +44,21 @@ async def tick_premiere_retry(pool: AsyncConnectionPool, deps: Deps, now: dateti
 
 
 TICKS.append(tick_premiere_retry)
+
+
+def _on_connection(run) -> Tick:
+    """A tick of the form `run(conn, settings, now)`, on a pooled connection."""
+
+    async def tick_on_connection(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:
+        async with pool.connection() as conn:
+            await run(conn, deps.settings, now)
+
+    tick_on_connection.__name__ = run.__name__
+    return tick_on_connection
+
+
+# Date Drops: expiry, preparation, batch trailers, delivery.
+TICKS.extend(_on_connection(run) for run in drops.TICKS)
 
 
 async def tick(pool: AsyncConnectionPool, deps: Deps, now: datetime) -> None:

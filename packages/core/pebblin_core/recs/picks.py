@@ -84,6 +84,7 @@ FROM me
 JOIN users c ON c.id <> me.id
 JOIN user_vectors v ON v.user_id = c.id AND v.self_vec IS NOT NULL
 WHERE c.onboarding_complete
+  AND (c.is_synthetic OR NOT %(synthetic_only)s)
   AND c.id <> ALL(%(exclude)s::bigint[])
   AND c.gender = ANY(me.interested_in)
   AND me.gender = ANY(c.interested_in)
@@ -124,9 +125,10 @@ def _diverse(scored: list[tuple[Pick, np.ndarray]], k: int) -> list[Pick]:
 
 
 async def compute_picks(
-    conn: AsyncConnection, user_id: int, k: int, exclude: set[int]
+    conn: AsyncConnection, user_id: int, k: int, exclude: set[int], *, synthetic_only: bool = False
 ) -> list[Pick]:
-    """Up to `k` people for `user_id`, best first. Needs a connection that knows pgvector."""
+    """Up to `k` people for `user_id`, best first; only AI personas if `synthetic_only`.
+    Needs a connection that knows pgvector."""
     async with conn.transaction():
         # Without it, an HNSW scan stops before enough candidates have passed the filters.
         await conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
@@ -136,6 +138,7 @@ async def compute_picks(
             {
                 "user": user_id,
                 "exclude": list(exclude),
+                "synthetic_only": synthetic_only,
                 "today": int(build.today().strftime("%Y%m%d")),
                 "shortlist": SHORTLIST,
             },
