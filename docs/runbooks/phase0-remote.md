@@ -43,7 +43,7 @@ Nothing in the validity code assumes localhost:
 - **Unloads.** They are `POST {ollama_url}/api/generate` with `keep_alive: 0`. The gateway
   also unloads the previous model on every model swap.
 - **Timeouts.** A call times out after 180 s. An editor call has its own limit,
-  `PEBBLIN_EDITOR_TIMEOUT_SECONDS`, which defaults to 300 s. LAN latency is negligible next
+  `PEBBLIN_EDITOR_TIMEOUT_SECONDS`, which defaults to 240 s. LAN latency is negligible next
   to the seconds each call takes.
 - **Retries.** A call whose model fails to load (HTTP 5xx, or a dropped connection) is
   retried after 20, 60 and 120 s.

@@ -19,7 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 from pebblin_core.config import Settings
 from pebblin_core.dates.runner import recover_dates
 from pebblin_core.db import get_pool
-from pebblin_core.jobs import claim_next, complete, fail
+from pebblin_core.jobs import claim_next, complete, fail, recover_at_start
 from pebblin_core.llm.gateway import OllamaGateway
 from pebblin_core.llm.retry import RetryingLLM
 from pebblin_core.models import force_offline
@@ -40,7 +40,8 @@ IDLE_SECONDS = 1.0
 TICK_SECONDS = 60.0
 WORKER_BACKOFF = (15.0, 45.0)
 """Seconds before each retry of a call whose model failed to load. Short, so that a job
-with a retried call still ends inside the queue's 5-minute stale-job limit."""
+with a retried call still ends inside the queue's 15-minute stale-job limit
+(`jobs.STALE_AFTER` has the arithmetic)."""
 ALLOW_REMOTE_OLLAMA = "PEBBLIN_ALLOW_REMOTE_OLLAMA"
 
 log = logging.getLogger(__name__)
@@ -143,6 +144,9 @@ async def main(settings: Settings) -> None:
     log.info("worker %s started", worker_id)
     try:
         async with pool.connection() as conn:
+            # First, every job a stopped worker left running, whatever its age: this POC
+            # runs exactly one worker, so a crash is recovered now, not after STALE_AFTER.
+            await recover_at_start(conn, worker_id)
             await requeue_pending_photos(conn)
             await recover_dates(conn)  # dates resume from their persisted turns
         async with httpx.AsyncClient() as http:

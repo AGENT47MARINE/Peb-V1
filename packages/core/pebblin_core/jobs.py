@@ -23,8 +23,15 @@ LLM_KINDS = frozenset({
 LLM_BACKOFF_SECONDS = (15, 45)
 """What an LLM job waits after its first and its second failure. The wait is spent queued,
 so it never counts towards `STALE_AFTER`."""
-STALE_AFTER = timedelta(minutes=5)
-"""A job running this long is taken to be lost with its worker."""
+STALE_AFTER = timedelta(minutes=15)
+"""A job running this long is taken to be lost with its worker, so it must outlast the
+longest job. That is a trailer or a premiere review: at most two editor calls of up to
+`Settings.editor_timeout_seconds` (240 s) each, plus the worker's waits before it tries a
+call whose model failed to load again (`WORKER_BACKOFF`, 15 s and 45 s), so
+2 × 240 + 15 + 45 = 540 s, 9 minutes. Even with both calls retried, 2 × (240 + 15 + 45)
+= 600 s leaves 5 minutes for the guard checks and the database. A timed-out call is never
+retried. A crashed worker is not waited for: the next one recovers its jobs as it starts
+(`recover_at_start`)."""
 
 DeadHook = Callable[[AsyncConnection, dict], Awaitable[None]]
 DEAD_HOOKS: dict[str, DeadHook] = {}
@@ -142,24 +149,41 @@ async def fail(conn: AsyncConnection, job_id: int, error: str, max_attempts: int
             await hook(conn, payload)
 
 
-async def recover_stale(conn: AsyncConnection) -> None:
-    """Recover jobs left running for more than `STALE_AFTER`, e.g. by a crashed worker.
-
-    A job with attempts left is requeued. One that has used them all goes through `fail`,
-    so a job that keeps killing the worker ends dead. Ages are read on the database's
-    clock, which wrote them: the worker's may differ (final review B minor).
-    """
-    stale = "status = 'running' AND updated_at < now() - %(stale)s::interval"
-    params = {"stale": STALE_AFTER, "max": MAX_ATTEMPTS}
+async def _recover(conn: AsyncConnection, lost: str, params: dict, error: str) -> None:
+    """Recover the running jobs that match `lost`. A job with attempts left is requeued.
+    One that has used them all goes through `fail`, so a job that keeps killing the worker
+    ends dead."""
+    params = {**params, "max": MAX_ATTEMPTS}
     async with conn.transaction(), conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
-            f"SELECT id FROM jobs WHERE {stale} AND attempts >= %(max)s FOR UPDATE SKIP LOCKED",
+            f"SELECT id FROM jobs WHERE status = 'running' AND {lost} AND attempts >= %(max)s "
+            "FOR UPDATE SKIP LOCKED",
             params,
         )
         for (job_id,) in await cur.fetchall():
-            await fail(conn, job_id, "StaleJob")
+            await fail(conn, job_id, error)
         await cur.execute(
             "UPDATE jobs SET status = 'queued', locked_by = NULL, updated_at = now() "
-            f"WHERE {stale} AND attempts < %(max)s",
+            f"WHERE status = 'running' AND {lost} AND attempts < %(max)s",
             params,
         )
+
+
+async def recover_stale(conn: AsyncConnection) -> None:
+    """Recover jobs left running for more than `STALE_AFTER`, e.g. by a crashed worker.
+    Ages are read on the database's clock, which wrote them: the worker's may differ (final
+    review B minor)."""
+    await _recover(
+        conn, "updated_at < now() - %(stale)s::interval", {"stale": STALE_AFTER}, "StaleJob"
+    )
+
+
+async def recover_at_start(conn: AsyncConnection, worker_id: str) -> None:
+    """At worker start, recover every job still running that another worker id holds,
+    whatever its age, so a crash costs no `STALE_AFTER` wait. The POC runs exactly one
+    worker: a job another id holds was lost with a worker that has stopped. A second worker
+    would take back the first one's running jobs, so this must change before there are two.
+    """
+    await _recover(
+        conn, "locked_by IS DISTINCT FROM %(worker)s", {"worker": worker_id}, "LostJob"
+    )

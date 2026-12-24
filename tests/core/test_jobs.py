@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -13,6 +14,7 @@ from pebblin_core.jobs import (
     complete,
     enqueue,
     fail,
+    recover_at_start,
     recover_stale,
 )
 from pebblin_worker import handlers, scheduler
@@ -131,7 +133,7 @@ async def test_dead_after_three(db, caplog):
 )
 async def test_llm_jobs_back_off_longer(db, kind):
     """A model that is loading or swapping needs longer than 5 s: 15 s, then 45 s. Spent
-    queued, not running, so it never counts towards a stale job's 5 minutes."""
+    queued, not running, so it never counts towards a stale job's 15 minutes."""
     job_id = await enqueue(db, kind, {"date_id": 0, "chat_id": 0}, Priority.PHOTO)
     at = _now()
     for attempt, seconds in ((1, 15), (2, 45)):
@@ -188,16 +190,53 @@ async def running_for(db, minutes: int) -> None:
 
 
 async def test_recover_stale(db):
-    """On the database's clock (final review B minor): the worker's may differ."""
+    """After 15 minutes, on the database's clock (final review B minor): the worker's may
+    differ."""
+    assert jobs.STALE_AFTER == timedelta(minutes=15)
     job_id = await enqueue(db, "x", {}, Priority.PHOTO)
     await claim_next(db, "w")
-    await running_for(db, 4)
+    await running_for(db, 14)
     await recover_stale(db)
     assert (await _job(db, job_id))[0] == "running"
-    await running_for(db, 6)
+    await running_for(db, 16)
     await recover_stale(db)
     status, _, _, _, locked_by = await _job(db, job_id)
     assert (status, locked_by) == ("queued", None)
+
+
+def test_the_longest_job_ends_inside_the_stale_window():
+    """A trailer or premiere review: two editor calls of up to the editor timeout, and the
+    worker's in-job waits before retrying a model that failed to load (15 s, then 45 s), even
+    should both calls need them: 2 x (240 + 15 + 45) = 600 s, under 15 minutes."""
+    from pebblin_worker.main import WORKER_BACKOFF
+
+    editor = Settings(_env_file=None).editor_timeout_seconds
+    assert editor == 240 and WORKER_BACKOFF == (15.0, 45.0)
+    assert 2 * (editor + sum(WORKER_BACKOFF)) < jobs.STALE_AFTER.total_seconds()
+    # And `STALE_AFTER`'s docstring spells the arithmetic out.
+    assert "2 × 240 + 15 + 45 = 540" in inspect.getsource(jobs)
+
+
+async def test_recover_at_start_takes_back_every_job_another_worker_left_running(
+    db, make_users
+):
+    """At worker start, a job another worker id left running comes back whatever its age;
+    one at its last attempt ends dead, as a stale job does. A job the starting worker
+    itself holds is left alone. The POC runs one worker, so another id is a stopped one."""
+    date_id = await _running_date(db, make_users)
+    young = await enqueue(db, "x", {}, Priority.PHOTO)
+    await claim_next(db, "host:1")  # a minute ago, say: far from stale
+    spent = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
+    await _claim_times(db, spent, 3)  # by worker "w"
+    mine = await enqueue(db, "y", {}, Priority.PHOTO)
+    await claim_next(db, "host:2")
+
+    await recover_at_start(db, "host:2")
+
+    assert (await _job(db, young))[0::4] == ("queued", None)
+    assert (await _job(db, spent))[:3] == ("dead", 3, "LostJob")
+    assert await all_(db, "SELECT status FROM dates") == [("failed",)]
+    assert (await _job(db, mine))[0::4] == ("running", "host:2")
 
 
 async def test_a_delay_counts_on_the_database_clock(db):
@@ -219,7 +258,7 @@ async def test_stale_job_under_the_limit_is_requeued(db, make_users):
     date_id = await _running_date(db, make_users)
     job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
     await _claim_times(db, job_id, 2)
-    await running_for(db, 6)
+    await running_for(db, 16)
     await recover_stale(db)
     status, attempts, _, _, locked_by = await _job(db, job_id)
     assert (status, attempts, locked_by) == ("queued", 2, None)
@@ -231,10 +270,10 @@ async def test_stale_job_at_the_limit_is_dead_and_fails_its_date(db, make_users,
     date_id = await _running_date(db, make_users)
     job_id = await enqueue(db, "date.turn", {"date_id": date_id, "idx": 0}, Priority.SHORT_TURN)
     await _claim_times(db, job_id, 3)
-    await running_for(db, 4)
+    await running_for(db, 14)
     await recover_stale(db)  # not stale yet
     assert (await _job(db, job_id))[0] == "running"
-    await running_for(db, 6)
+    await running_for(db, 16)
     with caplog.at_level(logging.WARNING):
         await recover_stale(db)
     status, attempts, last_error, _, locked_by = await _job(db, job_id)
@@ -313,7 +352,7 @@ async def test_tick_recovers_stale_jobs(pool, deps):
     async with pool.connection() as conn:
         job_id = await enqueue(conn, "x", {}, Priority.PHOTO)
         await claim_next(conn, "dead-worker")
-        await running_for(conn, 6)
+        await running_for(conn, 16)
     await scheduler.tick(pool, deps, _now())
     async with pool.connection() as conn:
         assert (await _job(conn, job_id))[0] == "queued"

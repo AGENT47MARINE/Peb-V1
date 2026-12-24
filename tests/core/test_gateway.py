@@ -195,7 +195,8 @@ async def test_fake_rejects_a_script_that_does_not_fit_the_call():
 
 
 def test_the_editor_has_its_own_timeout(settings):
-    assert settings.editor_timeout_seconds == 300
+    """240 s: two editor calls in one job must end inside the stale-job window."""
+    assert settings.editor_timeout_seconds == 240
 
 
 async def test_the_editor_timeout_is_a_setting(chat, settings):

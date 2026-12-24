@@ -28,7 +28,7 @@ class FakePool:
 @pytest.fixture
 def started(monkeypatch):
     """Stubs everything `main` starts; returns what it saw."""
-    seen: dict = {"loop_thread": threading.get_ident()}
+    seen: dict = {"loop_thread": threading.get_ident(), "order": []}
     pool = FakePool()
 
     async def get_pool(settings):
@@ -44,10 +44,18 @@ def started(monkeypatch):
 
     async def job_loop(pool, deps, worker_id):
         seen["deps"] = deps
+        seen["order"].append(("jobs", worker_id))
+
+    def step(name):
+        async def record(conn, *args):
+            seen["order"].append((name, *args))
+
+        return record
 
     monkeypatch.setattr(main, "get_pool", get_pool)
-    monkeypatch.setattr(main, "requeue_pending_photos", noop)
-    monkeypatch.setattr(main, "recover_dates", noop)
+    monkeypatch.setattr(main, "recover_at_start", step("recover"))
+    monkeypatch.setattr(main, "requeue_pending_photos", step("photos"))
+    monkeypatch.setattr(main, "recover_dates", step("dates"))
     monkeypatch.setattr(main, "load_turn_guards", load_turn_guards)
     monkeypatch.setattr(main, "_job_loop", job_loop)
     monkeypatch.setattr(main, "_tick_loop", noop)
@@ -68,7 +76,8 @@ async def test_the_worker_wraps_the_gateway_in_retries(started, settings):
     llm = started["deps"].llm
     assert isinstance(llm, RetryingLLM)
     assert llm.backoff == main.WORKER_BACKOFF == (15.0, 45.0)
-    # A timed-out call is not tried again: two would pass the 5-minute stale-job limit.
+    # A timed-out call is not tried again: retried, two editor calls would pass the
+    # 15-minute stale-job limit.
     assert llm.retry_timeouts is False
     assert started["pool_object"].closed
 
@@ -87,6 +96,20 @@ async def test_the_wrapper_retries_a_failed_load_and_not_a_timeout(settings):
     assert waits == [15.0]
     with pytest.raises(httpx.ReadTimeout):
         await llm.generate_text(Role.AGENT, [])
+
+
+# --- final integration 7: jobs left running are taken back at start ---
+
+
+async def test_the_worker_takes_back_jobs_left_running_before_its_first_job(started, settings):
+    """Crash recovery does not wait out the 15-minute stale window: before anything else,
+    the worker recovers every job another worker id left running, with its own id."""
+    await main.main(settings)
+
+    [recover, photos, dates, jobs] = started["order"]
+    worker_id = jobs[1]
+    assert recover == ("recover", worker_id)
+    assert (photos, dates) == (("photos",), ("dates",))
 
 
 # --- item 9: the guard models are loaded at start, off the event loop ---

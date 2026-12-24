@@ -35,8 +35,8 @@ class Settings(BaseSettings):
     # and one trailer per date, as Task 5's benchmark measured them.
     trailer_seconds: float = 90.0
     # The editor's HTTP timeout (phi4 writes a trailer from a whole transcript); agent and VLM
-    # calls have 180 s.
-    editor_timeout_seconds: float = 300.0
+    # calls have 180 s. Two editor calls in one job must end inside `jobs.STALE_AFTER`.
+    editor_timeout_seconds: float = 240.0
     editor_swap_seconds: float = 115.0
     max_photo_bytes: int = MAX_PHOTO_BYTES  # per uploaded photo
     max_photo_pixels: int = MAX_PHOTO_PIXELS  # width times height
