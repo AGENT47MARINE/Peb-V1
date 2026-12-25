@@ -1,5 +1,5 @@
 import { act, fireEvent, renderRouter, screen, waitFor, within } from 'expo-router/testing-library';
-import { Alert, StyleSheet } from 'react-native';
+import { Alert, KeyboardAvoidingView, StyleSheet } from 'react-native';
 
 import { authStore } from '../auth/store';
 import { persona, premiere, recap, turns } from './support/premiere';
@@ -266,6 +266,22 @@ test('words typed while a message is being sent are kept', async () => {
   await act(async () => sent());
   await wait(500);
   expect(screen.getByLabelText('Message').props.value).toBe('');
+});
+
+// What the keyboard does with it can only be seen on a phone.
+test('the composer is told how tall the header above it is', async () => {
+  const offsets: unknown[] = [];
+  const render = KeyboardAvoidingView.prototype.render;
+  jest.spyOn(KeyboardAvoidingView.prototype, 'render').mockImplementation(function (this: {
+    props: { keyboardVerticalOffset?: number };
+  }) {
+    offsets.push(this.props.keyboardVerticalOffset);
+    return render.call(this);
+  });
+  open();
+  await start();
+  await screen.findByLabelText('Message');
+  expect(offsets[offsets.length - 1]).toBeGreaterThan(0);
 });
 
 test('a chat that is not there', async () => {

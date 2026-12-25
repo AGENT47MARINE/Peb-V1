@@ -1,5 +1,6 @@
 /** A chat between two people, or with an AI persona (spec 5.7). */
 import { router, useLocalSearchParams } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   Alert,
@@ -76,6 +77,7 @@ export default function Chat() {
   const lines = useRef<{ dateId: number; turns: Turn[] } | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const { busy, failure, submit } = useSubmit();
+  const headerHeight = useHeaderHeight();
 
   const load = useCallback(async () => {
     if (over.current) return;
@@ -192,6 +194,8 @@ export default function Chat() {
   return (
     <KeyboardAvoidingView
       style={local.screen}
+      // It measures itself from under the header, but the keyboard from the top of the screen.
+      keyboardVerticalOffset={headerHeight}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       {/* Outside the scroll view, so a long thread never takes the badge out of sight. */}
       {other?.is_synthetic && (
