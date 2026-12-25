@@ -50,7 +50,11 @@ async def refresh_drop(user: CurrentUser, conn: Conn) -> Refreshed:
     cur = await conn.execute(
         "SELECT id FROM drops WHERE user_id = %s AND delivered_at IS NULL ORDER BY id", (user.id,)
     )
-    for (drop_id,) in await cur.fetchall():
+    drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
+    for drop_id in drop_ids:
+        # Each in its own transaction, the first apart from the preparation too: a delivery
+        # tells the user, and nothing may be locked after that (`locks`).
+        await conn.commit()
         await drops.deliver(conn, drop_id, now)
     return Refreshed(added=added)
 

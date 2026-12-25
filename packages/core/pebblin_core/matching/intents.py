@@ -18,7 +18,7 @@ from psycopg.rows import tuple_row
 
 from pebblin_core.activity import Tell, forget_trailers, push_all
 from pebblin_core.config import Settings
-from pebblin_core.dates.runner import LIVE, abort_date
+from pebblin_core.dates.runner import LIVE, NO_TRAILER_COMING, abort_date
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.locks import lock_pair  # still importable from here
 from pebblin_core.matching.modes import AiMode
@@ -87,17 +87,29 @@ async def _passed_recently(conn: AsyncConnection, actor: int, target: int) -> bo
 
 
 def _intent_for(
-    action: Action, mode: AiMode, their_mode: AiMode, current: Intent | None
+    action: Action, mode: AiMode, their_mode: AiMode, current: Intent | None, no_trailer: bool
 ) -> Intent:
     """A Like is interest, except from an Ask-me-first user, for whom it sends their agent.
     With an Off user no date can ever run, so there is no agent to send: an Ask-me-first
-    Like is interest there too, and a mutual like opens the chat (spec 5.3). It never takes
-    back interest already shown."""
+    Like is interest there too, and a mutual like opens the chat (spec 5.3). So it is once
+    the pair's one date is done and will have no trailer (`no_trailer`): no card would ever
+    ask for their interest. It never takes back interest already shown."""
     if action == "pass":
         return "passed"
     if action == "interested" or mode != "ask" or their_mode == "off" or current == "interested":
         return "interested"
-    return "sent_agent"
+    return "interested" if no_trailer else "sent_agent"
+
+
+async def without_trailer(conn: AsyncConnection, user_id: int, others: list[int]) -> set[int]:
+    """Those of `others` whose short date with the user is done and will have no trailer."""
+    cur = await conn.execute(
+        "SELECT CASE WHEN d.user_a = %(user)s THEN d.user_b ELSE d.user_a END FROM dates d "
+        "WHERE d.kind = 'short' AND (d.user_a = %(user)s AND d.user_b = ANY(%(others)s) "
+        f"OR d.user_b = %(user)s AND d.user_a = ANY(%(others)s)) AND {NO_TRAILER_COMING}",
+        {"user": user_id, "others": others},
+    )
+    return {other for (other,) in await cur.fetchall()}
 
 
 async def _open_chat(conn: AsyncConnection, a: int, b: int) -> tuple[int, bool]:
@@ -206,7 +218,9 @@ async def act(
         (my_mode, _), (their_mode, target_synthetic) = users[actor], users[target]
 
         mine, theirs = await _intents(conn, actor, target)
-        intent = _intent_for(action, my_mode, their_mode, mine)
+        # Only an Ask-me-first Like depends on it.
+        no_trailer = my_mode == "ask" and target in await without_trailer(conn, actor, [target])
+        intent = _intent_for(action, my_mode, their_mode, mine, no_trailer)
         # A pass is always stamped: a pass made after the window must suppress again.
         if intent != mine or intent == "passed":
             await cur.execute(

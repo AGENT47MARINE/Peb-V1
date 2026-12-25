@@ -16,6 +16,7 @@ from pebblin_api.deps import Conn, CurrentUser
 from pebblin_core import drops
 from pebblin_core.dates.trailers import TrailerView, trailer_view
 from pebblin_core.geo import distance_band
+from pebblin_core.matching.intents import without_trailer
 from pebblin_core.persona import build
 from pebblin_core.persona.card import PromptAnswer
 from pebblin_core.persona.store import load_prompts
@@ -47,7 +48,8 @@ class DropItem(BaseModel):
     trailer: TrailerView | None
     like_label: str
     """"Interested" on a trailer; on a plain card "Send my agent" for an Ask-me-first
-    user, unless the other person is Off (no date can run), else "Like"."""
+    user, unless the other person is Off (no date can run) or the pair's date is done and
+    will have no trailer, else "Like"."""
     trailer_ready: bool
     """A trailer card whose agent the user sent: "Trailer ready", listed first."""
     agent_on_date: bool
@@ -133,11 +135,14 @@ async def people(conn: AsyncConnection, viewer: int, ids: list[int]) -> dict[int
     return cards
 
 
-async def _modes(conn: AsyncConnection, ids: list[int]) -> dict[int, str]:
-    """AI modes by user id: a plain card's button depends on both people's."""
+async def _plain_labels(conn: AsyncConnection, viewer: int, ids: list[int]) -> dict[int, str]:
+    """The button of a plain card of each of these people, by user id: it depends on both
+    people's AI modes, and on whether the pair's date will bring a trailer."""
     cur = conn.cursor(row_factory=tuple_row)
-    await cur.execute("SELECT id, ai_mode FROM users WHERE id = ANY(%s)", (ids,))
-    return dict(await cur.fetchall())
+    await cur.execute("SELECT id, ai_mode FROM users WHERE id = ANY(%s)", ([viewer, *ids],))
+    modes = dict(await cur.fetchall())
+    ended = await without_trailer(conn, viewer, ids) if modes[viewer] == "ask" else set()
+    return {uid: drops.plain_label(modes[viewer], modes[uid], uid in ended) for uid in ids}
 
 
 @router.get("/drop")
@@ -156,7 +161,7 @@ async def get_drop(user: CurrentUser, conn: Conn, request: Request) -> Drop:
     )
     rows = await cur.fetchall()
     targets = [row["target_id"] for row in rows]
-    modes = await _modes(conn, [user.id, *targets])
+    labels = await _plain_labels(conn, user.id, targets)
     cards = await people(conn, user.id, targets)
     items = []
     for row in rows:
@@ -170,7 +175,7 @@ async def get_drop(user: CurrentUser, conn: Conn, request: Request) -> Drop:
                 kind=kind,
                 person=cards[row["target_id"]],
                 trailer=trailer,
-                like_label=drops.like_label(kind, modes[user.id], modes[row["target_id"]]),
+                like_label=drops.INTERESTED if trailer else labels[row["target_id"]],
                 trailer_ready=trailer is not None and row["sent"],
                 agent_on_date=row["status"] == "preparing",
             )
@@ -204,15 +209,10 @@ async def get_likes_you(user: CurrentUser, conn: Conn) -> LikesYou:
     """Plain cards of the people who sent their agent to the user or are interested in them,
     and are not in the user's list."""
     ids = await drops.likes_you(conn, user.id)
-    modes = await _modes(conn, [user.id, *ids])
+    labels = await _plain_labels(conn, user.id, ids)
     cards = await people(conn, user.id, ids)
     return LikesYou(
-        items=[
-            LikeCard(
-                person=cards[uid], like_label=drops.like_label("plain", modes[user.id], modes[uid])
-            )
-            for uid in ids
-        ]
+        items=[LikeCard(person=cards[uid], like_label=labels[uid]) for uid in ids]
     )
 
 

@@ -592,23 +592,27 @@ class CardFailed(BaseModel):
     state: Literal["failed"] = "failed"
 
 
+LATEST_CARD = """
+WITH builds AS (SELECT id, status, updated_at FROM jobs
+                WHERE kind = 'card.build' AND payload->>'user_id' = %(user)s::text),
+     latest AS (SELECT card, created_at FROM date_cards WHERE user_id = %(user)s
+                ORDER BY version DESC LIMIT 1)
+SELECT (SELECT card FROM latest),
+       EXISTS (SELECT 1 FROM builds WHERE status IN ('queued', 'running')),
+       (SELECT status = 'dead' AND NOT EXISTS (SELECT 1 FROM latest
+               WHERE latest.created_at > builds.updated_at)
+        FROM builds ORDER BY id DESC LIMIT 1)
+"""
+"""(the newest card, whether a build is on its way, whether the newest build died with no card
+since). A dead job's `updated_at` is when it died. `jobs_card_builds` serves `builds`."""
+
+
 @router.get("/date-card", response_model=DateCard, responses={409: {"model": CardFailed}})
 async def get_card(user: CurrentUser, conn: Conn) -> DateCard | JSONResponse:
     """404 while a build is waiting or running, so a card about to be replaced is not shown.
     409 when the newest build died and no card has been written since: waiting would not
     help, asking for a new build would."""
-    cur = await conn.execute(
-        "WITH builds AS (SELECT id, status, updated_at FROM jobs WHERE kind = 'card.build' "
-        "AND payload->>'user_id' = %(user)s::text), "
-        "latest AS (SELECT card, created_at FROM date_cards WHERE user_id = %(user)s "
-        "ORDER BY version DESC LIMIT 1) "
-        "SELECT (SELECT card FROM latest), "
-        "EXISTS (SELECT 1 FROM builds WHERE status IN ('queued', 'running')), "
-        # A dead job's `updated_at` is when it died.
-        "(SELECT status = 'dead' AND NOT EXISTS (SELECT 1 FROM latest "
-        "WHERE latest.created_at > builds.updated_at) FROM builds ORDER BY id DESC LIMIT 1)",
-        {"user": user.id},
-    )
+    cur = await conn.execute(LATEST_CARD, {"user": user.id})
     card, building, failed = await cur.fetchone()
     if failed and not building:
         return JSONResponse(CardFailed().model_dump(), status_code=409)

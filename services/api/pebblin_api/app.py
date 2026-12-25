@@ -31,8 +31,16 @@ async def _entry_rejected(request: Request, exc: me.EntryRejected) -> JSONRespon
 
 async def _invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
     """FastAPI's 422 without `input` and `ctx`, which echo what was typed: a PIN, say, or a
-    text the entry checks have not seen. The messages name the rule, never the value."""
-    errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    text the entry checks have not seen. The messages name the rule, never the value. An
+    unknown field's name is typed text as well, so its `loc` stops at what holds it."""
+    errors = [
+        {
+            "type": error["type"],
+            "loc": error["loc"][:-1] if error["type"] == "extra_forbidden" else error["loc"],
+            "msg": error["msg"],
+        }
+        for error in exc.errors()
+    ]
     return JSONResponse({"detail": errors}, status_code=422)
 
 
