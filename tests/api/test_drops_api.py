@@ -346,6 +346,44 @@ async def test_an_ask_like_without_a_trailer_opens_the_chat_with_someone_interes
     assert body["status"] == "acted" and body["chat_id"] is not None
 
 
+@no_trailer
+@pytest.mark.parametrize("closed", [False, True], ids=["batch-open", "batch-closed"])
+async def test_an_ask_like_as_interest_never_meets_a_late_trailer(
+    app, db, drop_tester, man, like_card, job, closed
+):
+    """Ravi's next drop picked the tester again. Closing it queued the trailer once more, so a
+    Like given as interest met a trailer its giver never answered."""
+    settings = app.state.settings
+    await db.execute("UPDATE users SET ai_mode = 'ask' WHERE id = %s", (drop_tester,))
+    ravi, other = await man("Ravi"), await man("Other")
+    d = await insert_date(db, drop_tester, ravi)
+    await trailer_job(db, d, job)
+    await set_intent(db, drop_tester, ravi, "sent_agent")
+    drop = await insert_drop(db, ravi, prepared=False, delivered=False)
+    his = await insert_item(db, ravi, drop_tester, drop_id=drop, date_id=d)
+    await insert_item(db, drop_tester, ravi, date_id=d)
+    running = await insert_date(db, ravi, other, status="running")  # keeps the batch open
+    await insert_item(db, ravi, other, "preparing", drop_id=drop, date_id=running)
+
+    async def close() -> None:
+        await db.execute("UPDATE dates SET status = 'failed' WHERE id = %s", (running,))
+        assert await drops.close_batch_if_done(db, drop, at(20))
+        await drops.deliver(db, drop, at(21))
+
+    if closed:
+        await close()
+    label, body = await like_card()
+    if not closed:
+        await close()
+
+    assert (label, body["status"], body["chat_id"]) == ("Like", "plain", None)
+    assert await intent_of(db, drop_tester, ravi) == "interested"
+    assert await all_(db, "SELECT status FROM jobs WHERE kind = 'trailer.write'") == [(job,)]
+    assert await item(db, his) == ("plain", d)
+    acted = await drops.act_on_item(db, ravi, his, "like", settings)
+    assert acted.chat_id is not None
+
+
 @pytest.mark.parametrize(
     ("status", "job"),
     [("running", None), ("done", None), ("done", "queued"), ("done", "running"),

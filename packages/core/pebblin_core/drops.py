@@ -334,8 +334,9 @@ async def _batch_running(conn: AsyncConnection, drop_id: int) -> bool:
 
 
 async def _close_batch(conn: AsyncConnection, drop_id: int, now: datetime) -> None:
-    """Mark the drop prepared and queue the trailer of each of its dates that is done. A
-    date that ends from now on has its trailer queued as it ends."""
+    """Mark the drop prepared and queue the trailer of each of its dates that is done, unless
+    its trailer job has ended already, for an earlier drop (`enqueue_trailer`). A date that
+    ends from now on has its trailer queued as it ends."""
     await conn.execute("UPDATE drops SET prepared_at = %s WHERE id = %s", (now, drop_id))
     # A final turn saving now holds its date `FOR NO KEY UPDATE` while its done handler
     # reads whether the drop is prepared. This share lock waits for that turn to commit, so
@@ -466,7 +467,7 @@ async def first_drop_eta(conn: AsyncConnection, user_id: int, settings: Settings
         "SELECT count(*) FILTER (WHERE status = ANY(%(live)s)), "
         "count(*) FILTER (WHERE status = ANY(%(live)s) OR status = 'done' "
         "AND NOT EXISTS (SELECT 1 FROM trailers t WHERE t.date_id = d.id) "
-        f"AND (%(unprepared)s OR EXISTS ({LIVE_TRAILER_JOB}))) "
+        f"AND (%(unprepared)s AND NOT ({NO_TRAILER_COMING}) OR EXISTS ({LIVE_TRAILER_JOB}))) "
         f"FROM dates d WHERE id IN ({_BATCH})",
         {"drop": drop_id, "live": list(LIVE), "unprepared": unprepared},
     )

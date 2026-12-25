@@ -45,8 +45,9 @@ AND NOT EXISTS ({LIVE_TRAILER_JOB})
 AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'trailer.write'
             AND j.payload->>'date_id' = d.id::text)
 """
-"""For `dates d`: its trailer job died, or ended without a trailer to show, and no other is
-on its way. Not a date whose trailer is still to be queued."""
+"""For `dates d`: its trailer job died, or ended without a trailer to show. It stays so: a
+date never gets a second job (`enqueue_trailer`), nor a trailer from an ended one
+(`save_trailer`). Not a date whose trailer is still to be queued."""
 CARD_WAIT_SECONDS = 15
 MAX_CARD_WAITS = 40
 """Turn 0 waits this many times for fresh cards, about 10 minutes, then the date fails."""

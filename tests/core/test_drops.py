@@ -28,7 +28,7 @@ from drops_helpers import (
 )
 from helpers import all_, save_fresh_card
 from pebblin_core import drops
-from pebblin_core.dates.trailers import on_short_done
+from pebblin_core.dates.trailers import enqueue_trailer, on_short_done
 from pebblin_core.jobs import MAX_ATTEMPTS, Priority, enqueue, fail
 from pebblin_core.llm.fake import FakeLLM
 from pebblin_worker import scheduler
@@ -424,6 +424,37 @@ async def test_a_pair_picked_again_after_a_dead_trailer_gets_plain_cards(db, per
 
     assert (await items_of(db, tess))[ravi][0::2] == ("plain", d)
     assert (await items_of(db, ravi))[tess][0::2] == ("plain", d)  # the mirror item
+
+
+async def test_a_batch_does_not_try_an_ended_trailer_again(db, person, tess):
+    """A pair whose trailer job ended without one is told so by their cards, and an
+    Ask-me-first Like then counts as interest: a trailer must not turn up after all. A job
+    still queued, retries included, and a date that never had one, keep their trailer."""
+    drop_id = await insert_drop(db, tess, prepared=False, delivered=False)
+    dates = {}
+    for name in ("dead", "done", "queued", "never"):
+        who = await persona(person, name)
+        dates[name] = await insert_date(db, tess, who)
+        await insert_item(db, tess, who, "preparing", drop_id=drop_id, date_id=dates[name])
+        if name == "queued":  # as `on_short_done` queues it, waiting to retry
+            await enqueue_trailer(db, dates[name])
+            await db.execute("UPDATE jobs SET attempts = 2")
+        elif name != "never":
+            await trailer_job(db, dates[name], name)
+    settings = drops.Settings(_env_file=None)
+    assert await drops.first_drop_eta(db, tess, settings) == drops.eta_minutes(settings, 0, 2)
+
+    await tick(db, drops.tick_batch_trailers, at(19, 30))
+    await tick(db, drops.tick_lost_trailers, at(19, 31))
+
+    assert await drop_row(db, drop_id) == (True, False)
+    assert sorted(await all_(
+        db, "SELECT payload->>'date_id', status FROM jobs WHERE kind = 'trailer.write'"
+    )) == sorted([
+        (str(dates["dead"]), "dead"), (str(dates["done"]), "done"),
+        (str(dates["queued"]), "queued"), (str(dates["never"]), "queued"),
+    ])
+    assert await drops.first_drop_eta(db, tess, settings) == drops.eta_minutes(settings, 0, 2)
 
 
 async def test_drop_waits_for_the_drop_hour(db, person, tess):
