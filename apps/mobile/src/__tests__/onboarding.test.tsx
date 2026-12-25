@@ -530,6 +530,22 @@ describe('date card', () => {
     expect(builds()).toBe(2);
   });
 
+  test('an old failure that arrives after "Try again" is ignored', async () => {
+    let old = () => {};
+    let reply: () => [number, object] | Promise<[number, object]> = () => failed;
+    serve({ 'POST /me/date-card/build': [202, null], 'GET /me/date-card': () => reply() });
+    await start('/date-card');
+    await screen.findByText("We couldn't write your date card.");
+    reply = () => new Promise((resolve) => (old = () => resolve(failed)));
+    await tick(3000); // asked before the new build, answered after it
+    reply = () => [404, { detail: 'x' }];
+    await press('Try again');
+    await tick(100);
+    await act(async () => old());
+    expect(screen.getByText(/is being written/)).toBeTruthy();
+    expect(screen.queryByText("We couldn't write your date card.")).toBeNull();
+  });
+
   test('a card still being written after 3 minutes offers another try', async () => {
     serve({
       'POST /me/date-card/build': [202, null],

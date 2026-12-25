@@ -2,6 +2,7 @@
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 
 import { authStore } from '../auth/store';
+import { feedStore } from '../realtime/feed';
 import { requests, serve, useFakeServer } from './support/server';
 import { shownText } from './support/shown';
 import { lastStream, useFakeXhr } from './support/xhr';
@@ -58,6 +59,42 @@ test('the history is asked for once the stream is ready, so nothing falls betwee
   await ready(0);
   expect(asked()).toBe(1);
   expect(screen.getByText('Nothing yet.')).toBeTruthy();
+});
+
+test("one user's late history never reaches the next user", async () => {
+  const replies: ((rows: object[]) => Promise<void>)[] = [];
+  serve({
+    'GET /activity': () =>
+      new Promise<[number, object]>((resolve) => {
+        replies.push((rows) => act(async () => resolve([200, rows])));
+      }),
+  });
+  await open();
+  await ready(8);
+  expect(replies).toHaveLength(1);
+  await act(async () => authStore.getState().signOut());
+  await act(async () => authStore.getState().signIn(`feed-${++user}`));
+  await tick(1000);
+  await replies[0]([row(8, 'liked_you')]);
+  expect(feedStore.getState()).toEqual({ events: [], history: 'loading' });
+  await ready(20);
+  await replies[1]([row(20, 'message')]);
+  expect(feedStore.getState().events.map((e) => e.id)).toEqual([20]);
+});
+
+test("nor does one user's late failure", async () => {
+  let answer = () => {};
+  serve({
+    'GET /activity': () =>
+      new Promise<[number, object]>((resolve) => (answer = () => resolve([500, {}]))),
+  });
+  await open();
+  await ready(8);
+  await act(async () => authStore.getState().signOut());
+  await act(async () => authStore.getState().signIn(`feed-${++user}`));
+  await tick(1000);
+  await act(async () => answer());
+  expect(feedStore.getState().history).toBe('loading');
 });
 
 test('a history that cannot be loaded can be tried again', async () => {
