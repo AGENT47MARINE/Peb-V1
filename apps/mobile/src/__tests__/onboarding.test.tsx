@@ -615,6 +615,43 @@ describe('date card', () => {
     expect(reads()).toBe(asked);
   });
 
+  test.each([
+    ['the network is down', null, "Can't reach the server"],
+    ['the server fails', [500, {}], 'Something went wrong. Try again.'],
+  ])('a card that cannot be fetched as %s says so', async (_name, error, message) => {
+    let reply: () => [number, object] = () => {
+      if (!error) throw new TypeError('Network request failed');
+      return error as [number, object];
+    };
+    serve({ 'POST /me/date-card/build': [202, null], 'GET /me/date-card': () => reply() });
+    await start('/date-card');
+    expect(await screen.findByText(message as string)).toBeTruthy();
+    expect(screen.queryByText(/is being written/)).toBeNull();
+    reply = () => [404, { detail: 'Your date card is not ready yet' }];
+    await press('Try again');
+    await tick(100);
+    expect(screen.getByText(/is being written/)).toBeTruthy();
+    expect(screen.queryByText(message as string)).toBeNull();
+    expect(builds()).toBe(1); // it asked for the card, not for another build
+  });
+
+  test.each([
+    [404, { detail: 'No such style note' }, 'No such style note'],
+    [500, {}, 'Something went wrong. Try again.'],
+  ])('a delete refused with %s says why', async (status, body, message) => {
+    serve({
+      'POST /me/date-card/build': [202, null],
+      'GET /me/date-card': [200, card(['Keep it short'])],
+      'DELETE /me/style-notes/0': [status, body],
+    });
+    await start('/date-card');
+    await fireEvent.press(await screen.findByTestId('delete-note-0'));
+    await tick(100);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText('Keep it short')).toBeTruthy();
+    expect(deletable()).toBe(true);
+  });
+
   describe('when the reply to a delete is lost', () => {
     const deletes = () => requests().filter((r) => r.startsWith('DELETE')).length;
     let notes: string[];
@@ -670,6 +707,7 @@ describe('date card', () => {
       await loseDelete(false, () => {
         throw new TypeError('Network request failed');
       });
+      expect(screen.getByText("Can't reach the server")).toBeTruthy();
       await tick(65_000);
       await expectNoDelete();
       reply = written;

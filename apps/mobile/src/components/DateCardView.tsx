@@ -5,7 +5,7 @@ import { Button, Text, View } from 'react-native';
 import { api } from '../api/client';
 import type { components } from '../api/schema';
 import type { Step } from '../onboarding/flow';
-import { unwrap, useSubmit } from '../onboarding/submit';
+import { ApiError, failureOf, unwrap, useSubmit } from '../onboarding/submit';
 import { ErrorText, Heading, styles } from '../onboarding/ui';
 import { usePoll } from '../realtime/foreground';
 
@@ -23,15 +23,19 @@ const DEALBREAKERS: Record<string, string> = {
   figuring_out: 'figuring it out',
 };
 
-/** The card, or why there is none: the laptop is writing it, its last try failed, or no reply. */
-async function fetchCard(): Promise<Card | 'writing' | 'failed' | 'unreachable'> {
+/**
+ * The card, or why there is none: the laptop is writing it, its last try failed, or the
+ * request did not work, with what to say about that.
+ */
+async function fetchCard(): Promise<{ card: Card } | { problem: string } | 'writing' | 'failed'> {
   try {
-    const { data, response } = await api.GET('/me/date-card');
-    if (data) return data;
+    const { data, error, response } = await api.GET('/me/date-card');
+    if (data) return { card: data };
     if (response.status === 409) return 'failed';
-    return response.status === 404 ? 'writing' : 'unreachable';
-  } catch {
-    return 'unreachable';
+    if (response.status === 404) return 'writing';
+    throw new ApiError(response.status, error);
+  } catch (error) {
+    return { problem: failureOf(error).message };
   }
 }
 
@@ -50,12 +54,14 @@ type Props = {
 export function DateCardView({ step, children }: Props) {
   const [card, setCard] = useState<Card>();
   const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null); // why the card could not be fetched
   const [slow, setSlow] = useState(false);
   const { busy, failure, submit } = useSubmit(step);
   const since = useRef(Date.now()); // when the wait for a card began
   const [blocked, setBlocked] = useState(false); // the list may not be the server's: no Delete
   const [updating, setUpdating] = useState(false);
   const [late, setLate] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null); // why the last delete was
   // Raised by each delete and rebuild, so a poll sent before it cannot bring back what was.
   const generation = useRef(0);
   const locked = useRef(false); // while a delete is being sent
@@ -87,17 +93,18 @@ export function DateCardView({ step, children }: Props) {
     void fetchCard().then((next) => {
       if (asked !== generation.current) return;
       if (Date.now() - since.current >= SLOW_MS) setSlow(true);
-      if (next === 'unreachable') return;
+      if (typeof next === 'object' && 'problem' in next) return setProblem(next.problem);
+      setProblem(null);
       setFailed(next === 'failed');
       if (next === 'failed') stopWaiting();
       if (typeof next !== 'object') return;
       const removed = removing.current;
-      if (removed?.gone && next.style_notes.includes(removed.note)) return;
+      if (removed?.gone && next.card.style_notes.includes(removed.note)) return;
       removing.current = null;
       setBlocked(false);
       setUpdating(false);
       setLate(false);
-      setCard(next);
+      setCard(next.card);
     });
   }, [stopWaiting]);
   usePoll(poll, POLL_MS); // only while the screen is in front
@@ -124,12 +131,14 @@ export function DateCardView({ step, children }: Props) {
     setBlocked(true);
     setUpdating(true);
     setLate(false);
+    setRefused(null);
     let gone = false;
     try {
-      const { response } = await api.DELETE('/me/style-notes/{i}', { params: { path: { i: index } } });
-      gone = response.ok;
-    } catch {
-      // It may or may not have happened: the fresh list will tell.
+      unwrap(await api.DELETE('/me/style-notes/{i}', { params: { path: { i: index } } }));
+      gone = true;
+    } catch (error) {
+      // With no reply it may or may not have happened: the fresh list will tell.
+      if (error instanceof ApiError) setRefused(error.failure.message);
     }
     removing.current = { note, gone, polls: 0 };
     locked.current = false;
@@ -143,6 +152,14 @@ export function DateCardView({ step, children }: Props) {
     </>
   );
 
+  if (!card && problem) {
+    return (
+      <>
+        <ErrorText>{problem}</ErrorText>
+        <Button title="Try again" onPress={poll} />
+      </>
+    );
+  }
   if (!card) {
     return (
       <>
@@ -194,6 +211,9 @@ export function DateCardView({ step, children }: Props) {
           />
         </View>
       ))}
+      <ErrorText>{refused}</ErrorText>
+      {/* Only where the card is waited for: otherwise the one on screen will do. */}
+      {blocked && <ErrorText>{problem}</ErrorText>}
       {updating && <Text>Updating your card…</Text>}
       {late && !failed && (
         <>
