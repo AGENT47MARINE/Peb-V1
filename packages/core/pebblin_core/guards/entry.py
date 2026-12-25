@@ -1,7 +1,7 @@
 """Check what a user types before anything stores it."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Literal
@@ -34,6 +34,8 @@ class EntryResult:
     """Empty when the text is rejected."""
     removed: list[PiiSpan]
     rejected: Literal["instruction", "abuse"] | None
+    found: list[PiiSpan] = field(default_factory=list)
+    """Every span, with the names and employers that are not the writer's and so stay."""
 
 
 @cache
@@ -119,8 +121,9 @@ def check_entry(
         return EntryResult("", [], "instruction")
     if not toxicity.score(text) < TOXICITY_THRESHOLD:
         return EntryResult("", [], "abuse")
-    removed = [s for s in detector.find(text) if s.kind in CONTACT_KINDS or s.self_ref]
-    return EntryResult(_cut(text, removed), removed, None)
+    found = detector.find(text)
+    removed = [s for s in found if s.kind in CONTACT_KINDS or s.self_ref]
+    return EntryResult(_cut(text, removed), removed, None, found)
 
 
 def removal_notice(spans: list[PiiSpan]) -> list[str]:

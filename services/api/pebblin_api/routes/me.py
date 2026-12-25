@@ -148,10 +148,9 @@ class Checked:
     def __init__(self, clean: dict[str, str], removed: list):
         self.clean, self.removed = clean, removed
 
-    async def save_removed(self, conn, user_id: int, first_name: str | None = None) -> Saved:
-        """Add what was cut out to the user's never-share list. `first_name` when this
-        request saves one."""
-        await add_never_share(conn, user_id, self.removed, first_name)
+    async def save_removed(self, conn, user_id: int) -> Saved:
+        """Add what was cut out to the user's never-share list."""
+        await add_never_share(conn, user_id, self.removed)
         return Saved(removed_notice=removal_notice(self.removed))
 
 
@@ -167,15 +166,48 @@ async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
     for field, result in zip(texts, await guards.check(list(texts.values()), kind="profile")):
         if result.rejected:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
-        # An emoji alone is a fine name, so this applies only where something was cut.
         if result.removed and not any(c.isalnum() for c in result.clean):
-            # A first name is no answer about oneself, so it gets the plain notice.
-            if field != "first_name" and any(s.kind in CONTACT_KINDS for s in result.removed):
+            if any(s.kind in CONTACT_KINDS for s in result.removed):
                 raise EntryRejected(field, _CONTACT_ONLY)
             raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
         clean[field] = result.clean
         removed += result.removed
     return Checked(clean, removed)
+
+
+_JUST_THE_NAME = "Type just your first name."
+_INTRODUCTION = re.compile(
+    r"\b(?:call me|i'm|i am|my name is|this is|naam|with)\b", re.IGNORECASE
+)
+
+# Common first names the abuse model scores 0.4 to 0.99 on their own: it reads "shit" in
+# "Rakshit". It scores real insults no differently, so they are named here, and the checks
+# see another name in their place. Found by scoring some 470 Indian first names.
+_NOT_ABUSE = re.compile(
+    r"\b(?:prashanth?|vasant|hemant|parag|raman|naman|mayank|shashank|shubhra|shital(?:ben)?"
+    r"|kshitija?|(?:a|i|la|ak|lak|rak|dik|ni|ri)shit)\b",
+    re.IGNORECASE,
+)
+
+
+async def _check_first_name(guards: EntryGuards, typed: str) -> str:
+    """The first name as typed, bar its spacing. Nothing is picked out of a longer text,
+    which could put a surname on the card: an introduction, a contact, or a name or
+    employer beside other words is refused instead. The models may find a part of a name
+    as well as the whole ("Asha K" in "Asha K."); the whole decides."""
+    name = " ".join(typed.split())
+    checked = _NOT_ABUSE.sub("Ravi", name)
+    [result] = await guards.check([checked], kind="profile")
+    if result.rejected:
+        raise EntryRejected("first_name", _REJECTIONS[result.rejected])
+    names = [s for s in result.found if s.kind not in CONTACT_KINDS]
+    if (
+        len(names) < len(result.found)
+        or _INTRODUCTION.search(checked.replace("\u2019", "'"))
+        or (names and not any(s.text == checked for s in names))
+    ):
+        raise EntryRejected("first_name", _JUST_THE_NAME)
+    return name
 
 
 class Basics(BaseModel):
@@ -206,16 +238,8 @@ async def put_basics(
 ) -> Saved:
     if age_on(body.birth_date, deps.utcnow().date()) < 18:
         raise HTTPException(422, "You must be 18 or older")
-    checked = await _check_texts(guards, {"first_name": body.first_name})
-    first_name = checked.clean["first_name"]
-    # "Call me Asha": the name in the introduction is the first name, not what is left once
-    # it is cut, and nothing was taken from the agent (A5).
-    introduced = next((s for s in checked.removed if s.kind == "person"), None)
-    if introduced:
-        first_name = introduced.text.strip()
-        checked.removed.remove(introduced)
+    first_name = await _check_first_name(guards, body.first_name)
     async with connection(request) as conn:
-        saved = await checked.save_removed(conn, user.id, first_name)
         await unlist_first_name(conn, user.id, first_name)
         await conn.execute(
             "UPDATE users SET first_name = %s, birth_date = %s, gender = %s, "
@@ -233,7 +257,7 @@ async def put_basics(
         )
         await deps.advance_onboarding(conn, user.id, "basics")
         await profile_changed(conn, user.id)
-    return saved
+    return Saved(removed_notice=[])
 
 
 class GpsLocation(BaseModel):

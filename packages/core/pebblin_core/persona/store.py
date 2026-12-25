@@ -11,6 +11,7 @@ Current paths and their values:
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -78,29 +79,27 @@ def _worth_listing(span: PiiSpan) -> bool:
     return not (len(words) == 1 and (is_common(words[0]) or is_hinglish(words[0])))
 
 
-def _same_name(value: str, first_name: str | None) -> bool:
-    return first_name is not None and value.strip().casefold() == first_name.strip().casefold()
+def _name(text: str) -> str:
+    """`text` for comparing names: any case, any spacing, accents in either form."""
+    return unicodedata.normalize("NFC", " ".join(text.split()).casefold())
 
 
-async def add_never_share(
-    conn: AsyncConnection, user_id: int, spans: list[PiiSpan], first_name: str | None = None
-) -> None:
+async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSpan]) -> None:
     """Add the values not already listed. They are for the output checker only, and never logged.
 
-    The user's own first name is left out, so that their agent can say it: the stored one,
-    and `first_name` when this request is saving a new one (A5). So is a span
-    `_worth_listing` refuses. Either way the span stays cut from what was typed.
+    The user's own stored first name is left out, so that their agent can say it, also where
+    the models read it as an organisation (A5). So is a span `_worth_listing` refuses.
+    Either way the span stays cut from what was typed.
     """
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
         await cur.execute(
             "SELECT first_name FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,)
         )
-        (stored,) = await cur.fetchone()
+        (first_name,) = await cur.fetchone()
+        own = _name(first_name) if first_name else None
         for span in spans:
-            if span.kind == "person" and (
-                _same_name(span.text, stored) or _same_name(span.text, first_name)
-            ):
+            if span.kind in _NAME_KINDS and _name(span.text) == own:
                 continue
             if not _worth_listing(span):
                 continue
@@ -114,13 +113,18 @@ async def add_never_share(
 
 async def unlist_first_name(conn: AsyncConnection, user_id: int, first_name: str) -> None:
     """Take a name listed earlier off the list, now that it is the user's first name (A5).
-    A longer value that holds it ("Asha Kulkarni") stays."""
+    A value of several words ("Asha Kulkarni") stays, whatever the first name: it holds
+    more than a first name."""
+    own = _name(first_name)
+    if " " in own:
+        return
     cur = conn.cursor(row_factory=tuple_row)
     await cur.execute(
-        "SELECT id, value FROM never_share WHERE user_id = %s AND kind = 'person'", (user_id,)
+        "SELECT id, value FROM never_share WHERE user_id = %s AND kind = ANY(%s)",
+        (user_id, list(_NAME_KINDS)),
     )
-    own = [row_id for row_id, value in await cur.fetchall() if _same_name(value, first_name)]
-    await conn.execute("DELETE FROM never_share WHERE id = ANY(%s)", (own,))
+    same = [row_id for row_id, value in await cur.fetchall() if _name(value) == own]
+    await conn.execute("DELETE FROM never_share WHERE id = ANY(%s)", (same,))
 
 
 async def never_share_for(conn: AsyncConnection, user_id: int) -> list[str]:
