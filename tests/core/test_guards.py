@@ -1,4 +1,5 @@
 import functools
+import re
 
 import pytest
 
@@ -671,9 +672,140 @@ def test_a_public_place_is_no_address(text, place):
 )
 def test_a_numbered_or_own_street_is_an_address(text, address):
     d = det_with_ml_fake([address], "street address")
-    assert [(s.kind, s.text) for s in d.find(text)] == [("address", address)]
+    found = [(s.kind, s.text) for s in d.find(text)]
+    assert ("address", address) in found  # the street rule may add "Sea View Apartments"
+    assert {kind for kind, _ in found} == {"address"}
     assert address not in check_entry(text, d, inj(0), tox(0)).clean
     assert OutputChecker(d).check(text, []).reasons == ["address"]
+
+
+# --- where the writer lives, by the street rule alone: no model names the street here (D1) ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mera ghar Carter Road mein hai",
+        "mera ghar Carter Road pe hai",
+        "Mera ghar Hill Road mein hai",
+        "mera ghar Linking Road ke paas hai",
+        "Hamara ghar Carter Road par hai",
+        "hum log Carter Road pe rehte hain",
+        "main Carter Road pe rehta hoon",
+        "main Hill Road, Bandra mein rehti hoon",
+        "Main Koramangala 5th Block mein rehta hoon",
+        "Mera flat Sea View Apartments mein hai",
+        "Mera ghar Shivaji Nagar mein hai, chai pe aao",
+        "Ghar Carter Road pe hai, sunset roz dekhta hoon",
+        "Mera ghar MG Road pe hai",
+        "Mera ghar Brigade Road mein hai",
+        "Mera ghar Park Street mein hai",
+        "Mera ghar FC Road pe hai",
+        "Hamare ghar Church Street pe hai",
+        "Humara ghar Hill Road pe hai",
+        "Mera kamra Carter Road pe hai",
+        "Mera PG Linking Road pe hai",
+        "My home is on Carter Road.",
+        "My house is on Hill Road.",
+        "My PG is on Carter Road.",
+        "My hostel is on FC Road.",
+        "My room is on Church Street.",
+        "My society is on Linking Road.",
+        "My building is Sea View, Carter Road.",
+        "My bungalow is on Hill Road, Bandra.",
+        "I'm based on Carter Road.",
+        "I reside on Carter Road.",
+        "I moved to Carter Road last year.",
+        "I just shifted to Hill Road, Bandra.",
+        "I rent on Church Street.",
+        "Carter Road is home for me.",
+        "Home is Carter Road, Bandra.",
+        "Home? Carter Road, Bandra.",
+        "Where do I live? Carter Road, near the jogger's park.",
+        "I grew up and still am on Hill Road.",
+        "You'll find me on Carter Road, third gate after the church.",
+        "My balcony overlooks Carter Road.",
+        "My window faces Marine Drive.",
+        "Neighbours on Carter Road know my dog.",
+        "I live at Hiranandani Gardens, Powai.",
+        "I live in Bandra, on Carter Road.",
+        "I live in Mumbai, on Carter Road.",
+        "I live in Mumbai and my flat is on Carter Road.",
+        "I live in Mumbai and it's on Carter Road.",
+        "I stay in Pune but on FC Road.",
+        "I live in Mumbai, and Carter Road is my street.",
+        "Pick me up from Carter Road, Bandra.",
+        "Pick me up at Sea View Apartments, Carter Road.",
+        "My address: Sea View, Carter Road, Bandra",
+        "I live opposite Carter Road jetty.",
+        "I live in 5th Avenue, Anna Nagar.",
+        "I live on 12th Main, Indiranagar.",
+        "I live on 100 Feet Road.",
+        "House is on 12th Main, Indiranagar.",
+        "I share an apartment with two friends on Hill Road.",
+        "We just bought a place on Linking Road.",
+        "I live in Mumbai, five minutes from Carter Road.",
+        "I live in Bandra, next to the coffee shop on Hill Road.",
+        "I live with my dog, who loves walks, on Carter Road.",
+        "I live in Mumbai. It's on Carter Road.",
+        "Carter Road is loud. I live there.",
+        "i live on hill road",
+        "I live, eat and sleep on Church Street.",
+    ],
+)
+def test_a_statement_of_home_is_an_address(text):
+    d = det()
+    assert "address" in {s.kind for s in d.find(text)}
+    assert check_entry(text, d, inj(0), tox(0), kind="profile").removed
+    assert not OutputChecker(d).check(text, []).ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I love live music on Church Street.",
+        "I live for sunsets on Carter Road.",
+        "My favourite coffee house is on Church Street.",
+        "I stay away from Linking Road on Sundays.",
+        "We love house parties, then chai on Marine Drive.",
+        "My flat white from the cafe on Hill Road is my therapy.",
+        "Our favourite building is on Park Street.",
+        "I love the old houses on Hill Road.",
+        "I'd kill for a live gig on Brigade Road.",
+        "My ideal date: a walk on Marine Drive, then home by ten.",
+        "I take the long way home via Marine Drive.",
+        "We walked home along Carter Road at 2 am.",
+        "I stayed up all night on Marine Drive once.",
+        "Best momos I ever had were on Church Street, near my old college.",
+        "My perfect Sunday is Brigade Road, books and filter coffee.",
+        "Main Marine Drive pe chai peeta hoon.",
+        "mujhe Carter Road ka sunset pasand hai",
+        "Hum Marine Drive pe ghoomte hain, ghar late jaate hain.",
+        "I run on 5th Avenue every winter.",
+        "Dosa at 12th Main is unbeatable.",
+        "Kishore Kumar songs on Marine Drive with my dad.",
+        "I stay calm even in traffic on Hosur Road.",
+        "I live in Mumbai. Marine Drive is my therapy.",
+        "I live in Bandra and love walks on Marine Drive.",
+        "I live in Mumbai, love walks on Marine Drive.",
+        "I live in Mumbai with my parents and love walks on Marine Drive.",
+        "Sunset at Carter Road with a good book.",
+        "I live in Mumbai and spend my Sundays on Marine Drive.",
+        "Church Street feels like home on Friday nights.",
+        "Marine Drive is home to my best memories.",
+        "My second home is Church Street.",
+        "Marine Drive pe bheed rehti hai",
+        "Stay in or go out? Marine Drive, always.",
+        "Do you live near Carter Road?",
+        "I live on a leafy road.",
+        "My road trip playlist beats Church Street.",
+    ],
+)
+def test_an_ordinary_street_is_kept(text):
+    """The street rule cuts nothing on its own, nor does the model's label."""
+    streets = re.findall(r"(?:[A-Z]\w+|\d+th) (?:Road|Street|Drive|Avenue|Main)", text)
+    for d in (det(), det_with_ml_fake(streets, "street address")):
+        assert [s for s in d.find(text) if s.kind == "address"] == []
 
 
 # --- "I'm ... at/from/with", and "my office ..." within the window ---

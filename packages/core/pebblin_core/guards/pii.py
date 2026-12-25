@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.common_words import is_common, is_hinglish
+from pebblin_core.guards.home import HOME_NOUN, is_home
 from pebblin_core.guards.places import PLACES
 from pebblin_core.models import hub_cache, snapshot_dir
 
@@ -437,6 +438,7 @@ class RegexPiiDetector:
         spans += [_span(text, "email", *where) for where in _spelled_emails(plain)]
         spans += [_span(text, "handle", *where) for where in _handles_after_platforms(plain)]
         spans += [_span(text, "address", start, end) for start, end in _addresses(plain)]
+        spans += [_span(text, "address", *where) for where in _home_streets(plain)]
         return _dedupe(spans)
 
 
@@ -452,38 +454,80 @@ _GLINER_KINDS: dict[str, PiiKind] = {
 }
 
 
-# Who and where, in one clause: the writer lives there (A2, C3).
-_WRITER = re.compile(r"\b(?:i|we|my|our|mer[aie]|hamara|main|hum)\b", re.IGNORECASE)
-# Not "I live for sunsets", nor "my happy place", which are no homes.
-_LIVES = re.compile(
-    r"\b(?:live(?!\s+for\b)|lived|living|stay|stayed|staying|flat|apartment|building|house|home"
-    r"|address|ghar|reht[aie]|(?:my|our|mer[aie])\s+place)\b",
-    re.IGNORECASE,
-)
-# "I live in Mumbai and love walks on X": the cue is about the city, and is spent on it.
-_IN_A_CITY = re.compile(
-    rf"\b(?:live|living|stay|staying)\s+in\s+(?:{_PLACE})(?=\s*,?\s*(?:and|but|so|where)\b)",
-    re.IGNORECASE,
-)
-_COME_TO = re.compile(r"\b(?:come|deliver)\s+to(?:\s+(?:the|a))?\s*$", re.IGNORECASE)
 # Digits that number a street or measure it, not a house: "5th Avenue", "100 Feet Road".
 _STREET_NUMBER = re.compile(r"\b\d+\s*(?:st|nd|rd|th|feet|foot|ft)\b", re.IGNORECASE)
 
 
+def _at_home(text: str, start: int, end: int) -> bool:
+    return is_home(text, start, end, sentence_ends(text, [(start, end)]))
+
+
 def _is_address(text: str, start: int, end: int) -> bool:
     """Whether a street the model found is somebody's address: it holds a house number or
-    PIN code, or its sentence says that the writer lives there. "Sunset at Carter Road"
-    names a public place (A2), and a city alone is no address."""
+    PIN code, or the text says that the writer lives there. "Sunset at Carter Road" names a
+    public place (A2), and a city alone is no address."""
     street = text[start:end]
     if any(c.isdigit() for c in _STREET_NUMBER.sub("", street)):
         return True
-    if street.strip().casefold() in PLACES:
-        return False
-    ends = sentence_ends(text, [(start, end)])
-    before = text[max((e for e in ends if e <= start), default=0) : start]
-    after = text[end : min((e for e in ends if e >= end), default=len(text))]
-    clause = _IN_A_CITY.sub("", f"{before} , {after}".replace("’", "'"))
-    return bool(_COME_TO.search(before) or _WRITER.search(clause) and _LIVES.search(clause))
+    return street.strip().casefold() not in PLACES and _at_home(text, start, end)
+
+
+_STREET_WORD = (
+    r"(?:road|rd|street|lane|marg|gali|gully|nagar|colony|society|apartments?|apts?|chowk|avenue"
+    r"|ave|drive|layout|enclave|residency|residences|heights|towers?|gardens|vihar|salai|circle"
+    r"|\w{3,}nagar)"
+)
+_STREET = re.compile(
+    # "12th Main", "Koramangala 5th Block", "Sector 62"
+    r"\b(?:[a-z]+\s+)?\d+\s*(?:st|nd|rd|th)\s+(?:main|cross|block|phase|avenue|lane|street|road)\b"
+    r"|\b\d+\s*(?:feet|foot|ft)\s+(?:road|rd)\b|\b(?:sector|block|phase|lane)[\s-]*\d+\b"
+    # "Carter Road", "Sea View Apartments", "Shivajinagar"
+    rf"|\b(?P<name>(?:[\w.'\u2019]+\s+){{1,4}}){_STREET_WORD}\b|\b\w{{3,}}nagar\b",
+    re.IGNORECASE,
+)
+
+
+_ARTICLES = frozenset("a an the my our your his her their this that same".split())
+_NOT_IN_A_STREET = _ARTICLES | frozenset(
+    "i we you is are was on at in near off by to of from and or but with for it its it's i'm "
+    "live living stay staying where opposite behind beside next main hum pe par".split()
+)
+"""Words that lead into a street's name without being part of it."""
+
+
+def _street_name(before: str) -> int | None:
+    """Where the name in the words `before` a street word starts, or None. After an article a
+    name needs a capital: "on hill road" names a street, "on a leafy road" does not."""
+    words = list(re.finditer(r"\S+", before))
+    start = None
+    while words:
+        word = words[-1][0].casefold().replace("\u2019", "'")
+        if len(word) > 3 and word.endswith("."):  # a sentence ends here, and no "St."
+            break
+        if word in _NOT_IN_A_STREET or is_hinglish(word) or HOME_NOUN.fullmatch(word):
+            break
+        start = words.pop().start()
+    after_article = bool(words) and words[-1][0].casefold() in _ARTICLES
+    if start is None or (after_article and not before[start].isupper()):
+        return None
+    capital = re.compile(r"\b[A-Z\d]").search(before, start)  # "beats Church Street"
+    return capital.start() if capital else start
+
+
+def _home_streets(text: str):
+    """(start, end) of each street that is the writer's home. The models often take the road
+    of "mera ghar Carter Road mein hai" for a person, or miss it, so a rule names it too (D1).
+    It cuts nothing on its own: `is_home` decides."""
+    for m in _STREET.finditer(text):
+        start = m.start()
+        if m["name"]:
+            # One word more than the name may hold shows an article before it.
+            name = _street_name(m["name"])
+            if name is None:
+                continue
+            start += name
+        if _at_home(text, start, m.end()):
+            yield start, m.end()
 
 
 def _load_analyzer():
