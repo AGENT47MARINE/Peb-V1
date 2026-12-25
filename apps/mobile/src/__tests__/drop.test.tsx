@@ -368,7 +368,6 @@ describe('likes you', () => {
 test('the activity feed lists events as they arrive, without ids', async () => {
   serve({ 'GET /drop': dropOf({}) });
   await start('/activity');
-  expect(screen.getByText('Nothing yet.')).toBeTruthy();
   const send = (id: number, kind: string, payload: object) =>
     act(async () => {
       mockActivity.forEach((l) => l({ id: String(id), data: { id, kind, payload, created_at: 'x' } }));

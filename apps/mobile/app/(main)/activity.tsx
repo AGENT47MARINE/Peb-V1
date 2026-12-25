@@ -1,8 +1,8 @@
 import { router, type Href } from 'expo-router';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Button, Pressable, StyleSheet, Text } from 'react-native';
 
-import { Page } from '../../src/onboarding/ui';
-import { feedStore } from '../../src/realtime/feed';
+import { ErrorText, Page } from '../../src/onboarding/ui';
+import { feedStore, loadHistory } from '../../src/realtime/feed';
 
 type To = (payload: Record<string, unknown>) => Href | undefined;
 
@@ -27,11 +27,18 @@ const EVENTS: Record<string, [text: string, to?: To]> = {
 };
 
 export default function ActivityFeed() {
-  const events = feedStore((state) => state.events);
+  const { events, history } = feedStore();
 
   return (
     <Page>
-      {events.length === 0 && <Text>Nothing yet.</Text>}
+      {history === 'failed' && (
+        <>
+          <ErrorText>Can't load your activity</ErrorText>
+          <Button title="Retry" onPress={() => void loadHistory()} />
+        </>
+      )}
+      {events.length === 0 && history === 'loading' && <Text>Loading…</Text>}
+      {events.length === 0 && history === 'loaded' && <Text>Nothing yet.</Text>}
       {events.map(({ id, kind, payload }) => {
         if (!Object.hasOwn(EVENTS, kind)) return null;
         const [text, to] = EVENTS[kind];
