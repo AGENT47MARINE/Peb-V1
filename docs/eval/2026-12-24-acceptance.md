@@ -1,5 +1,7 @@
 # Acceptance, 2026-12-24
 
+> Out of date: the newest results are in [2026-12-26-acceptance.md](2026-12-26-acceptance.md).
+
 Spec §10. The eval scripts append their result lines at the end of this file. Re-runs on
 another day write a new file.
 
