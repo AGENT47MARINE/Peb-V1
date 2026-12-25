@@ -255,6 +255,31 @@ test('a recap that changes shows on the other phone, once this one has finished'
   expect(screen.getByText('Hills or sea?')).toBeTruthy();
 });
 
+test('an older recap that arrives late does not replace a newer one', async () => {
+  const playing = session();
+  const replies: ((text: string) => Promise<void>)[] = [];
+  ready(() => premiere({ session: { ...playing, server_now: new Date().toISOString() } }), {
+    'GET /premieres/90/recap': () =>
+      new Promise<[number, object]>((resolve) => {
+        replies.push((text) => act(async () => resolve([200, asked(text)])));
+      }),
+  });
+  await start();
+  await screen.findByText('Mountains, obviously');
+  await wait(11_000);
+  expect(screen.getByTestId('recap')).toBeTruthy();
+  replies.length = 0;
+  for (let cue = 0; cue < 3; cue++) await stream({ type: 'recap' });
+  expect(replies).toHaveLength(3);
+  await replies[0]('The first'); // in order, each is shown
+  expect(screen.getByText('The first')).toBeTruthy();
+  await replies[2]('The third');
+  await replies[1]('The second');
+  await wait(500);
+  expect(screen.getByText('The third')).toBeTruthy();
+  expect(screen.queryByText('The second')).toBeNull();
+});
+
 test('the end of the session is a cue too, though its frame closes the stream', async () => {
   let current = asked('Window or aisle?');
   const playing = session();

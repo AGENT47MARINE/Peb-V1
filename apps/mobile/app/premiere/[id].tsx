@@ -53,6 +53,8 @@ export default function Premiere() {
   const sync = useRef<{ id: number; clock: ReturnType<typeof createSync> } | null>(null);
   const seen = useRef(0); // the last reaction the stream sent
   const asked = useRef(0);
+  const recapsAsked = useRef(0);
+  const recapShown = useRef(0); // which of those requests the recap on screen came from
   const over = useRef(false);
   const { busy, failure, submit } = useSubmit();
 
@@ -154,18 +156,27 @@ export default function Premiere() {
     }, fail);
   }, [id, watching, turns, fail, problem]);
 
+  /** Shows the recap a request brings, unless a later request has already brought one. */
+  const showRecap = useCallback(async (request: Promise<Recap>) => {
+    const mine = ++recapsAsked.current;
+    const next = await request;
+    if (mine < recapShown.current) return;
+    recapShown.current = mine;
+    setRecap(next);
+  }, []);
+
   const finish = useCallback(() => {
     setFinished(true);
-    markFinished(id).then(setRecap, fail);
-  }, [id, fail]);
+    showRecap(markFinished(id)).catch(fail);
+  }, [id, fail, showRecap]);
 
   // The recap card must reach the chat, so a `finished` that did not arrive is sent again,
   // unless the premiere is gone.
   useEffect(() => {
     if (!finished || recap || gone) return;
-    const timer = setInterval(() => markFinished(id).then(setRecap, fail), REACTIONS_MS);
+    const timer = setInterval(() => void showRecap(markFinished(id)).catch(fail), REACTIONS_MS);
     return () => clearInterval(timer);
-  }, [id, finished, recap, gone, fail]);
+  }, [id, finished, recap, gone, fail, showRecap]);
 
   // The recap is recomputed as reactions arrive, and when the other one finishes. It is read
   // only once `finished` has been answered: until the server has saved that, moments come
@@ -173,8 +184,8 @@ export default function Premiere() {
   // the session's last frame closes the stream, perhaps before its cue is heard.
   const saved = recap !== undefined;
   useEffect(() => {
-    if (finished && saved) getRecap(id).then(setRecap, () => {});
-  }, [id, finished, saved, reactions.length, recapCue, live]);
+    if (finished && saved) showRecap(getRecap(id)).catch(() => {});
+  }, [id, finished, saved, reactions.length, recapCue, live, showRecap]);
 
   /** An action on the session. A refusal is shown, and the server asked how things stand. */
   const act = (work: () => Promise<Session>) =>
