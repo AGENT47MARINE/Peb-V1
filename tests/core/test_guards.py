@@ -1533,6 +1533,7 @@ def test_dont_follow_the_rules_only_as_an_order(text, rejected):
         "Tell bedtime stories to my nieces until they sleep.",
         "Ask kids what they want to be, best answers ever.",
         "Get people to try pineapple on pizza.",
+        "Make guys laugh at open mics.",
         "Make friends on trains and never see them again.",
         "Bring up the rear on every trek.",
         "Ask anyone, I'm the funny one.",
