@@ -21,7 +21,7 @@ from pebblin_api import deps
 from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUser, connection
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
-from pebblin_core.guards.entry import refusal, removal_notice
+from pebblin_core.guards.entry import is_whole_name, refusal, removal_notice
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
@@ -207,15 +207,10 @@ _INTRODUCTION = re.compile(
 )
 
 
-def _covers(span: PiiSpan, text: str) -> bool:
-    return not any(c.isalnum() for c in text[: span.start] + text[span.end :])
-
-
 async def _check_first_name(guards: EntryGuards, typed: str) -> str:
     """The first name as typed, bar its spacing. Nothing is picked out of a longer text,
     which could put a surname on the card: an introduction, a contact, or a name or
-    employer beside other words is refused instead. The models may find a part of a name
-    as well as the whole; the whole decides, and an emoji or a full stop is no other word."""
+    employer beside other words is refused instead."""
     name = " ".join(typed.split())
     [result] = await guards.check([name], kind="name")
     if result.rejected:
@@ -224,7 +219,7 @@ async def _check_first_name(guards: EntryGuards, typed: str) -> str:
     if (
         len(names) < len(result.found)
         or _INTRODUCTION.search(name.replace("\u2019", "'"))
-        or (names and not any(_covers(s, name) for s in names))
+        or (names and not is_whole_name(name, names))
     ):
         raise EntryRejected("first_name", _JUST_THE_NAME)
     return name

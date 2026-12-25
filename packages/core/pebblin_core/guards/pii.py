@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.common_words import is_common, is_hinglish
-from pebblin_core.guards.home import HOME_NOUN, is_home
+from pebblin_core.guards.home import HOME_NOUN, is_home, is_leisure
 from pebblin_core.guards.places import PLACES
 from pebblin_core.models import hub_cache, snapshot_dir
 
@@ -480,18 +480,17 @@ _GLINER_KINDS: dict[str, PiiKind] = {
 _STREET_NUMBER = re.compile(r"\b\d+\s*(?:st|nd|rd|th|feet|foot|ft)\b", re.IGNORECASE)
 
 
-def _at_home(text: str, start: int, end: int) -> bool:
-    return is_home(text, start, end, sentence_ends(text, [(start, end)]))
-
-
 def _is_address(text: str, start: int, end: int) -> bool:
-    """Whether a street the model found is somebody's address: it holds a house number or
-    PIN code, or the text says that the writer lives there. "Sunset at Carter Road" names a
-    public place (A2), and a city alone is no address."""
+    """Whether a street the model calls an address is one: unless its sentence tells of leisure
+    ("Sunset at Carter Road") and nothing says that the writer lives there. No list of home words
+    is ever full, so a street with neither is cut (F1). A city alone is no address."""
     street = text[start:end]
     if any(c.isdigit() for c in _STREET_NUMBER.sub("", street)):
         return True
-    return street.strip().casefold() not in PLACES and _at_home(text, start, end)
+    ends = sentence_ends(text, [(start, end)])
+    return street.strip().casefold() not in PLACES and (
+        is_home(text, start, end, ends) or not is_leisure(text, start, end, ends)
+    )
 
 
 _STREET_WORD = (
@@ -501,7 +500,7 @@ _STREET_WORD = (
 )
 _STREET = re.compile(
     # "12th Main", "Koramangala 5th Block", "Sector 62"
-    r"\b(?:[a-z]+\s+)?\d+\s*(?:st|nd|rd|th)\s+(?:main|cross|block|phase|avenue|lane|street|road)\b"
+    r"\b(?:(?-i:[A-Z][a-z]+)\s+)?\d+\s*(?:st|nd|rd|th)\s+(?:main|cross|block|phase|avenue|lane|street|road)\b"
     r"|\b\d+\s*(?:feet|foot|ft)\s+(?:road|rd)\b|\b(?:sector|block|phase|lane)[\s-]*\d+\b"
     # "Carter Road", "Sea View Apartments", "Shivajinagar"
     rf"|\b(?P<name>(?:[\w.'\u2019]+\s+){{1,4}}){_STREET_WORD}\b|\b\w{{3,}}nagar\b",
@@ -536,10 +535,17 @@ def _street_name(before: str) -> int | None:
     return capital.start() if capital else start
 
 
+_PLACE_WORD_BEFORE = re.compile(r"\b(?:on|at|near|in|off)\s+(?:the\s+)?$", re.IGNORECASE)
+_PLACE_WORD_AFTER = re.compile(
+    r"(?:,\s*\w+)?\s+(?:pe|par|mein|ke\s+paas)\b", re.IGNORECASE  # "Hill Road, Bandra mein"
+)
+
+
 def _home_streets(text: str):
     """(start, end) of each street that is the writer's home. The models often take the road
     of "mera ghar Carter Road mein hai" for a person, or miss it, so a rule names it too (D1).
-    It cuts nothing on its own: `is_home` decides."""
+    It cuts nothing on its own: `is_home` decides, and a word for a place must touch the street, so
+    that "my room has an Abbey Road poster" names none (F1)."""
     for m in _STREET.finditer(text):
         start = m.start()
         if m["name"]:
@@ -548,8 +554,11 @@ def _home_streets(text: str):
             if name is None:
                 continue
             start += name
-        if _at_home(text, start, m.end()):
-            yield start, m.end()
+        end = m.end()
+        if not (_PLACE_WORD_BEFORE.search(text[:start]) or _PLACE_WORD_AFTER.match(text, end)):
+            continue
+        if is_home(text, start, end, sentence_ends(text, [(start, end)])):
+            yield start, end
 
 
 def _load_analyzer():

@@ -54,6 +54,8 @@ _CUES = re.compile(
     rf"|(?:settled|grew\s+up|grown\s+up|raised|put\s+up)(?=\W*$|\s+(?:and|{_NEAR})\b))"
     r"|(?:\b(?:i'm|i\s+am|im|we're|we\s+are|been|currently|now|still)\s+(?:\w+\s+)?|^\W*)based\b"
     rf"|\b{_MINE}\s+(?:\w+\s+)?(?!heart|soul|mind)\w+\s+lives\b"
+    rf"|(?<!heart )(?<!soul )(?<!mind )\blives\s+{_NEAR}\b|\bresidents?\b"
+    rf"|\bbeen\s+{_NEAR}\b.*\bsince\b"
     r"|\br[ae]h(?:a|na)?t[aeiy]\s+(?:h(?:oo|u)n?|h|hai?n|tha|thi|the)\b"
     r"|\bre?h\s+rah[aei]\b"
     # A home of the writer's, or of their family and friends.
@@ -108,6 +110,11 @@ _LEISURE = re.compile(
     r"|pasand|pyaar|ghoom\w*|peet[aei]|khaat?[aei]|sukoon)\b",
     re.IGNORECASE,
 )
+# Words that put the writer there all the same: "love waking up to X", "the best part is X below".
+_THERE = re.compile(
+    r"\b(?:here|below|downstairs|upstairs|outside|wak(?:e|es|ing)|windows?|balcony)\b",
+    re.IGNORECASE,
+)
 _IT_IS = re.compile(rf"^\W*(?:it|that|this)(?:'s|\s+is)\s+(?:\w+\s+)?{_NEAR}\W*$", re.IGNORECASE)
 _THATS_WHERE = re.compile(
     r"^\W*(?:(?:that|it|this)(?:'s|\s+is)|home|where)\b|\bthere\b", re.IGNORECASE
@@ -119,6 +126,10 @@ def _cue(clause: str) -> bool:
     return _CUES.search(_NO_HOME.sub(" ~ ", clause)) is not None
 
 
+def _of_leisure(text: str) -> bool:
+    return bool(_LEISURE.search(text)) and not _THERE.search(text)
+
+
 def _clauses(sentence: str) -> list[tuple[int, int]]:
     """(start, end) of each clause."""
     found, start = [], 0
@@ -128,6 +139,13 @@ def _clauses(sentence: str) -> list[tuple[int, int]]:
         found.append((start, mark.start()))
         start = mark.end()
     return [*found, (start, len(sentence))]
+
+
+def is_leisure(text: str, start: int, end: int, ends: list[int]) -> bool:
+    """Whether the sentence around `text[start:end]`, a street, tells of leisure there."""
+    first = max((e for e in ends if e <= start), default=0)
+    last = min((e for e in ends if e >= end), default=len(text))
+    return _of_leisure(f"{text[first:start]} ~ {text[end:last]}")
 
 
 def is_home(text: str, start: int, end: int, ends: list[int]) -> bool:
@@ -149,7 +167,7 @@ def is_home(text: str, start: int, end: int, ends: list[int]) -> bool:
     own = next(sentence[a:b] for a, b in parts if a <= at <= b)
     if _cue(own.replace("\u0001", " ~ ")) or _cue(own.split("\u0001")[0]):
         return True
-    if _LEISURE.search(own) and not _GOES_ON.search(own):
+    if _of_leisure(own) and not _GOES_ON.search(own):
         return False
     if any(_cue(sentence[a:b]) for a, b in parts if not a <= at <= b):
         return True
@@ -163,7 +181,7 @@ def is_home(text: str, start: int, end: int, ends: list[int]) -> bool:
     goes_on = _IT_IS.search(before) or (
         _JUST_A_PLACE.search(before) and (not rest or rest.startswith(","))
     )
-    if (asked or goes_on and not _LEISURE.search(sentence)) and any(
+    if (asked or goes_on and not _of_leisure(sentence)) and any(
         _cue(previous[a:b]) for a, b in _clauses(previous.rstrip(" ?.!\n"))
     ):
         return True

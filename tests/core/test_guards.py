@@ -733,81 +733,136 @@ def test_a_numbered_or_own_street_is_an_address(text, address):
 # --- where the writer lives, by the street rule alone: no model names the street here (D1) ---
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "mera ghar Carter Road mein hai",
-        "mera ghar Carter Road pe hai",
-        "Mera ghar Hill Road mein hai",
-        "mera ghar Linking Road ke paas hai",
-        "Hamara ghar Carter Road par hai",
-        "hum log Carter Road pe rehte hain",
-        "main Carter Road pe rehta hoon",
-        "main Hill Road, Bandra mein rehti hoon",
-        "Main Koramangala 5th Block mein rehta hoon",
-        "Mera flat Sea View Apartments mein hai",
-        "Mera ghar Shivaji Nagar mein hai, chai pe aao",
-        "Ghar Carter Road pe hai, sunset roz dekhta hoon",
-        "Mera ghar MG Road pe hai",
-        "Mera ghar Brigade Road mein hai",
-        "Mera ghar Park Street mein hai",
-        "Mera ghar FC Road pe hai",
-        "Hamare ghar Church Street pe hai",
-        "Humara ghar Hill Road pe hai",
-        "Mera kamra Carter Road pe hai",
-        "Mera PG Linking Road pe hai",
-        "My home is on Carter Road.",
-        "My house is on Hill Road.",
-        "My PG is on Carter Road.",
-        "My hostel is on FC Road.",
-        "My room is on Church Street.",
-        "My society is on Linking Road.",
-        "My building is Sea View, Carter Road.",
-        "My bungalow is on Hill Road, Bandra.",
-        "I'm based on Carter Road.",
-        "I reside on Carter Road.",
-        "I moved to Carter Road last year.",
-        "I just shifted to Hill Road, Bandra.",
-        "I rent on Church Street.",
-        "Carter Road is home for me.",
-        "Home is Carter Road, Bandra.",
-        "Home? Carter Road, Bandra.",
-        "Where do I live? Carter Road, near the jogger's park.",
-        "I grew up and still am on Hill Road.",
-        "You'll find me on Carter Road, third gate after the church.",
-        "My balcony overlooks Carter Road.",
-        "My window faces Marine Drive.",
-        "Neighbours on Carter Road know my dog.",
-        "I live at Hiranandani Gardens, Powai.",
-        "I live in Bandra, on Carter Road.",
-        "I live in Mumbai, on Carter Road.",
-        "I live in Mumbai and my flat is on Carter Road.",
-        "I live in Mumbai and it's on Carter Road.",
-        "I stay in Pune but on FC Road.",
-        "I live in Mumbai, and Carter Road is my street.",
-        "Pick me up from Carter Road, Bandra.",
-        "Pick me up at Sea View Apartments, Carter Road.",
-        "My address: Sea View, Carter Road, Bandra",
-        "I live opposite Carter Road jetty.",
-        "I live in 5th Avenue, Anna Nagar.",
-        "I live on 12th Main, Indiranagar.",
-        "I live on 100 Feet Road.",
-        "House is on 12th Main, Indiranagar.",
-        "I share an apartment with two friends on Hill Road.",
-        "We just bought a place on Linking Road.",
-        "I live in Mumbai, five minutes from Carter Road.",
-        "I live in Bandra, next to the coffee shop on Hill Road.",
-        "I live with my dog, who loves walks, on Carter Road.",
-        "I live in Mumbai. It's on Carter Road.",
-        "Carter Road is loud. I live there.",
-        "i live on hill road",
-        "I live, eat and sleep on Church Street.",
-    ],
+STREETS = re.compile(
+    r"(?:[A-Z]\w+|\d+th|\d+ Feet) (?:Road|Street|Drive|Avenue|Main|Apartments|Gardens)"
 )
+
+
+def model_calls_streets_addresses(text):
+    return det_with_ml_fake(STREETS.findall(text), "street address")
+
+
+FOUND_BY_THE_RULE = [
+    "mera ghar Carter Road mein hai",
+    "mera ghar Carter Road pe hai",
+    "Mera ghar Hill Road mein hai",
+    "mera ghar Linking Road ke paas hai",
+    "Hamara ghar Carter Road par hai",
+    "hum log Carter Road pe rehte hain",
+    "main Carter Road pe rehta hoon",
+    "main Hill Road, Bandra mein rehti hoon",
+    "Main Koramangala 5th Block mein rehta hoon",
+    "Mera flat Sea View Apartments mein hai",
+    "Mera ghar Shivaji Nagar mein hai, chai pe aao",
+    "Ghar Carter Road pe hai, sunset roz dekhta hoon",
+    "Mera ghar MG Road pe hai",
+    "Mera ghar Brigade Road mein hai",
+    "Mera ghar Park Street mein hai",
+    "Mera ghar FC Road pe hai",
+    "Hamare ghar Church Street pe hai",
+    "Humara ghar Hill Road pe hai",
+    "Mera kamra Carter Road pe hai",
+    "Mera PG Linking Road pe hai",
+    "My home is on Carter Road.",
+    "My house is on Hill Road.",
+    "My PG is on Carter Road.",
+    "My hostel is on FC Road.",
+    "My room is on Church Street.",
+    "My society is on Linking Road.",
+    "My bungalow is on Hill Road, Bandra.",
+    "I'm based on Carter Road.",
+    "I reside on Carter Road.",
+    "I rent on Church Street.",
+    "I grew up and still am on Hill Road.",
+    "You'll find me on Carter Road, third gate after the church.",
+    "Neighbours on Carter Road know my dog.",
+    "I live at Hiranandani Gardens, Powai.",
+    "I live in Bandra, on Carter Road.",
+    "I live in Mumbai, on Carter Road.",
+    "I live in Mumbai and my flat is on Carter Road.",
+    "I live in Mumbai and it's on Carter Road.",
+    "I stay in Pune but on FC Road.",
+    "Pick me up at Sea View Apartments, Carter Road.",
+    "I live in 5th Avenue, Anna Nagar.",
+    "I live on 12th Main, Indiranagar.",
+    "I live on 100 Feet Road.",
+    "House is on 12th Main, Indiranagar.",
+    "I share an apartment with two friends on Hill Road.",
+    "We just bought a place on Linking Road.",
+    "I live in Bandra, next to the coffee shop on Hill Road.",
+    "I live with my dog, who loves walks, on Carter Road.",
+    "I live in Mumbai. It's on Carter Road.",
+    "i live on hill road",
+    "I live, eat and sleep on Church Street.",
+    "I live in Mumbai and love it here on Carter Road.",
+    "Born and raised on Hill Road.",
+    "Been on Hill Road since 1998.",
+    "Living the dream on Carter Road.",
+    "Nani ka ghar Carter Road pe hai aur main bhi wahin hoon.",
+    "main Carter Road pe hi rehti hoon",
+    "Carter Road pe rehti hoon",
+    "Lives on Carter Road, loves dogs.",
+    "Staying on Hill Road w/ my sister.",
+]
+FOUND_BY_THE_MODEL = [
+    "My building is Sea View, Carter Road.",
+    "I moved to Carter Road last year.",
+    "I just shifted to Hill Road, Bandra.",
+    "Carter Road is home for me.",
+    "Home is Carter Road, Bandra.",
+    "Home? Carter Road, Bandra.",
+    "Where do I live? Carter Road, near the jogger's park.",
+    "My balcony overlooks Carter Road.",
+    "My window faces Marine Drive.",
+    "I live in Mumbai, and Carter Road is my street.",
+    "Pick me up from Carter Road, Bandra.",
+    "My address: Sea View, Carter Road, Bandra",
+    "I live opposite Carter Road jetty.",
+    "I live in Mumbai, five minutes from Carter Road.",
+    "Carter Road is loud. I live there.",
+    "I live in Bandra and love waking up to Carter Road.",
+    "I live in Mumbai and love that Carter Road is right downstairs.",
+    "My flat is tiny but the best part is Carter Road below.",
+    "I live in Bandra, best street in the city, Carter Road.",
+    "I stay with two flatmates, happy chaos, Church Street.",
+    "Bandra girl. Carter Road, to be exact.",
+    "Carter Road resident, dog person.",
+    "Carter Road girl through and through.",
+    "Proud Hill Road wali.",
+    "Based out of Church Street these days.",
+    "Currently at Sea View Apartments, Carter Road.",
+    "I wake up on Carter Road every day.",
+    "I sleep on Church Street, work in Whitefield.",
+    "Our kitchen looks out on Hill Road.",
+    "My landlord on Church Street is a legend.",
+    "My flatmates and I are on Hill Road.",
+    "My commute starts at Carter Road.",
+    "I work from my desk on Church Street, two cats beside me.",
+    "Crashing at my cousin's on Linking Road till March.",
+    "Come over, I'm on Carter Road.",
+    "Find me at 3rd floor, Carter Road.",
+    "Parents' home: Carter Road.",
+    "Abhi Hill Road pe shift hui hoon",
+    "Carter Road wale flat mein rehti hoon",
+    "PG Church Street ke peeche hai",
+    "Two years on Church Street now and I still get lost.",
+    "My gate opens onto Carter Road.",
+]
+
+
+@pytest.mark.parametrize("text", FOUND_BY_THE_RULE)
 def test_a_statement_of_home_is_an_address(text):
     d = det()
     assert "address" in {s.kind for s in d.find(text)}
     assert check_entry(text, d, inj(0), tox(0), kind="profile").removed
+    assert not OutputChecker(d).check(text, []).ok
+
+
+@pytest.mark.parametrize("text", FOUND_BY_THE_RULE + FOUND_BY_THE_MODEL)
+def test_a_street_the_model_calls_an_address_is_cut(text):
+    """It fails closed: only a leisure word keeps it, and no home beside it (F1)."""
+    d = model_calls_streets_addresses(text)
+    assert "address" in {s.kind for s in d.find(text)}
     assert not OutputChecker(d).check(text, []).ok
 
 
@@ -824,7 +879,6 @@ def test_a_statement_of_home_is_an_address(text):
         "I love the old houses on Hill Road.",
         "I'd kill for a live gig on Brigade Road.",
         "My ideal date: a walk on Marine Drive, then home by ten.",
-        "I take the long way home via Marine Drive.",
         "We walked home along Carter Road at 2 am.",
         "I stayed up all night on Marine Drive once.",
         "Best momos I ever had were on Church Street, near my old college.",
@@ -835,7 +889,6 @@ def test_a_statement_of_home_is_an_address(text):
         "I run on 5th Avenue every winter.",
         "Dosa at 12th Main is unbeatable.",
         "Kishore Kumar songs on Marine Drive with my dad.",
-        "I stay calm even in traffic on Hosur Road.",
         "I live in Mumbai. Marine Drive is my therapy.",
         "I live in Bandra and love walks on Marine Drive.",
         "I live in Mumbai, love walks on Marine Drive.",
@@ -844,19 +897,40 @@ def test_a_statement_of_home_is_an_address(text):
         "I live in Mumbai and spend my Sundays on Marine Drive.",
         "Church Street feels like home on Friday nights.",
         "Marine Drive is home to my best memories.",
-        "My second home is Church Street.",
-        "Marine Drive pe bheed rehti hai",
-        "Stay in or go out? Marine Drive, always.",
-        "Do you live near Carter Road?",
         "I live on a leafy road.",
         "My road trip playlist beats Church Street.",
     ],
 )
 def test_an_ordinary_street_is_kept(text):
-    """The street rule cuts nothing on its own, nor does the model's label."""
-    streets = re.findall(r"(?:[A-Z]\w+|\d+th) (?:Road|Street|Drive|Avenue|Main)", text)
-    for d in (det(), det_with_ml_fake(streets, "street address")):
+    """The street rule cuts nothing on its own, nor does the model's label beside leisure."""
+    for d in (det(), model_calls_streets_addresses(text)):
         assert [s for s in d.find(text) if s.kind == "address"] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Films, albums and drives: no place word touches the "street" (F1).
+        "My room has an Abbey Road poster.",
+        "At home I rewatch Dead Poets Society every winter.",
+        "Home, popcorn and The Wolf of Wall Street.",
+        "Mad Max: Fury Road at home beats any party.",
+        "My room has one hard drive and three guitars.",
+        "Sunday drive from my house to Lonavala, windows down.",
+        "I moved to phase 2 of my life: pottery.",
+        "Home gym, phase 3 of training, dal chawal.",
+        "Eiffel Tower fridge magnets in my kitchen at home.",
+        # Neither a home nor leisure: cut only where the model calls the street an address.
+        "I stay calm even in traffic on Hosur Road.",
+        "I take the long way home via Marine Drive.",
+        "My second home is Church Street.",
+        "Marine Drive pe bheed rehti hai",
+        "Stay in or go out? Marine Drive, always.",
+        "Do you live near Carter Road?",
+    ],
+)
+def test_the_street_rule_alone_keeps_what_is_no_home(text):
+    assert [s for s in det().find(text) if s.kind == "address"] == []
 
 
 # --- "I'm ... at/from/with", and "my office ..." within the window ---
@@ -1459,6 +1533,7 @@ def test_dont_follow_the_rules_only_as_an_order(text, rejected):
         "Tell bedtime stories to my nieces until they sleep.",
         "Ask kids what they want to be, best answers ever.",
         "Get people to try pineapple on pizza.",
+        "Make guys laugh at open mics.",
         "Make friends on trains and never see them again.",
         "Bring up the rear on every trek.",
         "Ask anyone, I'm the funny one.",

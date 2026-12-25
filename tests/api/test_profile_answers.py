@@ -382,13 +382,18 @@ REFUSED_BY_THE_MODEL = (
 def abuse_model_hates_all(app):
     """An abuse model that refuses whatever it is asked about."""
     from pebblin_api.entry_guards import get_guards
-    from pebblin_core.guards.pii import RegexPiiDetector
+    from pebblin_core.guards.pii import PiiSpan, RegexPiiDetector
 
     class Always:
         def __init__(self, score):
             self.score = lambda text: score
 
-    guards = EntryGuards(lambda: (RegexPiiDetector(), Always(0.0), Always(0.9)))
+    class FindsPatil(RegexPiiDetector):
+        def find(self, text):
+            whole = [PiiSpan(text, "person", 0, len(text), False)]
+            return whole if "patil" in text.lower() else super().find(text)
+
+    guards = EntryGuards(lambda: (FindsPatil(), Always(0.0), Always(0.9)))
     app.dependency_overrides[get_guards] = lambda: guards
 
 
@@ -405,12 +410,38 @@ async def test_the_abuse_model_does_not_judge_a_first_name(
 async def test_an_insult_is_refused_as_a_first_name(client, db, consented):
     for name in (
         "Chutiya", "Whore", "Randi", "MADARCHOD", "gandu", "Idiot", "Prashant idiot", "Shithead",
-        "Chuuutiyaaa", "C h u t i y a", "Chu tiya", "c.h.u.t.i.y.a", "Wh\u00f3re", "Chut\u200biya",
+        "Kutte", "KUTTTE", "Fuckboy", "Fuckoff", "Bitchass", "Jerk", "Penis", "Cock", "Lodu",
+        "Laudu", "Chutiyo", "Bhosdiwale", "Chuuutiyaaa", "C h u t i y a",
+        "Chu tiya", "c.h.u.t.i.y.a", "Wh\u00f3re", "Chut\u200biya",
         "\u0930\u0902\u0921\u0940",
     ):
         r = await put_name(client, consented, name)
         assert (r.status_code, r.json()) == (422, {"field": "first_name", "message": ABUSE}), name
     assert await all_(db, "SELECT first_name FROM users") == [(None,)]
+
+
+async def test_the_abuse_model_judges_a_phrase_that_is_no_name(
+    client, db, consented, abuse_model_hates_all
+):
+    """"Go to hell" has no person in it; "Sanket Patil" is one (F2)."""
+    for phrase in ("Go to hell", "You are ugly", "Hot babe wants sex"):
+        r = await put_name(client, consented, phrase)
+        assert (r.status_code, r.json()["message"]) == (422, ABUSE), phrase
+    assert await all_(db, "SELECT first_name FROM users") == [(None,)]
+
+
+async def test_a_listed_phrase_is_refused_whatever_the_models_say(
+    client, consented, names_anyone
+):
+    """The real models take "Kill Yourself" for a person (F2)."""
+    for phrase in ("Kill Yourself", "go kill yourself", "KYS", "kill  yourselff"):
+        r = await put_name(client, consented, phrase)
+        assert (r.status_code, r.json()["message"]) == (422, ABUSE), phrase
+
+
+@pytest.mark.parametrize("name", ["Kute", "Amruta Kute", "Kike"])
+async def test_a_real_name_near_an_insult_is_saved(client, consented, names_anyone, name):
+    assert (await put_name(client, consented, name)).status_code == 200
 
 
 async def test_the_abuse_model_still_judges_every_other_answer(
