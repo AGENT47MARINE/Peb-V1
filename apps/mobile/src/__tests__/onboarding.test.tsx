@@ -615,6 +615,97 @@ describe('date card', () => {
     expect(reads()).toBe(asked);
   });
 
+  describe('when the reply to a delete is lost', () => {
+    const deletes = () => requests().filter((r) => r.startsWith('DELETE')).length;
+    let notes: string[];
+    let reply: () => [number, object];
+    const written = (): [number, object] => [200, card(notes)];
+    const writing = (): [number, object] => [404, { detail: 'x' }];
+
+    /** Taps Delete on the first of two notes. `applied`: the server did delete it. */
+    async function loseDelete(applied: boolean, after: () => [number, object]) {
+      notes = ['Keep it short', 'No work talk'];
+      reply = written;
+      serve({
+        'POST /me/date-card/build': [202, null],
+        'GET /me/date-card': () => reply(),
+        'DELETE /me/style-notes/0': () => {
+          if (applied) notes = notes.slice(1);
+          reply = after;
+          throw new TypeError('Network request failed');
+        },
+      });
+      await start('/date-card');
+      await screen.findByText('Keep it short');
+      await fireEvent.press(screen.getByTestId('delete-note-0'));
+      await tick(100);
+    }
+    /** Taps every Delete there is, which must send nothing. */
+    async function expectNoDelete() {
+      expect(deletable()).toBe(false);
+      for (const button of screen.getAllByTestId(/^delete-note-/)) await fireEvent.press(button);
+      expect(deletes()).toBe(1);
+    }
+
+    test('and the note was deleted, Delete is back only with the new list', async () => {
+      await loseDelete(true, writing);
+      await expectNoDelete();
+      await tick(65_000);
+      expect(screen.queryByText('Updating your card…')).toBeNull();
+      expect(screen.getByText(/That's taking longer than usual/)).toBeTruthy();
+      await expectNoDelete();
+      await press('Check again'); // still not there
+      await tick(100);
+      await expectNoDelete();
+      reply = written;
+      await press('Check again');
+      await tick(100);
+      expect(screen.queryByText('Keep it short')).toBeNull();
+      expect(screen.getByText('No work talk')).toBeTruthy();
+      expect(screen.queryByText('Check again')).toBeNull();
+      expect(deletable()).toBe(true);
+    });
+
+    test('and the note was not deleted, it is back with Delete once the card is fetched', async () => {
+      await loseDelete(false, () => {
+        throw new TypeError('Network request failed');
+      });
+      await tick(65_000);
+      await expectNoDelete();
+      reply = written;
+      await press('Check again');
+      await tick(100);
+      expect(screen.getByText('Keep it short')).toBeTruthy();
+      expect(deletable()).toBe(true);
+      await fireEvent.press(screen.getByTestId('delete-note-0'));
+      expect(deletes()).toBe(2);
+    });
+
+    test('and the rebuild failed, Delete waits for the next build', async () => {
+      await loseDelete(true, () => failed);
+      expect(screen.queryByText('Updating your card…')).toBeNull();
+      expect(screen.getByText("We couldn't update your date card.")).toBeTruthy();
+      await expectNoDelete();
+      await tick(65_000);
+      expect(screen.queryByText('Check again')).toBeNull(); // it would only fail again
+      await expectNoDelete();
+
+      reply = writing;
+      await press('Try again');
+      await tick(3000);
+      expect(builds()).toBe(2);
+      expect(screen.getByText('Updating your card…')).toBeTruthy();
+      await expectNoDelete();
+      await tick(65_000); // this wait ends too
+      expect(screen.getByText('Check again')).toBeTruthy();
+      await expectNoDelete();
+      reply = written;
+      await tick(3000);
+      expect(screen.queryByText('Keep it short')).toBeNull();
+      expect(deletable()).toBe(true);
+    });
+  });
+
   test('confirming too early routes to the missing step', async () => {
     serve({
       'POST /me/date-card/build': [202, null],
