@@ -246,6 +246,28 @@ test('a refused message to a persona shows why and keeps the words', async () =>
   expect(screen.getByLabelText('Message').props.value).toBe('something');
 });
 
+test('words typed while a message is being sent are kept', async () => {
+  let sent = () => {};
+  open({
+    'POST /chats/4/messages': () =>
+      new Promise<[number, object]>((resolve) => {
+        sent = () => resolve([201, { ...message(9, 'me', 'Hi'), removed_notice: [] }]);
+      }),
+  });
+  await start();
+  await fireEvent.changeText(await screen.findByLabelText('Message'), 'Hi');
+  await press('Send');
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'Hi, and one more thing');
+  await act(async () => sent());
+  await wait(500);
+  expect(screen.getByLabelText('Message').props.value).toBe('Hi, and one more thing');
+
+  await press('Send');
+  await act(async () => sent());
+  await wait(500);
+  expect(screen.getByLabelText('Message').props.value).toBe('');
+});
+
 test('a chat that is not there', async () => {
   serve({ 'GET /chats/4': [404, {}], 'GET /chats/4/messages': [404, {}], 'GET /chats': [200, []] });
   await start();

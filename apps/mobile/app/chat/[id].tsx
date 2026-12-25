@@ -149,7 +149,7 @@ export default function Chat() {
         if (error instanceof ApiError && error.status === 409) return load(); // it has ended
         throw error;
       }
-      setDraft('');
+      setDraft((now) => (now === draft ? '' : now)); // more may have been typed meanwhile
       await load();
     });
   };
