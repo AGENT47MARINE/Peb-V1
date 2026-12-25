@@ -42,7 +42,22 @@ _RIGHT_AFTER = re.compile(
     rf"""\b(?:{_I_AM}(?: (?:currently|now))?|call me)[\s,:"'-]*$""", re.IGNORECASE
 )
 # Dots that do not end a sentence: titles, "St." and initials.
-ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+_ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+
+# Where a sentence may end, with any closing quote, bracket or line break. A full stop needs
+# a space or the end after it, so "M.G. Road" and "b.co" hold none.
+_SENTENCE_END = re.compile(r"""(?:[!?\n]|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
+
+
+def sentence_ends(text: str, spans: list[tuple[int, int]]) -> list[int]:
+    """Where each sentence of `text` ends. A mark inside one of `spans` ends none, nor does
+    the stop of a title or an initial ("St. Mark's")."""
+    short = {m.end() - 1 for m in _ABBREVIATION.finditer(text)}
+    return [
+        m.end()
+        for m in _SENTENCE_END.finditer(text)
+        if m.start() not in short and not any(a <= m.start() < b for a, b in spans)
+    ]
 
 
 def _words_after(pattern: re.Pattern, before: str):
@@ -56,7 +71,7 @@ def _words_after(pattern: re.Pattern, before: str):
 def _is_self_ref(text: str, start: int) -> bool:
     """True when the words before the span say that it is about the writer."""
     before = text[:start].replace("’", "'")  # phones type a curly apostrophe
-    before = ABBREVIATION.sub(lambda m: m[0][:-1], before)
+    before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
     if _RIGHT_AFTER.search(before):
         return True
     if any(len(b.split()) < 4 for b in _words_after(_WINDOW_PHRASES, before)):
@@ -368,30 +383,38 @@ _GLINER_KINDS: dict[str, PiiKind] = {
 }
 
 
-# What says that a street named next is where the writer lives (A2). One word may come
-# between when "on", "at" or "in" follows it: "I stay in a flat on X", "I live in Bandra, on X".
-_SELF_ADDRESS = re.compile(
-    r"\b(?:(?:i|we)(?:'m|\s+am|'re|\s+are)?\s+(?:live|living|stay|staying)\s+(?:at|on|in)"
-    r"|my\s+address(?:\s+is|'s)?|my\s+(?:flat|house|home)(?:\s+is|'s)?\s+(?:at|on|in)"
-    r"|(?:come|deliver)\s+to)"
-    r"(?:\s+(?:an?\s+|the\s+)?\w+,?\s+(?:at|on|in))?(?:\s+(?:the|a))?[\s:,-]*$",
+# Who and where, in one clause: the writer lives there (A2, C3).
+_WRITER = re.compile(r"\b(?:i|we|my|our|mer[aie]|hamara|main|hum)\b", re.IGNORECASE)
+# Not "I live for sunsets", nor "my happy place", which are no homes.
+_LIVES = re.compile(
+    r"\b(?:live(?!\s+for\b)|lived|living|stay|stayed|staying|flat|apartment|building|house|home"
+    r"|address|ghar|reht[aie]|(?:my|our|mer[aie])\s+place)\b",
     re.IGNORECASE,
 )
-# "mera ghar Carter Road mein hai": the word for "in" or "on" comes after the street.
-_MERA_GHAR = re.compile(r"\bmera\s+ghar(?:\s+\w+){0,2}[\s:,-]*$", re.IGNORECASE)
-_MEIN_PE = re.compile(r"\s*(?:mein|main|me|pe|par)\b", re.IGNORECASE)
+# "I live in Mumbai and love walks on X": the cue is about the city, and is spent on it.
+_IN_A_CITY = re.compile(
+    rf"\b(?:live|living|stay|staying)\s+in\s+(?:{_PLACE})(?=\s*,?\s*(?:and|but|so|where)\b)",
+    re.IGNORECASE,
+)
+_COME_TO = re.compile(r"\b(?:come|deliver)\s+to(?:\s+(?:the|a))?\s*$", re.IGNORECASE)
+# Digits that number a street or measure it, not a house: "5th Avenue", "100 Feet Road".
+_STREET_NUMBER = re.compile(r"\b\d+\s*(?:st|nd|rd|th|feet|foot|ft)\b", re.IGNORECASE)
 
 
 def _is_address(text: str, start: int, end: int) -> bool:
     """Whether a street the model found is somebody's address: it holds a house number or
-    PIN code, or the words around it say that the writer lives there. "Sunset at Carter
-    Road" names a public place (A2)."""
-    if any(c.isdigit() for c in text[start:end]):
+    PIN code, or its sentence says that the writer lives there. "Sunset at Carter Road"
+    names a public place (A2), and a city alone is no address."""
+    street = text[start:end]
+    if any(c.isdigit() for c in _STREET_NUMBER.sub("", street)):
         return True
-    before = text[:start].replace("’", "'")
-    return bool(
-        _SELF_ADDRESS.search(before) or _MERA_GHAR.search(before) and _MEIN_PE.match(text, end)
-    )
+    if street.strip().casefold() in PLACES:
+        return False
+    ends = sentence_ends(text, [(start, end)])
+    before = text[max((e for e in ends if e <= start), default=0) : start]
+    after = text[end : min((e for e in ends if e >= end), default=len(text))]
+    clause = _IN_A_CITY.sub("", f"{before} , {after}".replace("’", "'"))
+    return bool(_COME_TO.search(before) or _WRITER.search(clause) and _LIVES.search(clause))
 
 
 def _load_analyzer():

@@ -529,7 +529,15 @@ LANDMARKS = [
         *LANDMARKS,
         ("I live in Mumbai and love walks on Marine Drive.", "Marine Drive"),
         ("I live for sunsets. Marine Drive has the best.", "Marine Drive"),
-        ("My friends live on Carter Road.", "Carter Road"),
+        ("I live for sunsets at Marine Drive.", "Marine Drive"),
+        ("My happy place is Marine Drive at night.", "Marine Drive"),
+        ("Weekends are for Marine Drive and cutting chai.", "Marine Drive"),
+        # A number that is no house number: an ordinal, or a road named by its width.
+        ("Long walks on 5th Avenue in New York are my cardio", "5th Avenue"),
+        ("Coffee on 12th Main, always.", "12th Main"),
+        ("Dosa at 100 Feet Road is my cardio.", "100 Feet Road"),
+        ("Momos on 80 ft Road.", "80 ft Road"),
+        ("I live in Mumbai and love it.", "Mumbai"),
         ("mera ghar chhota hai. Marine Drive mein sukoon hai", "Marine Drive"),
     ],
 )
@@ -560,6 +568,26 @@ def test_a_public_place_is_no_address(text, place):
         ("Deliver to Carter Road please.", "Carter Road"),
         ("mera ghar Carter Road mein hai", "Carter Road"),
         ("Mera ghar hai Carter Road pe", "Carter Road"),
+        # The review's: where the writer lives, with other words in between (C3).
+        ("I live with my parents on Carter Road.", "Carter Road"),
+        ("My place is on Carter Road.", "Carter Road"),
+        ("mera flat Carter Road pe hai", "Carter Road"),
+        ("I've lived on Carter Road for years.", "Carter Road"),
+        ("My apartment is on Hill Road, Bandra.", "Hill Road, Bandra"),
+        ("I live in Sea View Apartments, Carter Road, Bandra.", "Carter Road, Bandra"),
+        ("I live in a small flat on Carter Road.", "Carter Road"),
+        ("We stay near Carter Road.", "Carter Road"),
+        ("main Carter Road pe rehta hoon", "Carter Road"),
+        ("Carter Road is where I live.", "Carter Road"),
+        ("I live near St. Mark's on Carter Road.", "Carter Road"),
+        ("I live on 5th Avenue.", "5th Avenue"),
+        ("Flat 3, 5th Avenue", "Flat 3, 5th Avenue"),
+        # The city takes only its own cue.
+        ("I live in Mumbai, on Carter Road.", "Carter Road"),
+        ("I live in Mumbai and stay on Carter Road.", "Carter Road"),
+        ("I live in Mumbai and my flat is on Carter Road.", "Carter Road"),
+        # A friend's street is cut too: the clause says "my" and "live".
+        ("My friends live on Carter Road.", "Carter Road"),
     ],
 )
 def test_a_numbered_or_own_street_is_an_address(text, address):

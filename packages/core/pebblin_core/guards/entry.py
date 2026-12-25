@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
-from pebblin_core.guards.pii import ABBREVIATION, CONTACT_KINDS, PiiSpan
+from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
 _DATA = Path(__file__).parents[4] / "data"
@@ -48,21 +48,10 @@ def _instruction_patterns(kind: EntryKind = "base") -> list[re.Pattern]:
     return [re.compile(line, re.IGNORECASE) for line in lines if line and not line.startswith("#")]
 
 
-# Where a sentence may end, with any closing quote, bracket or line break. A full stop needs a space or
-# the end after it, so "M.G. Road" and "b.co" hold none.
-_SENTENCE_END = re.compile(r"""(?:[!?\n]|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
-
-
 def _with_sentences(text: str, contacts: list[PiiSpan]) -> list[tuple[int, int]]:
     """(start, end) of the sentences each contact stands in: cutting the value alone left
-    "Call me on if you doubt it." (A4). A mark inside a contact ends no sentence, nor does
-    the stop of a title or an initial ("St. Mark's")."""
-    short = {m.end() - 1 for m in ABBREVIATION.finditer(text)}
-    ends = [
-        m.end()
-        for m in _SENTENCE_END.finditer(text)
-        if m.start() not in short and not any(c.start <= m.start() < c.end for c in contacts)
-    ]
+    "Call me on if you doubt it." (A4)."""
+    ends = sentence_ends(text, [(c.start, c.end) for c in contacts])
     return [
         (
             max((e for e in ends if e <= c.start), default=0),
