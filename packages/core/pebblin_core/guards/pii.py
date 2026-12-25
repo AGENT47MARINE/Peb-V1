@@ -297,7 +297,8 @@ def _spoken_phones(plain: str):
             or _LIST_OF_TENS.search(run[0])
         ):
             continue
-        yield run.span()
+        if not _counts_up(run[0]):
+            yield run.span()
 
 
 _WORD_DIGITS = {
@@ -309,6 +310,13 @@ _WORD_DIGITS = {
     )
     for word in words.split()
 }
+
+
+def _counts_up(run: str) -> bool:
+    """"Ek do teen char paanch chhe saat aath", or "one two three four" twice, is counting and
+    no phone number (D4). Counting down is not excused: "9876543210" does."""
+    digits = [int(c) for c in phone_digits(run) if c.isdecimal()]
+    return digits[:2] == [1, 2] and all(b in (a + 1, 1) for a, b in zip(digits, digits[1:]))
 
 
 def phone_digits(text: str) -> str:
@@ -432,7 +440,7 @@ class RegexPiiDetector:
             _span(text, "phone", *m.span())
             for p in _PHONES
             for m in p.finditer(dashed)
-            if not _is_range(dashed, *m.span())
+            if not _is_range(dashed, *m.span()) and not _counts_up(m[0])
         ]
         spans += [_span(text, "phone", *where) for where in _spoken_phones(dashed)]
         spans += [_span(text, "email", *where) for where in _spelled_emails(plain)]
@@ -580,7 +588,7 @@ class MlPiiDetector:
             for e in self._gliner.predict_entities(text, list(_GLINER_KINDS))
             if _GLINER_KINDS[e["label"]] != "address" or _is_address(text, e["start"], e["end"])
         ]
-        return _dedupe(spans)
+        return _dedupe([s for s in spans if s.kind != "phone" or not _counts_up(s.text)])
 
 
 class CompositePiiDetector:

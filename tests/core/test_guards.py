@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from pebblin_core.guards.entry import check_entry, contact_refusal, removal_notice
+from pebblin_core.guards.entry import check_entry, refusal, removal_notice
 from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import (
     CompositePiiDetector,
@@ -231,7 +231,7 @@ def test_a_contact_takes_its_whole_sentence_along(text, clean):
 def test_a_refusal_names_what_to_take_out(text, message):
     r = check_entry(text, det(), inj(0), tox(0))
     assert r.clean == ""
-    assert contact_refusal(text, r.removed) == message
+    assert refusal(text, r.removed) == message
 
 
 @pytest.mark.parametrize(
@@ -343,15 +343,65 @@ def test_removal_notice():
     spans = [PiiSpan("x", k, 0, 1, False) for k in kinds]
     contacts = ["your phone number", "your email", "a social handle", "a link", "an address"]
     names = ["a name", "a workplace or college name"]
-    assert removal_notice(spans) == [
+    assert removal_notice([("x", spans)]) == [
         f"We removed {w} from what your agent knows"
         for w in [*(f"the sentence with {c}" for c in contacts), *names]
     ]
-    # Where the whole text is refused, no sentence of it was dropped.
-    assert removal_notice(spans, refused=True) == [
-        f"We removed {w} from what your agent knows" for w in contacts + names
+    assert removal_notice([]) == removal_notice([("x", [])]) == []
+
+
+@pytest.mark.parametrize(
+    ("texts", "what"),
+    [
+        (["First number 9876543210. Second one 9123456780. I love chai."], "sentences"),
+        (["Call 9876543210 or 9123456780. I love chai."], "sentence"),
+        (["Rain. 9876543210", "Chai. 9123456780"], "sentences"),
+    ],
+)
+def test_the_notice_says_how_many_sentences_went(texts, what):
+    """D4."""
+    cuts = [(t, check_entry(t, det(), inj(0), tox(0)).removed) for t in texts]
+    assert removal_notice(cuts) == [
+        f"We removed the {what} with your phone number from what your agent knows"
     ]
-    assert removal_notice([]) == []
+
+
+def test_a_refusal_never_says_that_something_was_removed():
+    """Nothing of a refused text is stored (D4)."""
+    name = PiiSpan("Asha", "person", 0, 4, True)
+    assert refusal("Asha", [name]) == "Take out the name and try again."
+    phone = PiiSpan("9876543210", "phone", 0, 10, False)
+    assert refusal("9876543210", [phone], answer=False) == (
+        "Take out the phone number and try again."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ek do teen char paanch chhe saat aath",
+        "Ek do teen char paanch chhe saat aath, Madhuri forever",
+        "One, two, three, four, five, six, seven, eight, who do we appreciate",
+        "one two three four, one two three four, and spin",
+        "1, 2, 3, 4, 5, 6, 7, 8 and lift",
+    ],
+)
+def test_counting_up_is_no_phone_number(text):
+    """D4."""
+    assert found(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nine eight one two three four five six seven eight",
+        "seven one two three four five six seven eight nine",
+        "nine eight seven six five four three two one zero",
+        "9 1 2 3 4 5 6 7 8 0",
+    ],
+)
+def test_a_number_that_holds_a_count_is_still_a_phone_number(text):
+    assert found(text) == [("phone", text)]
 
 
 # --- similarity ---

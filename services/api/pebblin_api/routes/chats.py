@@ -18,7 +18,7 @@ from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_api.routes.me import _REJECTIONS, EntryRejected
 from pebblin_core.chat import MAX_BODY, ChatClosed, send_message, tell, tidy, unmatch
 from pebblin_core.dates.scenarios import load_scenarios
-from pebblin_core.guards.entry import removal_notice
+from pebblin_core.guards.entry import refusal, removal_notice
 from pebblin_core.guards.output import mask_never_share
 from pebblin_core.persona.store import never_share_and_names
 from pebblin_core.photos.store import photo_url
@@ -232,15 +232,15 @@ async def post_message(
         chat = await _chat(conn, chat_id, user.id)
     if chat["status"] != "open":
         raise HTTPException(409, "This chat has ended")
-    text, removed = body.body, []
+    text, notice = body.body, []
     if chat["is_synthetic"]:
         text = tidy(text)  # bounds the detectors' work, and is what is stored
         [result] = await guards.check([text], kind="base")  # not a profile answer
         if result.rejected:
             raise EntryRejected("body", _REJECTIONS[result.rejected])
         if result.removed and not any(c.isalnum() for c in result.clean):
-            raise EntryRejected("body", ". ".join(removal_notice(result.removed, refused=True)))
-        text, removed = result.clean, result.removed
+            raise EntryRejected("body", refusal(text, result.removed, answer=False))
+        text, notice = result.clean, removal_notice([(text, result.removed)])
     async with connection(request) as conn:
         try:
             sent = await send_message(conn, chat_id, user.id, text)
@@ -256,7 +256,7 @@ async def post_message(
         sender="me",
         body=text,
         is_ai=False,
-        removed_notice=removal_notice(removed),
+        removed_notice=notice,
     )
 
 

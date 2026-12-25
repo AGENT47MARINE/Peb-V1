@@ -119,15 +119,21 @@ def check_entry(
     return EntryResult(_cut(text, removed), removed, None, found)
 
 
-def removal_notice(spans: list[PiiSpan], refused: bool = False) -> list[str]:
-    """One line per kind of thing removed. A contact took its sentence along, and the line
-    says so, except where the whole text was `refused`."""
-    whats = dict.fromkeys(
-        f"the sentence with {_WHAT[s.kind]}"
-        if s.kind in CONTACT_KINDS and not refused
-        else _WHAT[s.kind]
-        for s in spans
-    )
+def removal_notice(cuts: list[tuple[str, list[PiiSpan]]]) -> list[str]:
+    """One line per kind of thing removed from the texts in `cuts`, each with its spans. A
+    contact took its sentence along, and the line says so, and whether it was more than one."""
+    contacts: dict[str, set] = {}
+    names: dict[str, None] = {}
+    for i, (text, spans) in enumerate(cuts):
+        cut = [s for s in spans if s.kind in CONTACT_KINDS]
+        for span, sentence in zip(cut, _with_sentences(text, cut)):
+            contacts.setdefault(span.kind, set()).add((i, sentence))
+        names |= dict.fromkeys(s.kind for s in spans if s.kind not in CONTACT_KINDS)
+    whats = [
+        f"the sentence{'s' if len(sentences) > 1 else ''} with {_WHAT[kind]}"
+        for kind, sentences in contacts.items()
+    ]
+    whats += [_WHAT[kind] for kind in names]
     return [f"We removed {what} from what your agent knows" for what in whats]
 
 
@@ -137,16 +143,19 @@ _TAKE_OUT = {
     "handle": "social handle",
     "url": "link",
     "address": "address",
+    "person": "name",
+    "org": "workplace or college name",
 }
 _CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
 
 
-def contact_refusal(text: str, spans: list[PiiSpan]) -> str:
-    """What to say when cutting the contacts in `spans` left nothing of a profile answer."""
+def refusal(text: str, spans: list[PiiSpan], *, answer: bool = True) -> str:
+    """What to say when cutting `spans` left nothing of a text, which is then not stored: so
+    never that something "was removed" (D4). `answer`: a profile answer, not a message."""
     contacts = [s for s in spans if s.kind in CONTACT_KINDS]
     inside = {i for s in contacts for i in range(s.start, s.end)}
-    if not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
+    if answer and not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
         return _CONTACT_ONLY
-    kinds = {s.kind for s in contacts}
+    kinds = {s.kind for s in contacts or spans}
     what = _TAKE_OUT[kinds.pop()] if len(kinds) == 1 else "contact details"
     return f"Take out the {what} and try again."

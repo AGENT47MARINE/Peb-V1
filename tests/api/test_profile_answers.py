@@ -181,7 +181,7 @@ async def test_one_notice_per_kind_across_answers(client, consented):
     body = prompts("Rain. 9876543210", "Chai. 9123456780", "Trains. mail a@b.co")
     r = await put(client, consented, "prompts", body)
     assert r.json()["removed_notice"] == [
-        "We removed the sentence with your phone number from what your agent knows",
+        "We removed the sentences with your phone number from what your agent knows",
         "We removed the sentence with your email from what your agent knows",
     ]
 
