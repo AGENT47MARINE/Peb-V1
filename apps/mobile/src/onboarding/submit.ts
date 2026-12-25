@@ -20,9 +20,13 @@ export class ApiError extends Error {
     const { field, message, detail } = (this.body ?? {}) as Record<string, unknown>;
     if (typeof message === 'string') return { field: field as string | undefined, message };
     if (typeof detail === 'string') return { message: detail };
-    return { message: this.status === 422 ? 'Please check your answers' : 'Something went wrong' };
+    return { message: this.status === 422 ? 'Please check your answers' : 'Something went wrong. Try again.' };
   }
 }
+
+/** What to say about a request that failed. Only one with no answer is "Can't reach". */
+export const failureOf = (error: unknown): Failure =>
+  error instanceof ApiError ? error.failure : { message: "Can't reach the server" };
 
 type Result<T> = { data?: T; error?: unknown; response: Response };
 
@@ -74,10 +78,9 @@ export function useSubmit(step?: Step) {
     try {
       await work();
     } catch (error) {
-      if (!(error instanceof ApiError)) setFailure({ message: "Can't reach the server" });
-      else if (!step || !(await routedToEarlierStep(error, step).catch(() => false))) {
-        setFailure(error.failure);
-      }
+      const routed =
+        step && error instanceof ApiError && (await routedToEarlierStep(error, step).catch(() => false));
+      if (!routed) setFailure(failureOf(error));
     } finally {
       running.current = false;
       setBusy(false);

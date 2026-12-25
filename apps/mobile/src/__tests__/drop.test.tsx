@@ -262,12 +262,32 @@ test('a drop being prepared says how long', async () => {
 
 test('an unreachable drop offers a retry', async () => {
   let down = true;
-  serve({ 'GET /drop': () => (down ? [500, {}] : dropOf({ empty_reason: 'Nothing' })) });
+  serve({
+    'GET /drop': () => {
+      if (down) throw new TypeError('Network request failed');
+      return dropOf({ empty_reason: 'Nothing' });
+    },
+  });
   await start('/drop');
   await screen.findByText("Can't reach the server");
   down = false;
   await press('Retry');
   expect(await screen.findByText('Nothing')).toBeTruthy();
+});
+
+test.each([
+  ['/drop', 'GET /drop'],
+  ['/likes', 'GET /likes-you'],
+  ['/chats', 'GET /chats'],
+])('%s: a server that answers with an error is not called unreachable', async (url, route) => {
+  let reply: [number, object] = [409, { detail: 'Finish your profile first' }];
+  serve({ [route]: () => reply });
+  await start(url);
+  expect(await screen.findByText('Finish your profile first')).toBeTruthy();
+  reply = [500, {}];
+  await press('Retry');
+  expect(await screen.findByText('Something went wrong. Try again.')).toBeTruthy();
+  expect(screen.queryByText("Can't reach the server")).toBeNull();
 });
 
 describe('full date', () => {

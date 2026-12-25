@@ -1,7 +1,7 @@
 /** A server list shown on a tab: loaded again while in front, and after each action. */
 import { useCallback, useRef, useState } from 'react';
 
-import { useSubmit } from '../onboarding/submit';
+import { failureOf, useSubmit } from '../onboarding/submit';
 import { usePoll } from '../realtime/foreground';
 import { actOnItem, type Action } from './drop';
 
@@ -13,7 +13,7 @@ export function useRemote<T>(
   perform: (id: number, action: Action) => Promise<unknown> = actOnItem,
 ) {
   const [data, setData] = useState<T>();
-  const [offline, setOffline] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null); // why the last load failed
   // Only the latest request is shown: a slow one sent before an action is dropped.
   const latest = useRef(0);
   const { busy, failure, submit } = useSubmit();
@@ -24,9 +24,9 @@ export function useRemote<T>(
       (next) => {
         if (asked !== latest.current) return;
         setData(next);
-        setOffline(false);
+        setProblem(null);
       },
-      () => asked === latest.current && setOffline(true),
+      (error) => asked === latest.current && setProblem(failureOf(error).message),
     );
   }, [load]);
   usePoll(reload, POLL_MS);
@@ -40,5 +40,5 @@ export function useRemote<T>(
       }
     });
 
-  return { data, offline, reload, act, busy, failure };
+  return { data, problem, reload, act, busy, failure };
 }

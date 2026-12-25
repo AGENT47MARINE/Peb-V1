@@ -21,14 +21,14 @@ const person = ({ id, ...other }: Other): Person => ({
 });
 
 export default function Chats() {
-  const { data, offline, reload } = useRemote(getChats);
+  const { data, problem, reload } = useRemote(getChats);
   useEffect(() => onActivity(reload), [reload]);
 
   return (
     <Page>
-      {offline && (
+      {problem && (
         <>
-          <ErrorText>Can't reach the server</ErrorText>
+          <ErrorText>{problem}</ErrorText>
           <Button title="Retry" onPress={reload} />
         </>
       )}

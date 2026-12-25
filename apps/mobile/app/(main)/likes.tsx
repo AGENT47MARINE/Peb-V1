@@ -6,18 +6,18 @@ import { PlainCard } from '../../src/components/PlainCard';
 import { ErrorText, Page } from '../../src/onboarding/ui';
 
 export default function LikesYou() {
-  const { data, offline, reload, act, busy, failure } = useRemote(getLikes, actOnLiker);
+  const { data, problem, reload, act, busy, failure } = useRemote(getLikes, actOnLiker);
 
   return (
     <Page>
-      {offline && (
+      {problem && (
         <>
-          <ErrorText>Can't reach the server</ErrorText>
+          <ErrorText>{problem}</ErrorText>
           <Button title="Retry" onPress={reload} />
         </>
       )}
       <ErrorText>{failure?.message}</ErrorText>
-      {!data && !offline && <Text>Loading…</Text>}
+      {!data && !problem && <Text>Loading…</Text>}
       {data?.length === 0 && <Text>No likes yet.</Text>}
       {data?.map((card) => (
         <PlainCard

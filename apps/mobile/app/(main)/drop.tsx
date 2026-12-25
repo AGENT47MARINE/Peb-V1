@@ -10,18 +10,18 @@ import { ErrorText, Page } from '../../src/onboarding/ui';
 const readyFirst = (a: DropItem, b: DropItem) => Number(b.trailer_ready) - Number(a.trailer_ready);
 
 export default function Drop() {
-  const { data, offline, reload, act, busy, failure } = useRemote(getDrop);
+  const { data, problem, reload, act, busy, failure } = useRemote(getDrop);
 
   return (
     <Page>
-      {offline && (
+      {problem && (
         <>
-          <ErrorText>Can't reach the server</ErrorText>
+          <ErrorText>{problem}</ErrorText>
           <Button title="Retry" onPress={reload} />
         </>
       )}
       <ErrorText>{failure?.message}</ErrorText>
-      {!data && !offline && <Text>Loading your drop…</Text>}
+      {!data && !problem && <Text>Loading your drop…</Text>}
       {data?.items.length === 0 && data.empty_reason === null && data.preparing_eta_min === null && (
         <Text>Nothing to show right now. Check back later.</Text>
       )}

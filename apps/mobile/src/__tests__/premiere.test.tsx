@@ -301,6 +301,20 @@ test('back from the background, it rejoins at the server line with nothing twice
   expect(lastStream().url).toBe('http://localhost:8000/premieres/90/stream?after=3');
 });
 
+test.each([
+  ['its own words', [409, { detail: 'Not now' }], 'Not now'],
+  ['no words', [500, {}], 'Something went wrong. Try again.'],
+  ['nothing at all', null, "Can't reach the server"],
+])('a load that fails with %s', async (_name, reply, text) => {
+  const fail = () => {
+    if (!reply) throw new TypeError('Network request failed');
+    return reply as [number, object];
+  };
+  serve({ 'GET /premieres/90': fail });
+  await start();
+  expect(await screen.findByText(text as string)).toBeTruthy();
+});
+
 test('a premiere that is gone says so and stops asking', async () => {
   serve({ 'GET /premieres/90': [410, { detail: 'This premiere is no longer available' }] });
   await start();

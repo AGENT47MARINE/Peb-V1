@@ -20,7 +20,7 @@ import {
 } from '../../src/api/premiere';
 import { AiPersonaBadge } from '../../src/components/AiPersonaBadge';
 import { TurnPlayer } from '../../src/components/TurnPlayer';
-import { ApiError, useSubmit } from '../../src/onboarding/submit';
+import { ApiError, failureOf, useSubmit } from '../../src/onboarding/submit';
 import { ErrorText, Heading, Page, styles } from '../../src/onboarding/ui';
 import { ReactionBar } from '../../src/premiere/ReactionBar';
 import { RecapCard } from '../../src/premiere/RecapCard';
@@ -47,7 +47,7 @@ export default function Premiere() {
   const [recapCue, setRecapCue] = useState(0); // raised when the stream says to read it again
   const [open, setOpen] = useState<number | null>(null);
   const [gone, setGone] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null); // why the last load failed
   const [waitedFor, setWaitedFor] = useState<number>();
   const pace = useRef(3500);
   const sync = useRef<{ id: number; clock: ReturnType<typeof createSync> } | null>(null);
@@ -78,7 +78,7 @@ export default function Premiere() {
     if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
       over.current = true;
       setGone(true);
-    } else setOffline(true);
+    } else setProblem(failureOf(error).message);
   }, []);
 
   const reload = useCallback(() => {
@@ -88,7 +88,7 @@ export default function Premiere() {
       (next) => {
         if (mine !== asked.current) return;
         setView(next);
-        setOffline(false);
+        setProblem(null);
         apply(next.session);
       },
       (error) => mine === asked.current && fail(error),
@@ -152,7 +152,7 @@ export default function Premiere() {
       pace.current = reply.line_seconds * 1000;
       setTurns(reply.turns);
     }, fail);
-  }, [id, watching, turns, fail, offline]);
+  }, [id, watching, turns, fail, problem]);
 
   const finish = useCallback(() => {
     setFinished(true);
@@ -227,9 +227,9 @@ export default function Premiere() {
 
   return (
     <Page>
-      {offline && (
+      {problem && (
         <>
-          <ErrorText>Can't reach the server</ErrorText>
+          <ErrorText>{problem}</ErrorText>
           <Button title="Retry" onPress={reload} />
         </>
       )}

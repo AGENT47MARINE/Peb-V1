@@ -39,7 +39,7 @@ import { PersonHeader } from '../../src/components/PersonHeader';
 import { ProfileSafety } from '../../src/components/ProfileSafety';
 import { ReportButton } from '../../src/components/ReportButton';
 import { card } from '../../src/components/TrailerCard';
-import { ApiError, useSubmit } from '../../src/onboarding/submit';
+import { ApiError, failureOf, useSubmit } from '../../src/onboarding/submit';
 import { Toast } from '../../src/onboarding/toast';
 import { ErrorText, styles } from '../../src/onboarding/ui';
 import { RecapCard } from '../../src/premiere/RecapCard';
@@ -68,7 +68,7 @@ export default function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [premiere, setPremiere] = useState<Card | null>(null);
   const [gone, setGone] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null); // why the last load failed
   const [draft, setDraft] = useState('');
   const last = useRef(0);
   // A closed or missing chat changes no more, so there is nothing left to ask for.
@@ -90,12 +90,12 @@ export default function Chat() {
       }
       over.current = view.status === 'closed';
       setChat(view);
-      setOffline(false);
+      setProblem(null);
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         over.current = true;
         setGone(true);
-      } else setOffline(true);
+      } else setProblem(failureOf(error).message);
     }
   }, [id]);
 
@@ -210,7 +210,7 @@ export default function Chat() {
         contentContainerStyle={local.thread}
         keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
-        {offline && <ErrorText>Can't reach the server</ErrorText>}
+        {problem && <ErrorText>{problem}</ErrorText>}
         {other && (
           <>
             <PersonHeader person={profile(other)} />
