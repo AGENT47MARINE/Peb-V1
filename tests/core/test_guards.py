@@ -4,7 +4,13 @@ import pytest
 
 from pebblin_core.guards.entry import check_entry, contact_refusal, removal_notice
 from pebblin_core.guards.output import OutputChecker
-from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, PiiSpan, RegexPiiDetector
+from pebblin_core.guards.pii import (
+    CompositePiiDetector,
+    MlPiiDetector,
+    PiiSpan,
+    RegexPiiDetector,
+    phone_digits,
+)
 from pebblin_core.guards.similarity import jaccard
 
 
@@ -794,7 +800,21 @@ def test_more_contact_formats(text, expected):
         # Digits and words in one run.
         ("98765 four three two one zero ok", "98765 four three two one zero"),
         ("nine eight 765 four three 210 ok", "nine eight 765 four three 210"),
-        ("on 98765 4321 zero ok", "98765 4321 zero"),
+        # Looser separators, "and", ellipses, other spellings (C5).
+        ("nine eight seven six and five four three two one zero ok",
+         "nine eight seven six and five four three two one zero"),
+        ("nine... eight... seven... six... five... four... three... two ok",
+         "nine... eight... seven... six... five... four... three... two"),
+        ("nine\u2026 eight\u2026 seven\u2026 six\u2026 five\u2026 four\u2026 three\u2026 two ok",
+         "nine\u2026 eight\u2026 seven\u2026 six\u2026 five\u2026 four\u2026 three\u2026 two"),
+        ("nau aath sat chhe paanch char tin do ek sunya hai",
+         "nau aath sat chhe paanch char tin do ek sunya"),
+        ("call 98765  43210 ok", "98765  43210"),
+        ("call 98765 - 43210 ok", "98765 - 43210"),
+        ("call 98765/43210 ok", "98765/43210"),
+        ("call 987/654/3210 ok", "987/654/3210"),
+        ("call 98765\u200b43210 ok", "98765\u200b43210"),
+        ("on 9/8/7/6/5/4/3/2/1/0 ok", "9/8/7/6/5/4/3/2/1/0"),
         ("nine 5 eight 5 seven 5 six 5 five 5 ok", "nine 5 eight 5 seven 5 six 5 five 5"),
     ],
 )
@@ -820,6 +840,14 @@ def test_phone_numbers_in_dashes_brackets_spaced_digits_and_words(text, number):
         "someone once phoned four or five times",
         "Paid 98765, 43210 left",
         "I ran 5 km in 2 3 4 5 weeks",
+        # The review's: number lists beside a number word (C5).
+        "I ran 10, 12, 15, 21 one after another.",
+        "Squats 10 12 15 20 three times a week.",
+        "Won 21-15, 21-18 two times",
+        "Ran 10, 12, 15, 21, two or three times",
+        "Did sets of 10, 12, 15, one two and rest",
+        "We sold 60000. 75000 came later",
+        "Between 60000/75000 for the trip",
     ],
 )
 def test_counting_dates_and_lists_are_no_phone_number(text):
@@ -828,6 +856,22 @@ def test_counting_dates_and_lists_are_no_phone_number(text):
 
 def test_a_number_beside_a_counting_word_keeps_its_own_span():
     assert found("call 98765 43210 one time") == [("phone", "98765 43210")]
+
+
+@pytest.mark.parametrize(
+    ("text", "digits"),
+    [
+        ("nau aath saat chhe paanch chaar teen do ek shunya", "9876543210"),
+        ("nine eight double seven six five triple four o", "9877654440"),
+        ("98765 four three two one zero", "9876543210"),
+        ("nine eight and double 7 six five four three", "98776543"),
+        # Not words of digits: as written.
+        ("+91 98765-43210", "+91 98765-43210"),
+        ("9876543210 ext 5", "9876543210 ext 5"),
+    ],
+)
+def test_a_number_in_words_as_digits(text, digits):
+    assert phone_digits(text) == digits
 
 
 class RefusesSpacedDigits:

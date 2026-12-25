@@ -23,7 +23,7 @@ from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
 from pebblin_core.guards.common_words import is_common, is_hinglish
-from pebblin_core.guards.pii import PiiSpan
+from pebblin_core.guards.pii import PiiSpan, phone_digits
 
 _DATA_DIR = Path(__file__).resolve().parents[4] / "data"
 
@@ -89,7 +89,8 @@ async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSp
 
     The user's own stored first name is left out, so that their agent can say it, also where
     the models read it as an organisation (A5). So is a span `_worth_listing` refuses.
-    Either way the span stays cut from what was typed.
+    Either way the span stays cut from what was typed. A phone number in words is listed as
+    its digits, so that "saat" and "three" can still be said (C5).
     """
     async with conn.transaction():
         cur = conn.cursor(row_factory=tuple_row)
@@ -103,11 +104,12 @@ async def add_never_share(conn: AsyncConnection, user_id: int, spans: list[PiiSp
                 continue
             if not _worth_listing(span):
                 continue
+            value = phone_digits(span.text) if span.kind == "phone" else span.text
             await conn.execute(
                 "INSERT INTO never_share (user_id, value, kind) SELECT %(user)s, %(value)s, %(kind)s "
                 "WHERE NOT EXISTS (SELECT 1 FROM never_share "
                 "WHERE user_id = %(user)s AND value = %(value)s)",
-                {"user": user_id, "value": span.text, "kind": span.kind},
+                {"user": user_id, "value": value, "kind": span.kind},
             )
 
 

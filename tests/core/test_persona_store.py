@@ -147,6 +147,26 @@ def test_marked_spans_and_names_are_still_listed(text, kind):
     assert _worth_listing(PiiSpan(text, kind, 0, len(text), True))
 
 
+async def test_a_number_in_words_is_listed_as_its_digits(db, make_users):
+    """C5: listed as typed, its everyday words withheld "saat baje milte hain?"."""
+    from pebblin_core.guards.output import OutputChecker, leaks
+    from pebblin_core.guards.pii import RegexPiiDetector
+
+    hindi = "nau aath saat chhe paanch chaar teen do ek shunya"
+    english = "nine eight seven six five four three two one zero"
+    [uid] = await make_users(first_name="Asha")
+    await add_never_share(db, uid, [phone(hindi), phone(english)])
+    listed = await never_share_for(db, uid)
+    assert listed == ["9876543210"]
+    checker = OutputChecker(RegexPiiDetector())
+    for said in ["saat baje milte hain?", "paanch minute mein aati hoon", "do teen din baad",
+                 "Give me three two minute breaks"]:
+        assert not leaks(said, listed, ["Asha"]), said
+        assert checker.check(said, listed).ok, said
+    for said in ["it's 9876543210", "it's 98765 43210", f"it's {hindi}", f"it's {english}, ok"]:
+        assert not checker.check(said, listed).ok, said
+
+
 async def test_never_share_skips_short_and_hinglish_words(db, make_users):
     from pebblin_core.guards.output import leaks
 

@@ -185,9 +185,10 @@ _MAIL_HOSTS = (
 _MAIL_TLDS = r"(?:com|in|net|org|co|uk|me|io|edu|ac)"
 _UPI = r"(?:ok\w+|ybl|paytm|upi|apl|ibl|axl)"
 _TLDS = "com|in|me|io|co|org|net|app|ly|gg|ee"
-# Between two groups of a phone number: a space, dot or dash, and brackets around a group:
-# "98765 - 43210", "[98765] 43210". Matched on text whose dashes are all "-" (A3).
-_GAP = r"[)\]]?(?:\s?-\s?|[\s.])?[(\[]?"
+# Between two groups of a phone number: up to three spaces, dashes, slashes or zero-width
+# spaces, or dots, and brackets around a group: "98765 - 43210", "[98765] 43210". Not ". ",
+# which ends a sentence. Matched on text whose dashes are all "-" (A3).
+_GAP = r"[)\]]?(?:[\s/\u200b-]{1,3}|\.{1,3})?[(\[]?"
 # A bracket that opens the number belongs to it only when it closes after the first group.
 _OPEN = r"(?:[(\[](?=\+?\d+[)\]]))?"
 # 91, 0091, 091 or 0 before an Indian mobile number.
@@ -199,10 +200,10 @@ def _last_group(digits: int) -> str:
     return rf"\d{{{digits}}}(?!\d)(?:(?<=[(\[]\d{{{digits}}})[)\]])?"
 
 
-# A bare pair of numbers with a dash between is a range, not a phone number, when both are
+# A bare pair of numbers with a dash or slash between is a range, not a phone number, when both are
 # round or a word for money or a count is beside it: "60000 - 75000", "65500-72500 steps".
-_PAIR = re.compile(r"\d{5}\s?-\s?\d{5}")
-_ROUND = re.compile(r"\d{2}000\s?-\s?\d{2}000")
+_PAIR = re.compile(r"\d{5}\s?[-/]\s?\d{5}")
+_ROUND = re.compile(r"\d{2}000\s?[-/]\s?\d{2}000")
 _MONEY_BEFORE = re.compile(
     r"(?:\b(?:budget|salary|rs|inr)\b\.?|₹)(?:\s+(?:is|of|was))?[\s:]*$", re.IGNORECASE
 )
@@ -247,45 +248,79 @@ _PHONES = [
     re.compile(rf"(?<!\d){_OPEN}{_PHONE_PREFIX}[6-9]\d{{2}}{_GAP}\d{{3}}{_GAP}{_last_group(4)}"),
     re.compile(rf"{_OPEN}\+[1-9](?:{_GAP}\d){{7,14}}(?!\d)"),
     # Eight or more single digits: "9 8 7 6 5 4 3 2 1 0" (A3).
-    re.compile(r"(?<!\d)\d(?:[\s.,-]{1,3}\d){7,}(?!\d)"),
+    re.compile(r"(?<!\d)\d(?:[\s.,/\u200b-]{1,3}\d){7,}(?!\d)"),
 ]
 
 # A phone number in words, or in words and digits (A3).
 _DIGIT_WORD = (
     r"(?:zero|oh?|one|two|three|four|five|six|seven|eight|nine"
-    r"|shunya|ek|do|teen|chaa?r|paa?nch|chh?eh?|saat|aath|nau)"
+    r"|sh?unya|ek|do|teen|tin|chaa?r|paa?nch|chh?eh?|saa?t|aath|nau)"
 )
 _NUMBER_TOKEN = rf"(?:(?:double|triple)[\s-]+(?:{_DIGIT_WORD}|\d)|{_DIGIT_WORD}|\d+)\b"
+# Between two of them: "nine, eight", "nine... eight", "six and five".
+_NUMBER_GAP = r"(?:(?:\.{3}|…)\s?|[\s.,/\u200b-]{1,3})(?:and\s+)?"
 _NUMBER_RUN = re.compile(
-    rf"(?<!\w){_NUMBER_TOKEN}(?:[\s.,-]{{1,3}}{_NUMBER_TOKEN})+", re.IGNORECASE
+    rf"(?<!\w){_NUMBER_TOKEN}(?:{_NUMBER_GAP}{_NUMBER_TOKEN})+", re.IGNORECASE
 )
 _NUMBER_TOKENS = re.compile(rf"(?<!\w){_NUMBER_TOKEN}", re.IGNORECASE)
-_ENGLISH_TOO = frozenset({"o", "oh", "do", "teen", "char", "che"})
+_ENGLISH_TOO = frozenset({"o", "oh", "do", "teen", "tin", "char", "che", "sat"})
 """Digit words that beside digits are likelier to be something else: "I do 2019 2020"."""
-_YEAR = re.compile(r"(?:19|20)\d\d")
+_LIST_OF_TENS = re.compile(r"(?<!\d)\d\d\s*,\s*\d\d(?!\d)")
 _MIN_PHONE_DIGITS = 8
+
+
+def _spoken(token: str) -> int:
+    """How many digits a word stands for: "double seven" for two."""
+    return {"dou": 2, "tri": 3}.get(token[:3].casefold(), 1)
 
 
 def _spoken_phones(plain: str):
     """(start, end) of each run of digit words, "double" and "triple" counted, that makes
-    eight digits or more. Digits in the run count too, but a full number written in digits
-    is left to `_PHONES` ("98765 43210 one time"), and one word beside a year or a long
-    number is ordinary talk ("2019, 2020, one of them", "One 10000000 lottery")."""
+    eight digits or more. Digits in the run count too, beside two words or more: with one
+    word they are ordinary talk ("2019, 2020, one of them", "Squats 10 12 15 20 three times"),
+    and so is a list of two-digit numbers ("10, 12, 15"). A full number written in digits is
+    left to `_PHONES` ("98765 43210 one time")."""
     for run in _NUMBER_RUN.finditer(plain):
         tokens = [m[0].casefold() for m in _NUMBER_TOKENS.finditer(run[0])]
         groups = [t for t in tokens if t.isdigit()]
         words = [t for t in tokens if not t.isdigit()]
         written = sum(map(len, groups))
-        spoken = sum({"dou": 2, "tri": 3}.get(w[:3], 1) for w in words)
+        spoken = sum(map(_spoken, words))
         if not words or written + spoken < _MIN_PHONE_DIGITS:
             continue
         if spoken < _MIN_PHONE_DIGITS and any(p.search(run[0]) for p in _PHONES):
             continue
-        if groups and all(w in _ENGLISH_TOO for w in words):
-            continue
-        if len(words) == 1 and any(_YEAR.fullmatch(g) or len(g) > 5 for g in groups):
+        if groups and spoken < _MIN_PHONE_DIGITS and (
+            len(words) < 2
+            or all(w in _ENGLISH_TOO for w in words)
+            or _LIST_OF_TENS.search(run[0])
+        ):
             continue
         yield run.span()
+
+
+_WORD_DIGITS = {
+    word: digit
+    for digit, words in enumerate(
+        ["zero o oh shunya sunya", "one ek", "two do", "three teen tin", "four char chaar",
+         "five panch paanch", "six che chhe cheh chheh", "seven saat sat", "eight aath",
+         "nine nau"]
+    )
+    for word in words.split()
+}
+
+
+def phone_digits(text: str) -> str:
+    """A phone number written in words as its digits: "nau aath" is "98". Anything else, as
+    it is. On the never-share list, the words would withhold everyday talk (C5)."""
+    plain = _ascii_digits(text).translate(_DASHES)
+    if not any(c.isalpha() for c in plain) or not _NUMBER_RUN.fullmatch(plain):
+        return text
+    digits = ""
+    for m in _NUMBER_TOKENS.finditer(plain):
+        last = re.split(r"[\s-]+", m[0])[-1].casefold()
+        digits += str(_WORD_DIGITS.get(last, last)) * _spoken(m[0])
+    return digits
 
 # Emails with " at " for "@" (C3). The local part must not be an everyday word, and the
 # host must be a mail provider or hold a spelled-out "dot".
