@@ -359,7 +359,7 @@ async def test_anything_but_a_name_is_refused_as_a_first_name(
     [
         ("Asha", "Asha"), ("  asha ", "asha"), ("Asha   Kulkarni", "Asha Kulkarni"),
         ("Asha Kulkarni", "Asha Kulkarni"), ("Qwerty", "Qwerty"),
-        ("Imran", "Imran"), ("Withers", "Withers"),
+        ("Asha \U0001f338", "Asha \U0001f338"), ("Imran", "Imran"), ("Withers", "Withers"),
     ],
 )
 async def test_a_first_name_is_saved_as_typed(
