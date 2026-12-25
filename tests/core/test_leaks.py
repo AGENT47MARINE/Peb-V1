@@ -230,3 +230,50 @@ def test_an_emoji_with_a_variation_selector_is_no_word():
     assert [w.norm for w in _words("Rose \u2764\ufe0f Garden 1\ufe0f\u20e3")] == [
         "rose", "garden", "1",
     ]
+
+
+# --- a listed phone number said in words, or partly (D5) ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nine eight seven six five four three two one zero",
+        "nine eight seven six and then five, four, three, two, one, zero",
+        "nine eight seven! six five four! three two one zero",
+        "98765 then four three two one zero",
+        "nau aath saat, phir chhe paanch chaar",
+        "It ends in five four three two one zero",
+        "987654 is how it starts",
+        "nine eight seven do six five four",
+        "98765 and 43210",
+    ],
+)
+@pytest.mark.parametrize("listed", ["9876543210", "+91 98765 43210", "98765-43210",
+                                    "nine eight seven six five four three two one zero"])
+def test_a_phone_number_in_words_leaks(text, listed):
+    assert leaks(text, [listed])
+    assert mask_never_share(text, [listed], None) is None
+
+
+def test_a_doubled_digit_leaks():
+    assert leaks("triple nine, eight seven six", ["9998765432"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "saat baje milte hain?",
+        "paanch minute mein aati hoon",
+        "Give me three two minute breaks",
+        "five, four, three, two, one, go!",
+        "nine to six at work, then four or five coffees",
+        "Two friends, one car, 2019 and 43 momos",
+    ],
+)
+def test_everyday_numbers_leak_no_phone_number(text):
+    assert not leaks(text, ["9876543210"])
+
+
+def test_only_a_phone_number_is_compared_by_its_digits():
+    assert not leaks("one two three four five six", ["Flat 123456, Hill View", "123456"])

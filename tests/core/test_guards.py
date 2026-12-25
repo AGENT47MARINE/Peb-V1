@@ -398,6 +398,7 @@ def test_counting_up_is_no_phone_number(text):
         "seven one two three four five six seven eight nine",
         "nine eight seven six five four three two one zero",
         "9 1 2 3 4 5 6 7 8 0",
+        "triple nine 8765432",
     ],
 )
 def test_a_number_that_holds_a_count_is_still_a_phone_number(text):

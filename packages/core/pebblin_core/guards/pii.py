@@ -292,7 +292,7 @@ def _spoken_phones(plain: str):
         if spoken < _MIN_PHONE_DIGITS and any(p.search(run[0]) for p in _PHONES):
             continue
         if groups and spoken < _MIN_PHONE_DIGITS and (
-            len(words) < 2
+            sum(1 if _spoken(w) == 1 else 2 for w in words) < 2  # "triple nine 8765432"
             or all(w in _ENGLISH_TOO for w in words)
             or _LIST_OF_TENS.search(run[0])
         ):
@@ -319,17 +319,31 @@ def _counts_up(run: str) -> bool:
     return digits[:2] == [1, 2] and all(b in (a + 1, 1) for a, b in zip(digits, digits[1:]))
 
 
+def _token_digits(token: str) -> str:
+    """The digits of one number token: "9" of "nine", "77" of "double seven"."""
+    last = re.split(r"[\s-]+", token)[-1].casefold()
+    return str(_WORD_DIGITS.get(last, last)) * _spoken(token)
+
+
+def said_digits(text: str) -> list[str]:
+    """All digits of `text` in a row, written or in words, whatever stands between them. Twice:
+    with the words that are likelier something else ("do", "oh"), and without (D5)."""
+    plain = _ascii_digits(text).translate(_DASHES)
+    tokens = [m[0] for m in _NUMBER_TOKENS.finditer(plain)]
+    return [
+        "".join(map(_token_digits, tokens)),
+        "".join(_token_digits(t) for t in tokens if t.casefold() not in _ENGLISH_TOO),
+    ]
+
+
 def phone_digits(text: str) -> str:
     """A phone number written in words as its digits: "nau aath" is "98". Anything else, as
     it is. On the never-share list, the words would withhold everyday talk (C5)."""
     plain = _ascii_digits(text).translate(_DASHES)
     if not any(c.isalpha() for c in plain) or not _NUMBER_RUN.fullmatch(plain):
         return text
-    digits = ""
-    for m in _NUMBER_TOKENS.finditer(plain):
-        last = re.split(r"[\s-]+", m[0])[-1].casefold()
-        digits += str(_WORD_DIGITS.get(last, last)) * _spoken(m[0])
-    return digits
+    return "".join(_token_digits(m[0]) for m in _NUMBER_TOKENS.finditer(plain))
+
 
 # Emails with " at " for "@" (C3). The local part must not be an everyday word, and the
 # host must be a mail provider or hold a spelled-out "dot".
