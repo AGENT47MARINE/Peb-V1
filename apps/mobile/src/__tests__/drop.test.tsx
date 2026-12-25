@@ -186,10 +186,12 @@ test('an onboarding refusal does not send a finished user into onboarding', asyn
     'GET /drop': dropOf({ items: [plainItem()] }),
     'POST /drop/8': [409, { detail: 'AI dates are turned off' }],
   });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await start('/drop');
   await fireEvent.press(await screen.findByText('Like'));
-  expect(await screen.findByText('AI dates are turned off')).toBeTruthy();
+  await waitFor(() => expect(alert).toHaveBeenCalledWith('AI dates are turned off'));
   expect(screen).toHavePathname('/drop');
+  alert.mockRestore();
 });
 
 describe('report and block on profile cards', () => {
@@ -348,6 +350,20 @@ describe('full date', () => {
 });
 
 describe('likes you', () => {
+  test('a refused action is said in an alert, wherever the list is scrolled to', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    serve({
+      'GET /likes-you': [200, { items: [card()] }],
+      'POST /likes-you/3': [410, { detail: 'They are no longer here' }],
+    });
+    await start('/likes');
+    await fireEvent.press(await screen.findByText('Pass'));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('They are no longer here'));
+    await press('Pass'); // the same refusal again is said again
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(2));
+    alert.mockRestore();
+  });
+
   test('shows plain cards, badged, and likes a person by their id', async () => {
     let items = [card({ is_synthetic: true })];
     serve({

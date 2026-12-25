@@ -1,5 +1,6 @@
 /** A server list shown on a tab: loaded again while in front, and after each action. */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert } from 'react-native';
 
 import { failureOf, useSubmit } from '../onboarding/submit';
 import { usePoll } from '../realtime/foreground';
@@ -17,6 +18,11 @@ export function useRemote<T>(
   // Only the latest request is shown: a slow one sent before an action is dropped.
   const latest = useRef(0);
   const { busy, failure, submit } = useSubmit();
+
+  // The card acted on may be far down the list, so a refusal is not written at the top.
+  useEffect(() => {
+    if (failure) Alert.alert(failure.message);
+  }, [failure]);
 
   const reload = useCallback(() => {
     const asked = ++latest.current;
@@ -40,5 +46,5 @@ export function useRemote<T>(
       }
     });
 
-  return { data, problem, reload, act, busy, failure };
+  return { data, problem, reload, act, busy };
 }
