@@ -119,14 +119,13 @@ test('consents are all chosen before they are sent', async () => {
   expect(consentStore.getState()).toMatchObject({ userId: 1, photo_analysis: false });
 });
 
-async function fillBasics() {
+async function fillBasics(over: Record<string, string> = {}) {
   await type('First name', 'Asha');
   await type('Date of birth (YYYY-MM-DD)', '1999-04-02');
   await fireEvent.press(screen.getByTestId('gender-woman'));
   await fireEvent.press(screen.getByTestId('interested-man'));
-  await type('Youngest age', '24');
-  await type('Oldest age', '32');
-  await type('Maximum distance (km)', '15');
+  const numbers = { 'Youngest age': '24', 'Oldest age': '32', 'Maximum distance (km)': '15' };
+  for (const [label, value] of Object.entries({ ...numbers, ...over })) await type(label, value);
   await press('Continue');
 }
 
@@ -150,6 +149,28 @@ test('basics sends birth_date and toasts what was removed', async () => {
     age_max: 32,
     max_km: 15,
   });
+});
+
+const AGE = 'must be a whole number from 18 to 99';
+test.each([
+  ['Youngest age', '17', `Youngest age ${AGE}`],
+  ['Youngest age', '2.', `Youngest age ${AGE}`],
+  ['Oldest age', '0', `Oldest age ${AGE}`],
+  ['Youngest age', '33', "Youngest age can't be above the oldest age"],
+  ['Maximum distance (km)', '0', 'Maximum distance must be a whole number from 1 to 100 km'],
+  ['Maximum distance (km)', '101', 'Maximum distance must be a whole number from 1 to 100 km'],
+])('basics: %s of %s is refused on the phone', async (label, value, message) => {
+  await start('/basics');
+  await fillBasics({ [label]: value });
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(requests()).toEqual([]);
+});
+
+test('basics at the very ends of each range are sent', async () => {
+  serve({ 'PUT /me/basics': [422, { detail: [] }] });
+  await start('/basics');
+  await fillBasics({ 'Youngest age': '18', 'Oldest age': '99', 'Maximum distance (km)': '100' });
+  expect(await screen.findByText('Please check your answers')).toBeTruthy();
 });
 
 test('a 409 routes to the first unfinished step', async () => {
