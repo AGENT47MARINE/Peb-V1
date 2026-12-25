@@ -1,10 +1,11 @@
-import { router } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Text } from 'react-native';
 
 import { api } from '../../src/api/client';
 import type { components } from '../../src/api/schema';
 import { DateCardView } from '../../src/components/DateCardView';
+import { InterestTags } from '../../src/components/InterestTags';
 import { consentStore } from '../../src/onboarding/store';
 import { unwrap, useSubmit } from '../../src/onboarding/submit';
 import { Choices, ErrorText, Heading, Page } from '../../src/onboarding/ui';
@@ -21,6 +22,13 @@ export default function Profile() {
   const [me, setMe] = useState<Me>();
   const [offline, setOffline] = useState(false);
   const [showCard, setShowCard] = useState(false);
+  const [showTags, setShowTags] = useState(false);
+  const { tags } = useLocalSearchParams<{ tags?: string }>(); // from "Your photo tags are ready"
+  useEffect(() => {
+    if (!tags) return;
+    setShowTags(true);
+    router.setParams({ tags: undefined }); // so the next visit is heard too
+  }, [tags]);
   const { busy, failure, submit } = useSubmit();
 
   const load = useCallback(() => {
@@ -79,6 +87,13 @@ export default function Profile() {
       <Heading>Photo analysis</Heading>
       <Text>Suggests interest tags from photos of things you love.</Text>
       <Choices testID="photo" options={SWITCH} selected={[me.photo_analysis ? 'on' : 'off']} onPress={setPhoto} />
+      {me.photo_analysis && (
+        <Button
+          title={showTags ? 'Hide your interest tags' : 'View your interest tags'}
+          onPress={() => setShowTags(!showTags)}
+        />
+      )}
+      {me.photo_analysis && showTags && <InterestTags />}
       <Heading>AI dates</Heading>
       <Choices
         testID="mode"

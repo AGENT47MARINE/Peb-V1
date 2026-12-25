@@ -23,7 +23,7 @@ const EVENTS: Record<string, [text: string, to?: To]> = {
   premiere_ready: ['Your premiere is ready', premiere],
   watch_invite: ["You're invited to watch together", premiere],
   watch_missed: ['You missed an invite to watch together', premiere],
-  tags_ready: ['Your photo tags are ready', tab('/profile')],
+  tags_ready: ['Your photo tags are ready', tab({ pathname: '/profile', params: { tags: 'show' } })],
 };
 
 export default function ActivityFeed() {

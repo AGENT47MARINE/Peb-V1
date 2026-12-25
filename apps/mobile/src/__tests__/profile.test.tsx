@@ -4,6 +4,7 @@ import { Alert, type AlertButton } from 'react-native';
 
 import { authStore } from '../auth/store';
 import { consentStore } from '../onboarding/store';
+import { feedStore } from '../realtime/feed';
 import { bodyOf, me, requests, serve, useFakeServer } from './support/server';
 
 jest.mock('expo-secure-store', () => ({
@@ -153,6 +154,40 @@ test('the date card is shown on request, and its style notes can be deleted', as
   expect(screen.getByText('None yet.')).toBeTruthy();
   expect(requests()).not.toContain('POST /me/date-card/build');
   expect(screen.queryByText('Confirm')).toBeNull();
+});
+
+test('the interest tags are shown on request, and at once from the activity feed', async () => {
+  account();
+  serve({
+    'GET /me/tags': [200, [{ id: 1, tag_id: 'hiking', label: 'Hiking', status: 'accepted' }]],
+    'GET /taxonomy': [200, []],
+  });
+  await open();
+  expect(requests()).not.toContain('GET /me/tags');
+  await fireEvent.press(screen.getByText('View your interest tags'));
+  expect(await screen.findByText('Hiking')).toBeTruthy();
+  await fireEvent.press(screen.getByText('Hide your interest tags'));
+  expect(screen.queryByText('Hiking')).toBeNull();
+
+  await act(async () => router.navigate('/activity'));
+  await act(async () =>
+    feedStore.setState({ events: [{ id: 1, kind: 'tags_ready', payload: {}, created_at: 'x' }] }),
+  );
+  // Twice: the second time, the profile is already there with its tags hidden.
+  for (let visit = 0; visit < 2; visit++) {
+    await fireEvent.press(screen.getByText('Your photo tags are ready'));
+    await waitFor(() => expect(screen).toHavePathname('/profile'));
+    expect(await screen.findByText('Hiking')).toBeTruthy();
+    await fireEvent.press(screen.getByText('Hide your interest tags'));
+    expect(screen.queryByText('Hiking')).toBeNull();
+    await act(async () => router.navigate('/activity'));
+  }
+});
+
+test('with photo analysis off there are no tags to view', async () => {
+  account({ photo_analysis: false });
+  await open();
+  expect(screen.queryByText('View your interest tags')).toBeNull();
 });
 
 const dateCard = (style_notes: string[] = []) => ({
