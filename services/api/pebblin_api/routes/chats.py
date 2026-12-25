@@ -239,7 +239,7 @@ async def post_message(
         if result.rejected:
             raise EntryRejected("body", _REJECTIONS[result.rejected])
         if result.removed and not any(c.isalnum() for c in result.clean):
-            raise EntryRejected("body", ". ".join(removal_notice(result.removed)))
+            raise EntryRejected("body", ". ".join(removal_notice(result.removed, refused=True)))
         text, removed = result.clean, result.removed
     async with connection(request) as conn:
         try:

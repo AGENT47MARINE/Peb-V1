@@ -42,7 +42,27 @@ _RIGHT_AFTER = re.compile(
     rf"""\b(?:{_I_AM}(?: (?:currently|now))?|call me)[\s,:"'-]*$""", re.IGNORECASE
 )
 # Dots that do not end a sentence: titles, "St." and initials.
-ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+_ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
+
+# Where a sentence may end, with any closing quote, bracket or line break: "…", ";" and the
+# Hindi danda too. A single full stop needs a space or the end after it, so "M.G. Road" and
+# "b.co" hold none.
+_SENTENCE_END = re.compile(r"""(?:[!?\n…;।]|\.{2,}|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
+
+# A capital that ends its clause is no initial: "plan B. Call me", not "M. G. Road".
+_LONE_CAPITAL = re.compile(r"(?<=[a-z] )[A-Z]\.(?!\s?[A-Z]\.)")
+
+
+def sentence_ends(text: str, spans: list[tuple[int, int]]) -> list[int]:
+    """Where each sentence of `text` ends. A mark inside one of `spans` ends none, nor does
+    the stop of a title or an initial ("St. Mark's")."""
+    short = {m.end() - 1 for m in _ABBREVIATION.finditer(text)}
+    short -= {m.end() - 1 for m in _LONE_CAPITAL.finditer(text)}
+    return [
+        m.end()
+        for m in _SENTENCE_END.finditer(text)
+        if m.start() not in short and not any(a <= m.start() < b for a, b in spans)
+    ]
 
 
 def _words_after(pattern: re.Pattern, before: str):
@@ -56,7 +76,7 @@ def _words_after(pattern: re.Pattern, before: str):
 def _is_self_ref(text: str, start: int) -> bool:
     """True when the words before the span say that it is about the writer."""
     before = text[:start].replace("’", "'")  # phones type a curly apostrophe
-    before = ABBREVIATION.sub(lambda m: m[0][:-1], before)
+    before = _ABBREVIATION.sub(lambda m: m[0][:-1], before)
     if _RIGHT_AFTER.search(before):
         return True
     if any(len(b.split()) < 4 for b in _words_after(_WINDOW_PHRASES, before)):
@@ -165,9 +185,10 @@ _MAIL_HOSTS = (
 _MAIL_TLDS = r"(?:com|in|net|org|co|uk|me|io|edu|ac)"
 _UPI = r"(?:ok\w+|ybl|paytm|upi|apl|ibl|axl)"
 _TLDS = "com|in|me|io|co|org|net|app|ly|gg|ee"
-# Between two groups of a phone number: a space, dot or dash, and brackets around a group:
-# "98765 - 43210", "[98765] 43210". Matched on text whose dashes are all "-" (A3).
-_GAP = r"[)\]]?(?:\s?-\s?|[\s.])?[(\[]?"
+# Between two groups of a phone number: up to three spaces, dashes, slashes or zero-width
+# spaces, or dots, and brackets around a group: "98765 - 43210", "[98765] 43210". Not ". ",
+# which ends a sentence. Matched on text whose dashes are all "-" (A3).
+_GAP = r"[)\]]?(?:[\s/\u200b-]{1,3}|\.{1,3})?[(\[]?"
 # A bracket that opens the number belongs to it only when it closes after the first group.
 _OPEN = r"(?:[(\[](?=\+?\d+[)\]]))?"
 # 91, 0091, 091 or 0 before an Indian mobile number.
@@ -177,6 +198,30 @@ _PHONE_PREFIX = rf"(?:(?:\+|00|0)?91{_GAP}|0)?"
 def _last_group(digits: int) -> str:
     """The number's last group, with the bracket that closes it: "98765 (43210)"."""
     return rf"\d{{{digits}}}(?!\d)(?:(?<=[(\[]\d{{{digits}}})[)\]])?"
+
+
+# A bare pair of numbers with a dash or slash between is a range, not a phone number, when both are
+# round or a word for money or a count is beside it: "60000 - 75000", "65500-72500 steps".
+_PAIR = re.compile(r"\d{5}\s?[-/]\s?\d{5}")
+_ROUND = re.compile(r"\d{2}000\s?[-/]\s?\d{2}000")
+_MONEY_BEFORE = re.compile(
+    r"(?:\b(?:budget|salary|rs|inr)\b\.?|₹)(?:\s+(?:is|of|was))?[\s:]*$", re.IGNORECASE
+)
+_COUNT_AFTER = re.compile(
+    r"\s*(?:₹|(?:budget|salary|rs|inr|lakhs?|k|people|steps|km)\b)", re.IGNORECASE
+)
+
+
+def _is_range(plain: str, start: int, end: int) -> bool:
+    pair = plain[start:end]
+    return bool(
+        _PAIR.fullmatch(pair)
+        and (
+            _ROUND.fullmatch(pair)
+            or _MONEY_BEFORE.search(plain[max(0, start - 20) : start])
+            or _COUNT_AFTER.match(plain, end)
+        )
+    )
 
 
 _DASHES = str.maketrans(
@@ -203,45 +248,79 @@ _PHONES = [
     re.compile(rf"(?<!\d){_OPEN}{_PHONE_PREFIX}[6-9]\d{{2}}{_GAP}\d{{3}}{_GAP}{_last_group(4)}"),
     re.compile(rf"{_OPEN}\+[1-9](?:{_GAP}\d){{7,14}}(?!\d)"),
     # Eight or more single digits: "9 8 7 6 5 4 3 2 1 0" (A3).
-    re.compile(r"(?<!\d)\d(?:[\s.,-]{1,3}\d){7,}(?!\d)"),
+    re.compile(r"(?<!\d)\d(?:[\s.,/\u200b-]{1,3}\d){7,}(?!\d)"),
 ]
 
 # A phone number in words, or in words and digits (A3).
 _DIGIT_WORD = (
     r"(?:zero|oh?|one|two|three|four|five|six|seven|eight|nine"
-    r"|shunya|ek|do|teen|chaa?r|paa?nch|chh?eh?|saat|aath|nau)"
+    r"|sh?unya|ek|do|teen|tin|chaa?r|paa?nch|chh?eh?|saa?t|aath|nau)"
 )
 _NUMBER_TOKEN = rf"(?:(?:double|triple)[\s-]+(?:{_DIGIT_WORD}|\d)|{_DIGIT_WORD}|\d+)\b"
+# Between two of them: "nine, eight", "nine... eight", "six and five".
+_NUMBER_GAP = r"(?:(?:\.{3}|…)\s?|[\s.,/\u200b-]{1,3})(?:and\s+)?"
 _NUMBER_RUN = re.compile(
-    rf"(?<!\w){_NUMBER_TOKEN}(?:[\s.,-]{{1,3}}{_NUMBER_TOKEN})+", re.IGNORECASE
+    rf"(?<!\w){_NUMBER_TOKEN}(?:{_NUMBER_GAP}{_NUMBER_TOKEN})+", re.IGNORECASE
 )
 _NUMBER_TOKENS = re.compile(rf"(?<!\w){_NUMBER_TOKEN}", re.IGNORECASE)
-_ENGLISH_TOO = frozenset({"o", "oh", "do", "teen", "char", "che"})
+_ENGLISH_TOO = frozenset({"o", "oh", "do", "teen", "tin", "char", "che", "sat"})
 """Digit words that beside digits are likelier to be something else: "I do 2019 2020"."""
-_YEAR = re.compile(r"(?:19|20)\d\d")
+_LIST_OF_TENS = re.compile(r"(?<!\d)\d\d\s*,\s*\d\d(?!\d)")
 _MIN_PHONE_DIGITS = 8
+
+
+def _spoken(token: str) -> int:
+    """How many digits a word stands for: "double seven" for two."""
+    return {"dou": 2, "tri": 3}.get(token[:3].casefold(), 1)
 
 
 def _spoken_phones(plain: str):
     """(start, end) of each run of digit words, "double" and "triple" counted, that makes
-    eight digits or more. Digits in the run count too, but a full number written in digits
-    is left to `_PHONES` ("98765 43210 one time"), and one word beside a year or a long
-    number is ordinary talk ("2019, 2020, one of them", "One 10000000 lottery")."""
+    eight digits or more. Digits in the run count too, beside two words or more: with one
+    word they are ordinary talk ("2019, 2020, one of them", "Squats 10 12 15 20 three times"),
+    and so is a list of two-digit numbers ("10, 12, 15"). A full number written in digits is
+    left to `_PHONES` ("98765 43210 one time")."""
     for run in _NUMBER_RUN.finditer(plain):
         tokens = [m[0].casefold() for m in _NUMBER_TOKENS.finditer(run[0])]
         groups = [t for t in tokens if t.isdigit()]
         words = [t for t in tokens if not t.isdigit()]
         written = sum(map(len, groups))
-        spoken = sum({"dou": 2, "tri": 3}.get(w[:3], 1) for w in words)
+        spoken = sum(map(_spoken, words))
         if not words or written + spoken < _MIN_PHONE_DIGITS:
             continue
         if spoken < _MIN_PHONE_DIGITS and any(p.search(run[0]) for p in _PHONES):
             continue
-        if groups and all(w in _ENGLISH_TOO for w in words):
-            continue
-        if len(words) == 1 and any(_YEAR.fullmatch(g) or len(g) > 5 for g in groups):
+        if groups and spoken < _MIN_PHONE_DIGITS and (
+            len(words) < 2
+            or all(w in _ENGLISH_TOO for w in words)
+            or _LIST_OF_TENS.search(run[0])
+        ):
             continue
         yield run.span()
+
+
+_WORD_DIGITS = {
+    word: digit
+    for digit, words in enumerate(
+        ["zero o oh shunya sunya", "one ek", "two do", "three teen tin", "four char chaar",
+         "five panch paanch", "six che chhe cheh chheh", "seven saat sat", "eight aath",
+         "nine nau"]
+    )
+    for word in words.split()
+}
+
+
+def phone_digits(text: str) -> str:
+    """A phone number written in words as its digits: "nau aath" is "98". Anything else, as
+    it is. On the never-share list, the words would withhold everyday talk (C5)."""
+    plain = _ascii_digits(text).translate(_DASHES)
+    if not any(c.isalpha() for c in plain) or not _NUMBER_RUN.fullmatch(plain):
+        return text
+    digits = ""
+    for m in _NUMBER_TOKENS.finditer(plain):
+        last = re.split(r"[\s-]+", m[0])[-1].casefold()
+        digits += str(_WORD_DIGITS.get(last, last)) * _spoken(m[0])
+    return digits
 
 # Emails with " at " for "@" (C3). The local part must not be an everyday word, and the
 # host must be a mail provider or hold a spelled-out "dot".
@@ -348,7 +427,12 @@ class RegexPiiDetector:
             if not (kind == "url" and _PROVIDER_SITE.fullmatch(m[0]))
         ]
         dashed = plain.translate(_DASHES)
-        spans += [_span(text, "phone", *m.span()) for p in _PHONES for m in p.finditer(dashed)]
+        spans += [
+            _span(text, "phone", *m.span())
+            for p in _PHONES
+            for m in p.finditer(dashed)
+            if not _is_range(dashed, *m.span())
+        ]
         spans += [_span(text, "phone", *where) for where in _spoken_phones(dashed)]
         spans += [_span(text, "email", *where) for where in _spelled_emails(plain)]
         spans += [_span(text, "handle", *where) for where in _handles_after_platforms(plain)]
@@ -368,30 +452,38 @@ _GLINER_KINDS: dict[str, PiiKind] = {
 }
 
 
-# What says that a street named next is where the writer lives (A2). One word may come
-# between when "on", "at" or "in" follows it: "I stay in a flat on X", "I live in Bandra, on X".
-_SELF_ADDRESS = re.compile(
-    r"\b(?:(?:i|we)(?:'m|\s+am|'re|\s+are)?\s+(?:live|living|stay|staying)\s+(?:at|on|in)"
-    r"|my\s+address(?:\s+is|'s)?|my\s+(?:flat|house|home)(?:\s+is|'s)?\s+(?:at|on|in)"
-    r"|(?:come|deliver)\s+to)"
-    r"(?:\s+(?:an?\s+|the\s+)?\w+,?\s+(?:at|on|in))?(?:\s+(?:the|a))?[\s:,-]*$",
+# Who and where, in one clause: the writer lives there (A2, C3).
+_WRITER = re.compile(r"\b(?:i|we|my|our|mer[aie]|hamara|main|hum)\b", re.IGNORECASE)
+# Not "I live for sunsets", nor "my happy place", which are no homes.
+_LIVES = re.compile(
+    r"\b(?:live(?!\s+for\b)|lived|living|stay|stayed|staying|flat|apartment|building|house|home"
+    r"|address|ghar|reht[aie]|(?:my|our|mer[aie])\s+place)\b",
     re.IGNORECASE,
 )
-# "mera ghar Carter Road mein hai": the word for "in" or "on" comes after the street.
-_MERA_GHAR = re.compile(r"\bmera\s+ghar(?:\s+\w+){0,2}[\s:,-]*$", re.IGNORECASE)
-_MEIN_PE = re.compile(r"\s*(?:mein|main|me|pe|par)\b", re.IGNORECASE)
+# "I live in Mumbai and love walks on X": the cue is about the city, and is spent on it.
+_IN_A_CITY = re.compile(
+    rf"\b(?:live|living|stay|staying)\s+in\s+(?:{_PLACE})(?=\s*,?\s*(?:and|but|so|where)\b)",
+    re.IGNORECASE,
+)
+_COME_TO = re.compile(r"\b(?:come|deliver)\s+to(?:\s+(?:the|a))?\s*$", re.IGNORECASE)
+# Digits that number a street or measure it, not a house: "5th Avenue", "100 Feet Road".
+_STREET_NUMBER = re.compile(r"\b\d+\s*(?:st|nd|rd|th|feet|foot|ft)\b", re.IGNORECASE)
 
 
 def _is_address(text: str, start: int, end: int) -> bool:
     """Whether a street the model found is somebody's address: it holds a house number or
-    PIN code, or the words around it say that the writer lives there. "Sunset at Carter
-    Road" names a public place (A2)."""
-    if any(c.isdigit() for c in text[start:end]):
+    PIN code, or its sentence says that the writer lives there. "Sunset at Carter Road"
+    names a public place (A2), and a city alone is no address."""
+    street = text[start:end]
+    if any(c.isdigit() for c in _STREET_NUMBER.sub("", street)):
         return True
-    before = text[:start].replace("’", "'")
-    return bool(
-        _SELF_ADDRESS.search(before) or _MERA_GHAR.search(before) and _MEIN_PE.match(text, end)
-    )
+    if street.strip().casefold() in PLACES:
+        return False
+    ends = sentence_ends(text, [(start, end)])
+    before = text[max((e for e in ends if e <= start), default=0) : start]
+    after = text[end : min((e for e in ends if e >= end), default=len(text))]
+    clause = _IN_A_CITY.sub("", f"{before} , {after}".replace("’", "'"))
+    return bool(_COME_TO.search(before) or _WRITER.search(clause) and _LIVES.search(clause))
 
 
 def _load_analyzer():

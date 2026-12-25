@@ -352,7 +352,7 @@ async def test_message_to_persona_removes_contact_details(client, db, token, per
     assert response.status_code == 201
     assert response.json()["body"] == "Chai soon?"
     assert response.json()["removed_notice"] == [
-        "We removed your phone number from what your agent knows"
+        "We removed the sentence with your phone number from what your agent knows"
     ]
     assert await all_(db, "SELECT body FROM messages") == [("Chai soon?",)]
 

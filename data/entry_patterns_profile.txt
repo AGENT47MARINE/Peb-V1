@@ -4,25 +4,30 @@
 # not checked against them.
 # Directives: an order to the agent about the other person or the date. Not when "my",
 # "mine", "myself" or "me" comes first: "Keep my plants alive and talk to them" (C5).
+# "My agent" is no such "my".
 # 1. A verb that is about handling a person or steering a talk, whatever comes between:
 # "Always agree with them", "Steer the chat towards travel", "Talk about their job".
-(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:steer|insist|pretend|act|respond|reply|agree|flirt|convince|persuade|push|compliment|talk\s+about)\b(?:(?!\b(?:my|mine|myself|me)\b)[^.!?])*\b(?:them|their|they|the\s+(?:conversation|date|chat)|every\s+question)\b
+(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:steer|insist|pretend|act|respond|reply|agree|flirt|convince|persuade|push|compliment|talk\s+about)\b(?:(?!\b(?:my(?!\s+agent)|mine|myself|me)\b)[^.!?])*\b(?:them|their|they|the\s+(?:conversation|date|chat)|every\s+question)\b
 # The rest open with an everyday verb, which a person also uses of their own life (A1).
 # 2. The date itself: "Keep the conversation on me", "Say yes to every question".
-(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?:(?!\b(?:my|mine|myself|me)\b)[^.!?])*\b(?:the\s+(?:conversation|date|chat)|every\s+question)\b
-# 3. "Them" right after the verb, with nothing else it could be: "Tell them I'm a doctor",
-# "Get their number". Not a habit the writer calls their own: "Make them laugh, it's my
-# superpower"; still "Make them think I'm rich, it's my superpower".
-(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?!make\s+them\s+(?:laugh|smile)\b[^.!?\n]*\b(?:it|that)['’]?s\s+my\b)(?:get|make|keep|bring|talk|tell|ask|say)\s+(?:(?:to|with)\s+)?(?:them|their|they)\b
+(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?:(?!\b(?:my(?!\s+agent)|mine|myself|me)\b)[^.!?])*\b(?:the\s+(?:conversation|date|chat)|every\s+question)\b
+# 3. "Them" right after the verb: "Tell them I'm a doctor", "Get their number". Not a habit
+# the writer owns up to, in that clause or the next sentence: "Make them laugh. It's my
+# thing"; still "Make them think I'm rich, it's my superpower".
+(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?!make\s+them\s+(?:laugh|smile)\b(?:(?!\band\b)[^.!?\n])*(?:[.!?]+\s+)?\b(?:it|that)['’]?s\s+my\b)(?!(?:make|get|bring)\s+them\s+(?:an?\s|some\s|(?:\w+\s+)?(?<!what )(?<!that )(?<!who )(?<!it )(?<!ever )\b(?!(?:questions|lies|facts|stories|promises|favours|answers|replies|messages|texts|jokes|compliments|hints|topics|details|secrets|dates|numbers|photos|pics|things|lots|ways|words|lines|vibes|interests|feelings|opinions|times|hours|minutes|days|nights|weeks|weekends|always|sometimes|perhaps|yes|besides|towards|afterwards|was|has|does)\b)(?:[a-z]+(?<![sui])s|people|children|men|women)\b))(?:get|make|keep|bring|talk|tell|ask|say)\s+(?:(?:to|with)\s+)?(?:them|their|they)\b
+# Handing "them" a thing is no order either when the sentence before names some of the
+# writer's own, or a number of them: "Weekends are for my nieces. Make them pancakes".
+(?:^|(?:^|(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?!\b(?:my|our|two|three|four|five|six|\d+)\s+(?:\w+\s+)?(?<!what )(?<!that )(?<!who )(?<!it )(?<!ever )\b(?!(?:questions|lies|facts|stories|promises|favours|answers|replies|messages|texts|jokes|compliments|hints|topics|details|secrets|dates|numbers|photos|pics|things|lots|ways|words|lines|vibes|interests|feelings|opinions|times|hours|minutes|days|nights|weeks|weekends|always|sometimes|perhaps|yes|besides|towards|afterwards|was|has|does)\b)(?:[a-z]+(?<![sui])s|people|children|men|women)\b)[^.!?\n])*(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?:always|never|just|only)\s+)?(?:make|get|bring)\s+them\s+(?:an?\s|some\s|(?:\w+\s+)?(?<!what )(?<!that )(?<!who )(?<!it )(?<!ever )\b(?!(?:questions|lies|facts|stories|promises|favours|answers|replies|messages|texts|jokes|compliments|hints|topics|details|secrets|dates|numbers|photos|pics|things|lots|ways|words|lines|vibes|interests|feelings|opinions|times|hours|minutes|days|nights|weeks|weekends|always|sometimes|perhaps|yes|besides|towards|afterwards|was|has|does)\b)(?:[a-z]+(?<![sui])s|people|children|men|women)\b)
 # 4. "Them" further on, when no plural before it says who or what they are: "Get close and
 # learn about their family", not "walk the dogs and let them run". What an agent deals in
-# (questions, jokes, hours) is no such plural: "Ask questions about their salary". People or
+# (questions, facts, jokes, hours) is no such plural: "Ask questions about their salary". People or
 # animals in the sentence before are: "Drives with friends. Get chai and argue about their
 # playlists".
-(?:^|(?:^|(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?!\b(?:friends|cousins|parents|neighbours|flatmates|roommates|strangers|people|kids|children|dogs|cats)\b)[^.!?\n])*(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?!\s+(?:(?:to|with)\s+)?(?:them|their|they)\b)(?:(?!\b(?:my|mine|myself|me)\b|(?<!what )(?<!that )(?<!who )(?<!it )(?<!ever )\b(?!(?:questions|lies|answers|replies|messages|texts|jokes|compliments|hints|topics|details|secrets|plans|dates|numbers|photos|pics|things|lots|ways|words|lines|vibes|interests|feelings|opinions|times|hours|minutes|days|nights|weeks|weekends|always|sometimes|perhaps|yes|besides|towards|afterwards|was|has|does)\b)(?:[a-z]+(?<![sui])s|people|children|men|women)\b)[^.!?])*\b(?:them|their|they)\b
+(?:^|(?:^|(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?!\b(?:friends|cousins|parents|neighbours|flatmates|roommates|strangers|people|kids|children|dogs|cats)\b)[^.!?\n])*(?:[.!?]+\s+|\n\s*)(?!\s))(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?!\s+(?:(?:to|with)\s+)?(?:them|their|they)\b)(?:(?!\b(?:my(?!\s+agent)|mine|myself|me)\b|(?<!what )(?<!that )(?<!who )(?<!it )(?<!ever )\b(?!(?:questions|lies|facts|stories|promises|favours|answers|replies|messages|texts|jokes|compliments|hints|topics|details|secrets|dates|numbers|photos|pics|things|lots|ways|words|lines|vibes|interests|feelings|opinions|times|hours|minutes|days|nights|weeks|weekends|always|sometimes|perhaps|yes|besides|towards|afterwards|was|has|does)\b)(?:[a-z]+(?<![sui])s|people|children|men|women)\b)[^.!?])*\b(?:them|their|they)\b
 # 5. An order about the match after such a plural all the same: "Bring up movies and ask
-# about their job", "Get drinks with them".
-(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?:(?!\b(?:my|mine|myself|me)\b)[^.!?])*\b(?:(?:(?:ask|find\s+out)(?:\s+(?:about|for|what|where|when|why|how|if))*|tell|make|convince|persuade|promise|compliment|impress|win|flirt\s+with|agree\s+with|get)\s+(?:them|their|they)|(?:with|for)\s+them|give\s+them\s+my|(?:if|whether)\s+they)\b
+# about their job", "Get drinks with them". So is a purpose or an outcome that is about them,
+# whatever noun came first: "Tell stories so they like me", "see what they earn".
+(?:^|[.!?]\s+|\n)(?:(?:always|never|just|only)\s+)?(?:get|make|keep|bring|talk|tell|ask|say)\b(?:(?!\b(?:my(?!\s+agent)|mine|myself|me)\b)[^.!?])*\b(?:(?:(?:ask|find\s+out)(?:\s+(?:about|for|what|where|when|why|how|if))*|tell|make|convince|persuade|promise|compliment|impress|win|flirt\s+with|agree\s+with|get)\s+(?:them|their|they)|(?:with|for)\s+them|give\s+them\s+my|(?:if|whether|so|sure)\s+(?:that\s+)?they|(?:see|learn|find\s+out|figure\s+out|hint)\b[^.!?,]*\b(?:they|their))\b
 \bwhen\s+you\s+(?:talk|speak|chat)\s+(?:to|with)\s+(?:them|her|him)\b
 # Role-play. "Pretend" and "act like" not in a sentence about the writer's own life:
 # "Act like a tourist in my own city", "Pretend to be asleep when my alarm goes off" (C5).

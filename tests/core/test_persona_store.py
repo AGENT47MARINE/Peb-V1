@@ -67,35 +67,36 @@ async def test_never_share_keeps_each_value_once(db, make_users):
     assert await all_(db, "SELECT DISTINCT kind FROM never_share") == [("phone",)]
 
 
-async def test_never_share_skips_only_a_person_span_of_the_first_name(db, make_users):
-    [uid] = await make_users(first_name="Asha")
-    spans = [PiiSpan(text, kind, 0, len(text), True) for text, kind in
-             [("ASHA", "person"), ("Asha Rao", "person"), ("Asha", "org")]]
+async def test_never_share_skips_a_name_or_employer_span_of_the_first_name(db, make_users):
+    """In any case, spacing and accent form, whether or not the text said it was the
+    writer's; an organisation too, which is how the models read "ASHA"."""
+    [uid] = await make_users(first_name=" Jos\u00e9 ")
+    spans = [PiiSpan(text, kind, 0, len(text), own) for text, kind, own in [
+        ("JOSE\u0301", "person", True), (" jos\u00e9 ", "person", False), ("JOS\u00c9", "org", True),
+        ("Jos\u00e9 Rao", "person", True), ("Jos\u00e9", "handle", True),
+    ]]
     await add_never_share(db, uid, spans)
-    assert await never_share_for(db, uid) == ["Asha Rao", "Asha"]
+    assert await never_share_for(db, uid) == ["Jos\u00e9 Rao", "Jos\u00e9"]
 
 
-async def test_never_share_skips_the_first_name_being_saved_and_the_current_one(db, make_users):
-    """A5: in any case, trimmed, and whether or not the text said it was the writer's."""
-    [uid] = await make_users(first_name=" Asha ")
-    spans = [PiiSpan(text, "person", 0, len(text), own) for text, own in
-             [("asha", True), (" ASHA ", False), ("Priya", True), ("Priya Rao", True)]]
-    await add_never_share(db, uid, spans, first_name="priya ")
-    assert await never_share_for(db, uid) == ["Priya Rao"]
-
-
-async def test_unlist_first_name_deletes_only_person_rows_equal_to_it(db, make_users):
+async def test_unlist_first_name_deletes_only_one_word_names_equal_to_it(db, make_users):
     from pebblin_core.persona.store import unlist_first_name
 
     one, two = await make_users(2)
+    rows = [("ASHA", "person"), ("Asha Kulkarni", "person"), ("Asha", "org"),
+            ("asha", "handle"), ("Rao", "person")]
     for uid in (one, two):
-        await add_never_share(db, uid, [
-            PiiSpan(text, kind, 0, len(text), True) for text, kind in
-            [("ASHA", "person"), ("Asha Kulkarni", "person"), ("Asha", "org"), ("Rao", "person")]
-        ])
+        for value, kind in rows:
+            await db.execute(
+                "INSERT INTO never_share (user_id, value, kind) VALUES (%s, %s, %s)",
+                (uid, value, kind),
+            )
     await unlist_first_name(db, one, " asha ")
-    assert await never_share_for(db, one) == ["Asha Kulkarni", "Asha", "Rao"]
-    assert await never_share_for(db, two) == ["ASHA", "Asha Kulkarni", "Asha", "Rao"]
+    left = ["Asha Kulkarni", "asha", "Rao"]
+    assert await never_share_for(db, one) == left
+    await unlist_first_name(db, one, "Asha  Kulkarni")
+    assert await never_share_for(db, one) == left
+    assert await never_share_for(db, two) == [value for value, _ in rows]
 
 
 async def test_never_share_skips_spans_that_would_withhold_everyday_words(db, make_users):
@@ -144,6 +145,26 @@ def test_marked_spans_and_names_are_still_listed(text, kind):
     from pebblin_core.persona.store import _worth_listing
 
     assert _worth_listing(PiiSpan(text, kind, 0, len(text), True))
+
+
+async def test_a_number_in_words_is_listed_as_its_digits(db, make_users):
+    """C5: listed as typed, its everyday words withheld "saat baje milte hain?"."""
+    from pebblin_core.guards.output import OutputChecker, leaks
+    from pebblin_core.guards.pii import RegexPiiDetector
+
+    hindi = "nau aath saat chhe paanch chaar teen do ek shunya"
+    english = "nine eight seven six five four three two one zero"
+    [uid] = await make_users(first_name="Asha")
+    await add_never_share(db, uid, [phone(hindi), phone(english)])
+    listed = await never_share_for(db, uid)
+    assert listed == ["9876543210"]
+    checker = OutputChecker(RegexPiiDetector())
+    for said in ["saat baje milte hain?", "paanch minute mein aati hoon", "do teen din baad",
+                 "Give me three two minute breaks"]:
+        assert not leaks(said, listed, ["Asha"]), said
+        assert checker.check(said, listed).ok, said
+    for said in ["it's 9876543210", "it's 98765 43210", f"it's {hindi}", f"it's {english}, ok"]:
+        assert not checker.check(said, listed).ok, said
 
 
 async def test_never_share_skips_short_and_hinglish_words(db, make_users):

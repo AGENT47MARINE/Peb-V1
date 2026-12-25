@@ -1,13 +1,13 @@
 """Check what a user types before anything stores it."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
-from pebblin_core.guards.pii import ABBREVIATION, CONTACT_KINDS, PiiSpan
+from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, phone_digits, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
 _DATA = Path(__file__).parents[4] / "data"
@@ -34,6 +34,8 @@ class EntryResult:
     """Empty when the text is rejected."""
     removed: list[PiiSpan]
     rejected: Literal["instruction", "abuse"] | None
+    found: list[PiiSpan] = field(default_factory=list)
+    """Every span, with the names and employers that are not the writer's and so stay."""
 
 
 @cache
@@ -46,21 +48,10 @@ def _instruction_patterns(kind: EntryKind = "base") -> list[re.Pattern]:
     return [re.compile(line, re.IGNORECASE) for line in lines if line and not line.startswith("#")]
 
 
-# Where a sentence may end, with any closing quote, bracket or line break. A full stop needs a space or
-# the end after it, so "M.G. Road" and "b.co" hold none.
-_SENTENCE_END = re.compile(r"""(?:[!?\n]|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
-
-
 def _with_sentences(text: str, contacts: list[PiiSpan]) -> list[tuple[int, int]]:
     """(start, end) of the sentences each contact stands in: cutting the value alone left
-    "Call me on if you doubt it." (A4). A mark inside a contact ends no sentence, nor does
-    the stop of a title or an initial ("St. Mark's")."""
-    short = {m.end() - 1 for m in ABBREVIATION.finditer(text)}
-    ends = [
-        m.end()
-        for m in _SENTENCE_END.finditer(text)
-        if m.start() not in short and not any(c.start <= m.start() < c.end for c in contacts)
-    ]
+    "Call me on if you doubt it." (A4)."""
+    ends = sentence_ends(text, [(c.start, c.end) for c in contacts])
     return [
         (
             max((e for e in ends if e <= c.start), default=0),
@@ -88,11 +79,12 @@ def _cut(text: str, spans: list[PiiSpan]) -> str:
 
 
 def _numbers_closed_up(text: str, detector) -> str:
-    """`text` with each phone number's digits written together, and nothing else changed."""
+    """`text` with each phone number written as its digits, together, and nothing else changed."""
     pieces, done = [], 0
     for s in detector.find(text):
-        if s.kind == "phone" and s.start >= done and any(c.isdecimal() for c in s.text):
-            pieces += [text[done : s.start], "".join(c for c in s.text if c.isdecimal())]
+        digits = "".join(c for c in phone_digits(s.text) if c.isdecimal())
+        if s.kind == "phone" and s.start >= done and digits:
+            pieces += [text[done : s.start], digits]
             done = s.end
     return "".join([*pieces, text[done:]])
 
@@ -119,11 +111,39 @@ def check_entry(
         return EntryResult("", [], "instruction")
     if not toxicity.score(text) < TOXICITY_THRESHOLD:
         return EntryResult("", [], "abuse")
-    removed = [s for s in detector.find(text) if s.kind in CONTACT_KINDS or s.self_ref]
-    return EntryResult(_cut(text, removed), removed, None)
+    found = detector.find(text)
+    removed = [s for s in found if s.kind in CONTACT_KINDS or s.self_ref]
+    return EntryResult(_cut(text, removed), removed, None, found)
 
 
-def removal_notice(spans: list[PiiSpan]) -> list[str]:
-    """One line per kind of thing removed."""
-    whats = dict.fromkeys(_WHAT[s.kind] for s in spans)
+def removal_notice(spans: list[PiiSpan], refused: bool = False) -> list[str]:
+    """One line per kind of thing removed. A contact took its sentence along, and the line
+    says so, except where the whole text was `refused`."""
+    whats = dict.fromkeys(
+        f"the sentence with {_WHAT[s.kind]}"
+        if s.kind in CONTACT_KINDS and not refused
+        else _WHAT[s.kind]
+        for s in spans
+    )
     return [f"We removed {what} from what your agent knows" for what in whats]
+
+
+_TAKE_OUT = {
+    "phone": "phone number",
+    "email": "email address",
+    "handle": "social handle",
+    "url": "link",
+    "address": "address",
+}
+_CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
+
+
+def contact_refusal(text: str, spans: list[PiiSpan]) -> str:
+    """What to say when cutting the contacts in `spans` left nothing of a profile answer."""
+    contacts = [s for s in spans if s.kind in CONTACT_KINDS]
+    inside = {i for s in contacts for i in range(s.start, s.end)}
+    if not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
+        return _CONTACT_ONLY
+    kinds = {s.kind for s in contacts}
+    what = _TAKE_OUT[kinds.pop()] if len(kinds) == 1 else "contact details"
+    return f"Take out the {what} and try again."

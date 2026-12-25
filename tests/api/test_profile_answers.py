@@ -77,12 +77,23 @@ async def stored(db) -> list:
 # Entry checks
 
 
+async def test_hinglish_phone_in_the_only_sentence_asks_to_take_it_out(client, db, consented):
+    body = p3(first="mera number 9876543210 hai, chai pe milte hain")
+    r = await put(client, consented, "prompts", body)
+    assert r.status_code == 422
+    assert r.json() == {
+        "field": "prompts.perfect_sunday",
+        "message": "Take out the phone number and try again.",
+    }
+    assert await stored(db) == []
+
+
 async def test_hinglish_phone_removed_with_notice(client, db, consented, uid):
     body = p3(first="mera number 9876543210 hai. chai pe milte hain")
     r = await put(client, consented, "prompts", body)
     assert r.status_code == 200
     assert r.json() == {
-        "removed_notice": ["We removed your phone number from what your agent knows"]
+        "removed_notice": ["We removed the sentence with your phone number from what your agent knows"]
     }
     assert await never_share_for(db, uid) == ["9876543210"]
     fields = await current_fields(db, uid)
@@ -170,8 +181,8 @@ async def test_one_notice_per_kind_across_answers(client, consented):
     body = prompts("Rain. 9876543210", "Chai. 9123456780", "Trains. mail a@b.co")
     r = await put(client, consented, "prompts", body)
     assert r.json()["removed_notice"] == [
-        "We removed your phone number from what your agent knows",
-        "We removed your email from what your agent knows",
+        "We removed the sentence with your phone number from what your agent knows",
+        "We removed the sentence with your email from what your agent knows",
     ]
 
 
@@ -202,19 +213,23 @@ async def test_answer_that_is_only_a_contact_is_refused(client, db, consented):
 
 
 @pytest.mark.parametrize(
-    ("path", "body", "field"),
+    ("path", "body", "field", "message"),
     [
-        ("prompts", p3("Call me on 98765 43210 any time!"), "prompts.perfect_sunday"),
-        ("hot-takes", ["fine", "insta pe @asha.codes"], "hot_takes.1"),
-        ("share", {**SHARE, "work": {"on": True, "line": "Mail a@b.co"}}, "share.work.line"),
+        ("prompts", p3("Call me on 98765 43210 any time!"), "prompts.perfect_sunday",
+         "Take out the phone number and try again."),
+        ("hot-takes", ["fine", "insta pe @asha.codes"], "hot_takes.1",
+         "Take out the social handle and try again."),
+        ("share", {**SHARE, "work": {"on": True, "line": "Mail a@b.co"}}, "share.work.line",
+         "Take out the email address and try again."),
+        ("hot-takes", ["@asha.codes"], "hot_takes.0", CONTACT_ONLY),
     ],
 )
-async def test_a_contact_only_answer_asks_for_something_else(
-    client, db, consented, path, body, field
+async def test_an_answer_left_empty_by_the_cut_is_refused(
+    client, db, consented, path, body, field, message
 ):
     r = await put(client, consented, path, body)
     assert r.status_code == 422
-    assert r.json() == {"field": field, "message": CONTACT_ONLY}
+    assert r.json() == {"field": field, "message": message}
     assert await stored(db) == []
 
 
@@ -222,7 +237,7 @@ async def test_a_contact_takes_its_sentence_along(client, db, consented, uid):
     answer = "I will always win at carrom. Call me on 98765 43210 if you doubt it."
     r = await put(client, consented, "prompts", p3(answer))
     assert r.json() == {
-        "removed_notice": ["We removed your phone number from what your agent knows"]
+        "removed_notice": ["We removed the sentence with your phone number from what your agent knows"]
     }
     fields = await current_fields(db, uid)
     assert fields["prompts"][0]["answer"] == "I will always win at carrom."
@@ -282,37 +297,118 @@ async def test_emoji_first_name_kept(client, db, consented):
     assert await all_(db, "SELECT first_name FROM users") == [("🌸",)]
 
 
-async def test_first_name_with_a_contact_is_refused(client, db, consented):
-    """The contact takes its whole sentence along (A4), which here is the whole name."""
-    r = await put(client, consented, "basics", {**BASICS, "first_name": "Asha @asha.codes"})
+class NamesAnyone:
+    """Finds the names of the review's inputs, as the real models do."""
+
+    NAMES = [("Asha Kulkarni", "person"), ("Asha", "person"), ("asha", "person"),
+             ("Rahul", "person"), ("ASHA", "org"), ("Zorvex", "org")]
+
+    def find(self, text):
+        from pebblin_core.guards.pii import _span
+
+        for name, kind in self.NAMES:  # the longest first, and only that one
+            if (i := text.find(name)) >= 0:
+                return [_span(text, kind, i, i + len(name))]
+        return []
+
+
+@pytest.fixture
+def names_anyone(app):
+    from pebblin_api.entry_guards import get_guards
+    from pebblin_core.guards.pii import CompositePiiDetector, RegexPiiDetector
+
+    class NeverSure:
+        def score(self, text: str) -> float:
+            return 0.0
+
+    detector = CompositePiiDetector(RegexPiiDetector(), NamesAnyone())
+    guards = EntryGuards(lambda: (detector, NeverSure(), NeverSure()))
+    app.dependency_overrides[get_guards] = lambda: guards
+
+
+async def put_name(client, token, name: str):
+    return await put(client, token, "basics", {**BASICS, "first_name": name})
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "call me Asha", "call me  ASHA", "I'm Asha", "I\u2019m Asha", "I am Asha",
+        "My name is Asha Kulkarni", "I'm Asha Kulkarni", "this is Asha", "mera naam Asha",
+        "I'm with Rahul", "with Rahul",
+        # An introduction whose name no model knows.
+        "call me Qwerty",
+        # A name or employer beside other words, and contacts.
+        "Asha from Zorvex", "Asha says hi", "Asha @asha.codes", "9876543210",
+        "Asha. 9876543210",
+    ],
+)
+async def test_anything_but_a_name_is_refused_as_a_first_name(
+    client, db, consented, names_anyone, typed
+):
+    """The field never rewrites itself: the name is not picked out of an introduction."""
+    r = await put_name(client, consented, typed)
     assert r.status_code == 422
-    assert r.json() == {
-        "field": "first_name",
-        "message": "We removed a social handle from what your agent knows",
-    }
+    assert r.json() == {"field": "first_name", "message": "Type just your first name."}
     assert await all_(db, "SELECT first_name FROM users") == [(None,)]
     assert await stored(db) == []
 
 
 @pytest.mark.parametrize(
-    ("typed", "name", "listed", "notice"),
+    ("typed", "saved"),
     [
-        ("call me Asha", "Asha", [], []),
-        ("I'm Asha", "Asha", [], []),
-        ("Asha", "Asha", [], []),
-        ("I'm Asha. 9876543210", "Asha", ["9876543210"],
-         ["We removed your phone number from what your agent knows"]),
+        ("Asha", "Asha"), ("  asha ", "asha"), ("Asha   Kulkarni", "Asha Kulkarni"),
+        ("Asha Kulkarni", "Asha Kulkarni"), ("Qwerty", "Qwerty"),
+        ("Asha \U0001f338", "Asha \U0001f338"), ("Imran", "Imran"), ("Withers", "Withers"),
     ],
 )
-async def test_a_name_typed_as_an_introduction_is_the_name_and_is_not_listed(
-    client, db, consented, uid, typed, name, listed, notice
+async def test_a_first_name_is_saved_as_typed(
+    client, db, consented, names_anyone, typed, saved
 ):
-    """A5: "call me Asha" was saved as "call me", with "Asha" on the never-share list."""
-    r = await put(client, consented, "basics", {**BASICS, "first_name": typed})
-    assert r.status_code == 200
-    assert r.json() == {"removed_notice": notice}
-    assert await all_(db, "SELECT first_name FROM users") == [(name,)]
-    assert await never_share_for(db, uid) == listed
+    r = await put_name(client, consented, typed)
+    assert (r.status_code, r.json()) == (200, {"removed_notice": []})
+    assert await all_(db, "SELECT first_name FROM users") == [(saved,)]
+    assert await stored(db) == []
+
+
+async def test_a_name_the_abuse_model_misreads_is_saved(app, client, db, consented):
+    """The real model scores "Prashant" 0.62 and "Rakshit" 0.97, as it does an insult."""
+    from pebblin_api.entry_guards import get_guards
+    from pebblin_core.guards.pii import RegexPiiDetector
+
+    class Never:
+        def score(self, text: str) -> float:
+            return 0.0
+
+    class Misreads:
+        def score(self, text: str) -> float:
+            return 0.9 if any(w in text.lower() for w in ("prashant", "shit", "idiot")) else 0.0
+
+    guards = EntryGuards(lambda: (RegexPiiDetector(), Never(), Misreads()))
+    app.dependency_overrides[get_guards] = lambda: guards
+    for name in ("Prashant", "rakshit", "Kshitij", "Shital"):
+        assert (await put_name(client, consented, name)).status_code == 200, name
+        assert await all_(db, "SELECT first_name FROM users") == [(name,)]
+    for name in ("Idiot", "Prashant idiot", "Shithead"):
+        r = await put_name(client, consented, name)
+        assert (r.status_code, r.json()["message"]) == (422, ABUSE), name
+
+
+async def test_a_listed_full_name_survives_every_first_name(
+    client, db, consented, uid, names_anyone
+):
+    answers = prompts("my name is Asha Kulkarni", "I love rain", "Someone curious")
+    (await put(client, consented, "prompts", answers)).raise_for_status()
+    assert await never_share_for(db, uid) == ["Asha Kulkarni"]
+
+    for typed, status, saved in [
+        ("I'm Asha Kulkarni", 422, None),
+        ("Asha Kulkarni", 200, "Asha Kulkarni"),
+        ("Asha", 200, "Asha"),
+    ]:
+        assert (await put_name(client, consented, typed)).status_code == status
+        assert await all_(db, "SELECT first_name FROM users") == [(saved,)]
+        assert await never_share_for(db, uid) == ["Asha Kulkarni"]
 
 
 async def test_a_name_listed_earlier_is_unlisted_when_it_becomes_the_first_name(
@@ -320,22 +416,11 @@ async def test_a_name_listed_earlier_is_unlisted_when_it_becomes_the_first_name(
 ):
     answers = prompts("my name is Asha", "I love rain", "Someone curious")
     (await put(client, consented, "prompts", answers)).raise_for_status()
-    await db.execute(
-        "INSERT INTO never_share (user_id, value, kind) VALUES (%s, 'Asha Kulkarni', 'person')",
-        (uid,),
-    )
-    assert await never_share_for(db, uid) == ["Asha", "Asha Kulkarni"]
+    assert await never_share_for(db, uid) == ["Asha"]
 
     r = await put(client, consented, "basics", {**BASICS, "first_name": "asha"})
     assert r.json() == {"removed_notice": []}
-    assert await never_share_for(db, uid) == ["Asha Kulkarni"]  # a longer value stays
-
-
-async def test_first_name_that_is_only_a_contact_is_refused(client, db, consented):
-    r = await put(client, consented, "basics", {**BASICS, "first_name": "9876543210"})
-    assert r.status_code == 422
-    assert r.json()["field"] == "first_name"
-    assert await all_(db, "SELECT first_name FROM users") == [(None,)]
+    assert await never_share_for(db, uid) == []
 
 
 # Prompts
@@ -441,7 +526,9 @@ async def test_share_stored_clean(client, db, consented, uid):
         "past_relationships": OFF,
     }
     r = await put(client, consented, "share", body)
-    assert r.json() == {"removed_notice": ["We removed a social handle from what your agent knows"]}
+    assert r.json() == {
+        "removed_notice": ["We removed the sentence with a social handle from what your agent knows"]
+    }
     assert (await current_fields(db, uid))["topics"] == {
         "work": {"on": True, "line": "I design apps."},
         "family": {"on": True, "line": None},
