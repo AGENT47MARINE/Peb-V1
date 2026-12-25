@@ -115,7 +115,34 @@ def check_entry(
     return EntryResult(_cut(text, removed), removed, None, found)
 
 
-def removal_notice(spans: list[PiiSpan]) -> list[str]:
-    """One line per kind of thing removed."""
-    whats = dict.fromkeys(_WHAT[s.kind] for s in spans)
+def removal_notice(spans: list[PiiSpan], refused: bool = False) -> list[str]:
+    """One line per kind of thing removed. A contact took its sentence along, and the line
+    says so, except where the whole text was `refused`."""
+    whats = dict.fromkeys(
+        f"the sentence with {_WHAT[s.kind]}"
+        if s.kind in CONTACT_KINDS and not refused
+        else _WHAT[s.kind]
+        for s in spans
+    )
     return [f"We removed {what} from what your agent knows" for what in whats]
+
+
+_TAKE_OUT = {
+    "phone": "phone number",
+    "email": "email address",
+    "handle": "social handle",
+    "url": "link",
+    "address": "address",
+}
+_CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
+
+
+def contact_refusal(text: str, spans: list[PiiSpan]) -> str:
+    """What to say when cutting the contacts in `spans` left nothing of a profile answer."""
+    contacts = [s for s in spans if s.kind in CONTACT_KINDS]
+    inside = {i for s in contacts for i in range(s.start, s.end)}
+    if not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
+        return _CONTACT_ONLY
+    kinds = {s.kind for s in contacts}
+    what = _TAKE_OUT[kinds.pop()] if len(kinds) == 1 else "contact details"
+    return f"Take out the {what} and try again."

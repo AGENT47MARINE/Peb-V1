@@ -44,15 +44,20 @@ _RIGHT_AFTER = re.compile(
 # Dots that do not end a sentence: titles, "St." and initials.
 _ABBREVIATION = re.compile(r"\b(?:(?i:st|dr|mr|mrs|ms|prof|mt|sr|jr|smt|shri)|[A-HJ-Z])\.")
 
-# Where a sentence may end, with any closing quote, bracket or line break. A full stop needs
-# a space or the end after it, so "M.G. Road" and "b.co" hold none.
-_SENTENCE_END = re.compile(r"""(?:[!?\n]|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
+# Where a sentence may end, with any closing quote, bracket or line break: "…", ";" and the
+# Hindi danda too. A single full stop needs a space or the end after it, so "M.G. Road" and
+# "b.co" hold none.
+_SENTENCE_END = re.compile(r"""(?:[!?\n…;।]|\.{2,}|\.(?=[.!?"'”’)\]]*(?:\s|$)))[.!?"'”’)\]]*\n?""")
+
+# A capital that ends its clause is no initial: "plan B. Call me", not "M. G. Road".
+_LONE_CAPITAL = re.compile(r"(?<=[a-z] )[A-Z]\.(?!\s?[A-Z]\.)")
 
 
 def sentence_ends(text: str, spans: list[tuple[int, int]]) -> list[int]:
     """Where each sentence of `text` ends. A mark inside one of `spans` ends none, nor does
     the stop of a title or an initial ("St. Mark's")."""
     short = {m.end() - 1 for m in _ABBREVIATION.finditer(text)}
+    short -= {m.end() - 1 for m in _LONE_CAPITAL.finditer(text)}
     return [
         m.end()
         for m in _SENTENCE_END.finditer(text)
@@ -192,6 +197,30 @@ _PHONE_PREFIX = rf"(?:(?:\+|00|0)?91{_GAP}|0)?"
 def _last_group(digits: int) -> str:
     """The number's last group, with the bracket that closes it: "98765 (43210)"."""
     return rf"\d{{{digits}}}(?!\d)(?:(?<=[(\[]\d{{{digits}}})[)\]])?"
+
+
+# A bare pair of numbers with a dash between is a range, not a phone number, when both are
+# round or a word for money or a count is beside it: "60000 - 75000", "65500-72500 steps".
+_PAIR = re.compile(r"\d{5}\s?-\s?\d{5}")
+_ROUND = re.compile(r"\d{2}000\s?-\s?\d{2}000")
+_MONEY_BEFORE = re.compile(
+    r"(?:\b(?:budget|salary|rs|inr)\b\.?|₹)(?:\s+(?:is|of|was))?[\s:]*$", re.IGNORECASE
+)
+_COUNT_AFTER = re.compile(
+    r"\s*(?:₹|(?:budget|salary|rs|inr|lakhs?|k|people|steps|km)\b)", re.IGNORECASE
+)
+
+
+def _is_range(plain: str, start: int, end: int) -> bool:
+    pair = plain[start:end]
+    return bool(
+        _PAIR.fullmatch(pair)
+        and (
+            _ROUND.fullmatch(pair)
+            or _MONEY_BEFORE.search(plain[max(0, start - 20) : start])
+            or _COUNT_AFTER.match(plain, end)
+        )
+    )
 
 
 _DASHES = str.maketrans(
@@ -363,7 +392,12 @@ class RegexPiiDetector:
             if not (kind == "url" and _PROVIDER_SITE.fullmatch(m[0]))
         ]
         dashed = plain.translate(_DASHES)
-        spans += [_span(text, "phone", *m.span()) for p in _PHONES for m in p.finditer(dashed)]
+        spans += [
+            _span(text, "phone", *m.span())
+            for p in _PHONES
+            for m in p.finditer(dashed)
+            if not _is_range(dashed, *m.span())
+        ]
         spans += [_span(text, "phone", *where) for where in _spoken_phones(dashed)]
         spans += [_span(text, "email", *where) for where in _spelled_emails(plain)]
         spans += [_span(text, "handle", *where) for where in _handles_after_platforms(plain)]

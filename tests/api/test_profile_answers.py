@@ -77,12 +77,23 @@ async def stored(db) -> list:
 # Entry checks
 
 
+async def test_hinglish_phone_in_the_only_sentence_asks_to_take_it_out(client, db, consented):
+    body = p3(first="mera number 9876543210 hai, chai pe milte hain")
+    r = await put(client, consented, "prompts", body)
+    assert r.status_code == 422
+    assert r.json() == {
+        "field": "prompts.perfect_sunday",
+        "message": "Take out the phone number and try again.",
+    }
+    assert await stored(db) == []
+
+
 async def test_hinglish_phone_removed_with_notice(client, db, consented, uid):
     body = p3(first="mera number 9876543210 hai. chai pe milte hain")
     r = await put(client, consented, "prompts", body)
     assert r.status_code == 200
     assert r.json() == {
-        "removed_notice": ["We removed your phone number from what your agent knows"]
+        "removed_notice": ["We removed the sentence with your phone number from what your agent knows"]
     }
     assert await never_share_for(db, uid) == ["9876543210"]
     fields = await current_fields(db, uid)
@@ -170,8 +181,8 @@ async def test_one_notice_per_kind_across_answers(client, consented):
     body = prompts("Rain. 9876543210", "Chai. 9123456780", "Trains. mail a@b.co")
     r = await put(client, consented, "prompts", body)
     assert r.json()["removed_notice"] == [
-        "We removed your phone number from what your agent knows",
-        "We removed your email from what your agent knows",
+        "We removed the sentence with your phone number from what your agent knows",
+        "We removed the sentence with your email from what your agent knows",
     ]
 
 
@@ -202,19 +213,23 @@ async def test_answer_that_is_only_a_contact_is_refused(client, db, consented):
 
 
 @pytest.mark.parametrize(
-    ("path", "body", "field"),
+    ("path", "body", "field", "message"),
     [
-        ("prompts", p3("Call me on 98765 43210 any time!"), "prompts.perfect_sunday"),
-        ("hot-takes", ["fine", "insta pe @asha.codes"], "hot_takes.1"),
-        ("share", {**SHARE, "work": {"on": True, "line": "Mail a@b.co"}}, "share.work.line"),
+        ("prompts", p3("Call me on 98765 43210 any time!"), "prompts.perfect_sunday",
+         "Take out the phone number and try again."),
+        ("hot-takes", ["fine", "insta pe @asha.codes"], "hot_takes.1",
+         "Take out the social handle and try again."),
+        ("share", {**SHARE, "work": {"on": True, "line": "Mail a@b.co"}}, "share.work.line",
+         "Take out the email address and try again."),
+        ("hot-takes", ["@asha.codes"], "hot_takes.0", CONTACT_ONLY),
     ],
 )
-async def test_a_contact_only_answer_asks_for_something_else(
-    client, db, consented, path, body, field
+async def test_an_answer_left_empty_by_the_cut_is_refused(
+    client, db, consented, path, body, field, message
 ):
     r = await put(client, consented, path, body)
     assert r.status_code == 422
-    assert r.json() == {"field": field, "message": CONTACT_ONLY}
+    assert r.json() == {"field": field, "message": message}
     assert await stored(db) == []
 
 
@@ -222,7 +237,7 @@ async def test_a_contact_takes_its_sentence_along(client, db, consented, uid):
     answer = "I will always win at carrom. Call me on 98765 43210 if you doubt it."
     r = await put(client, consented, "prompts", p3(answer))
     assert r.json() == {
-        "removed_notice": ["We removed your phone number from what your agent knows"]
+        "removed_notice": ["We removed the sentence with your phone number from what your agent knows"]
     }
     fields = await current_fields(db, uid)
     assert fields["prompts"][0]["answer"] == "I will always win at carrom."
@@ -511,7 +526,9 @@ async def test_share_stored_clean(client, db, consented, uid):
         "past_relationships": OFF,
     }
     r = await put(client, consented, "share", body)
-    assert r.json() == {"removed_notice": ["We removed a social handle from what your agent knows"]}
+    assert r.json() == {
+        "removed_notice": ["We removed the sentence with a social handle from what your agent knows"]
+    }
     assert (await current_fields(db, uid))["topics"] == {
         "work": {"on": True, "line": "I design apps."},
         "family": {"on": True, "line": None},

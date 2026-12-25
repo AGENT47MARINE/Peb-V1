@@ -20,7 +20,7 @@ from pebblin_api import deps
 from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUser, connection
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
-from pebblin_core.guards.entry import removal_notice
+from pebblin_core.guards.entry import contact_refusal, removal_notice
 from pebblin_core.guards.pii import CONTACT_KINDS
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
@@ -139,9 +139,6 @@ _REJECTIONS = {
 }
 
 
-_CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
-
-
 class Checked:
     """Fields that passed the entry checks, and what was cut out of them."""
 
@@ -168,8 +165,8 @@ async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         if result.removed and not any(c.isalnum() for c in result.clean):
             if any(s.kind in CONTACT_KINDS for s in result.removed):
-                raise EntryRejected(field, _CONTACT_ONLY)
-            raise EntryRejected(field, ". ".join(removal_notice(result.removed)))
+                raise EntryRejected(field, contact_refusal(texts[field], result.removed))
+            raise EntryRejected(field, ". ".join(removal_notice(result.removed, refused=True)))
         clean[field] = result.clean
         removed += result.removed
     return Checked(clean, removed)

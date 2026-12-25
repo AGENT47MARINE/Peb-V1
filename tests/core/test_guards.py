@@ -2,10 +2,13 @@ import functools
 
 import pytest
 
-from pebblin_core.guards.entry import check_entry, removal_notice
+from pebblin_core.guards.entry import check_entry, contact_refusal, removal_notice
 from pebblin_core.guards.output import OutputChecker
 from pebblin_core.guards.pii import CompositePiiDetector, MlPiiDetector, PiiSpan, RegexPiiDetector
 from pebblin_core.guards.similarity import jaccard
+
+
+CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
 
 
 class Score:
@@ -180,6 +183,17 @@ def test_removal_leaves_tidy_text():
         ("Dr. Rao said call 9876543210. Rain too.", "Rain too."),
         # Two contacts, in one sentence and in two.
         ("Call 9876543210 or a@b.co. Rain too. I'm @asha.codes.", "Rain too."),
+        # "…", "...", ";" and the danda end a sentence too, and so does "plan B." (C4).
+        ("I love chai\u2026 call 9876543210\u2026 and rain", "I love chai\u2026 and rain"),
+        ("I love chai... call 9876543210... and rain", "I love chai... and rain"),
+        ("I love chai...call 9876543210", "I love chai..."),
+        ("I love chai; call 9876543210; rain too", "I love chai; rain too"),
+        ("\u092e\u0941\u091d\u0947 \u091a\u093e\u092f\u0964 \u0915\u0949\u0932 9876543210\u0964 \u092c\u093e\u0930\u093f\u0936",
+         "\u092e\u0941\u091d\u0947 \u091a\u093e\u092f\u0964 \u092c\u093e\u0930\u093f\u0936"),
+        ("I got plan B. Call 9876543210.", "I got plan B."),
+        ("Rain. My boss A. Rao said call 9876543210.", "Rain. My boss A."),
+        ("Rain. Meet me near M. G. Road, ring 9876543210.", "Rain."),
+        ("Rain. Ask Mr. A. Rao or call 9876543210.", "Rain."),
         # Nothing but contact details.
         ("9876543210", ""),
         ("Call me on 98765 43210!", ""),
@@ -190,6 +204,58 @@ def test_a_contact_takes_its_whole_sentence_along(text, clean):
     r = check_entry(text, det(), inj(0), tox(0))
     assert (r.clean, r.rejected) == (clean, None)
     assert r.removed and all(s.text in text for s in r.removed)  # still only the values
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("mera number 9876543210 hai, chai pe milte hain",
+         "Take out the phone number and try again."),
+        ("Mail a@b.co", "Take out the email address and try again."),
+        ("insta pe @asha.codes", "Take out the social handle and try again."),
+        ("see www.example.com/me please", "Take out the link and try again."),
+        ("I live at 12, MG Road, Pune 411001", "Take out the address and try again."),
+        ("Call 9876543210 or 9123456780", "Take out the phone number and try again."),
+        ("Call 9876543210 or mail a@b.co", "Take out the contact details and try again."),
+        ("9876543210", CONTACT_ONLY),
+        (" 9876543210, a@b.co! ", CONTACT_ONLY),
+    ],
+)
+def test_a_refusal_names_what_to_take_out(text, message):
+    r = check_entry(text, det(), inj(0), tox(0))
+    assert r.clean == ""
+    assert contact_refusal(text, r.removed) == message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Budget 60000 - 75000 for the trip",
+        "Our trip budget is 60000\u201375000, any ideas?",
+        "Salary 65500-72500, happy",
+        "Rs. 65500-72500 a night",
+        "\u20b965500 - 72500",
+        "Raised 65500-72500 inr",
+        "A crowd of 65500-72500 people",
+        "I walk 65500-72500 steps a week",
+    ],
+)
+def test_a_range_of_money_or_a_count_is_no_phone_number(text):
+    assert found(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("call 98765-43210", "98765-43210"),
+        ("call 98765-43210, good people", "98765-43210"),
+        ("+91 60000-75000 is mine", "+91 60000-75000"),
+        ("call 60000 75000", "60000 75000"),
+        ("my salary is small, call 98765-43210", "98765-43210"),
+    ],
+)
+def test_a_phone_number_near_such_a_range_is_still_found(text, number):
+    assert found(text) == [("phone", number)]
 
 
 def test_a_name_or_employer_is_still_cut_alone():
@@ -268,9 +334,16 @@ def test_check_entry_binds_to_one_argument():
 def test_removal_notice():
     kinds = ["phone", "email", "handle", "url", "address", "person", "org", "phone"]
     spans = [PiiSpan("x", k, 0, 1, False) for k in kinds]
-    whats = ["your phone number", "your email", "a social handle", "a link", "an address",
-             "a name", "a workplace or college name"]
-    assert removal_notice(spans) == [f"We removed {w} from what your agent knows" for w in whats]
+    contacts = ["your phone number", "your email", "a social handle", "a link", "an address"]
+    names = ["a name", "a workplace or college name"]
+    assert removal_notice(spans) == [
+        f"We removed {w} from what your agent knows"
+        for w in [*(f"the sentence with {c}" for c in contacts), *names]
+    ]
+    # Where the whole text is refused, no sentence of it was dropped.
+    assert removal_notice(spans, refused=True) == [
+        f"We removed {w} from what your agent knows" for w in contacts + names
+    ]
     assert removal_notice([]) == []
 
 
