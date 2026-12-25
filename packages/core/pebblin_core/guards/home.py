@@ -40,7 +40,8 @@ _NO_HOME = re.compile(
     r"|get|getting|got|then|back|take\w*|took|reach\w*|rid(?:e|es|ing)|rode|rush\w*|bring\w*"
     r"|brought|carr\w+|before|feels?\s+like|second|away\s+from)"
     r"\s+(?:(?:me|us|them|it)\s+)?home\b"
-    r"|(?<!come )\bhome[\s-]+(?:cook\w*|made|team|food|ground|run|workout|bar|decor|away|to\s+(?!me\b|us\b))"
+    r"|(?<!come )\bhome[\s-]+(?:cook\w*|made|team|food|ground|run|workout|bar|decor"
+    r"|away|to\s+(?!me\b|us\b))"
     r"|\bgha?r\s+(?:\w+\s+)?(?:ja\w+|aa\w*|laut\w*|wapas|k[aie]\s+khan\w+)\b",
     re.IGNORECASE,
 )
