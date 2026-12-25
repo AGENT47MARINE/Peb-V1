@@ -4,7 +4,9 @@
 # flattened; a part of a word never counts.
 # A word that is also a real given name or surname stays off, whatever else it means: Dick,
 # Chutia, Chotiya, Kutti, Lund, Lauda, Moron, Paki, Chinki, Kallu, Hooker, Prick, Sala, Dalal, Mulla,
-# Loser.
+# Loser, Kike.
+# "=" keeps an entry's repeated letters: "=kutte" is refused, and "Kute", a surname, is not.
+# An entry of several words is a phrase, refused wherever it stands in the name.
 # "Randi" is the exception: it is an English given name too, but in India it is a slur.
 arsehole
 asshole
@@ -33,7 +35,6 @@ idiot
 idiots
 imbecile
 jackass
-kike
 motherfucker
 nigga
 nigger
@@ -60,6 +61,14 @@ twat
 wanker
 whore
 whores
+fuckboy
+fuckoff
+bitchass
+jerk
+penis
+cock
+kill yourself
+kys
 bakchod
 behenchod
 benchod
@@ -73,6 +82,7 @@ bhosda
 bhosdi
 bhosdike
 bhosdiwala
+bhosdiwale
 bevkoof
 bewakoof
 bewkoof
@@ -83,6 +93,7 @@ chut
 chutad
 chutiya
 chutiye
+chutiyo
 chutiyapa
 chhinal
 chinal
@@ -104,13 +115,15 @@ kameene
 kamina
 katua
 kutta
-kutte
+=kutte
 kutiya
 lawda
 lawde
 lavda
 lavde
 maderchod
+lodu
+laudu
 madarchod
 madarjaat
 madharchod

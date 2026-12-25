@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
-from pebblin_core.guards.name_insults import is_insult
+from pebblin_core.guards.name_insults import is_insult, word_count
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, phone_digits, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
@@ -101,20 +101,33 @@ def _injected(text: str, detector, injection) -> bool:
     return closed == text or not injection.score(closed) < INJECTION_THRESHOLD
 
 
+def is_whole_name(text: str, found: list[PiiSpan]) -> bool:
+    """Whether a name or employer in `found` covers `text`, bar emoji and punctuation. The
+    models may find a part of a name as well as the whole; the whole decides."""
+    return any(
+        s.kind not in CONTACT_KINDS
+        and not any(c.isalnum() for c in text[: s.start] + text[s.end :])
+        for s in found
+    )
+
+
 def check_entry(
     text: str, detector, injection, toxicity, kind: EntryKind = "base"
 ) -> EntryResult:
     """`kind="profile"` for a profile answer, which is also checked for directives to the
     agent and role-play; style notes and messages to personas use "base". "name" is a first
-    name: as a profile answer, but a list judges abuse, not the model (D3). A score that is not
-    a number (NaN) fails closed."""
+    name: as a profile answer, but a list judges abuse (D3), and the model only a phrase that
+    nobody is called ("Go to hell", F2). A score that is not a number (NaN) fails closed."""
     if any(p.search(text) for p in _instruction_patterns(kind)) or _injected(
         text, detector, injection
     ):
         return EntryResult("", [], "instruction")
-    if is_insult(text) if kind == "name" else not toxicity.score(text) < TOXICITY_THRESHOLD:
+    if kind == "name" and is_insult(text):
         return EntryResult("", [], "abuse")
     found = detector.find(text)
+    a_name = kind == "name" and (word_count(text) < 2 or is_whole_name(text, found))
+    if not a_name and not toxicity.score(text) < TOXICITY_THRESHOLD:
+        return EntryResult("", [], "abuse")
     removed = [s for s in found if s.kind in CONTACT_KINDS or s.self_ref]
     return EntryResult(_cut(text, removed), removed, None, found)
 
