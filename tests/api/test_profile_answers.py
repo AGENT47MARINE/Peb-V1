@@ -457,3 +457,16 @@ async def test_a_refused_answer_is_not_echoed(client, db, consented):
         errors = response.json()["detail"]
         assert errors and all(e.keys() == {"type", "loc", "msg"} for e in errors)
         assert secret.strip() not in response.text, path
+
+
+async def test_an_unknown_fields_name_is_not_echoed(client, db, consented):
+    """Its name is typed text too. Where it was, and that it is not allowed, is enough."""
+    body = {**DEALBREAKERS, "Zorvathi": "x"}
+    response = await put(client, consented, "dealbreakers", body)
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body"])
+    assert "Zorvathi" not in response.text
+
+    missing = await put(client, consented, "dealbreakers", {"kids": "open", "smoking": "no"})
+    assert missing.json()["detail"][0]["loc"] == ["body", "intent"]  # the app's own field
