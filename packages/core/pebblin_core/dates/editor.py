@@ -150,6 +150,8 @@ their cards alone, rate how A and B might get on. Reply in JSON with:
 _NOTES = {
     "quotes": "Some best_lines were not copied word for word from the line of their turn, "
     "or came from a withheld or flagged line. Copy each one exactly.",
+    "no_quotes": "best_lines was empty. Give the 3 best lines (fewer if the date has fewer "
+    "good lines), each copied word for word from the line of its turn, none withheld or flagged.",
     "why_click": "why_click named things that are not on both cards and were not said on "
     "the date, or broke a rule. Use only words that appear on both cards or in the transcript.",
     "worth_knowing": "worth_knowing broke a rule: use only what is on A's or B's card or was "
@@ -959,8 +961,8 @@ def _edit_trailer(
             problems["quotes"] = _NOTES["quotes"]
         elif quote not in quotes:
             quotes.append(quote)
-    if not quotes:  # none drafted, or none good: without one there is no trailer to show
-        problems["quotes"] = _NOTES["quotes"]
+    if not draft.best_lines:  # without a line to quote there is no trailer to show
+        problems["quotes"] = _NOTES["no_quotes"]
 
     # Each note in its own name: the rank below is why_click's alone (C6, FW-A 8).
     why_click, why_note = date.why_click(draft.why_click, allowed)

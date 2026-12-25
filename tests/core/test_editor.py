@@ -243,7 +243,10 @@ async def test_a_draft_without_quotes_gets_the_one_retry():
     """Without a line to quote there is no trailer at all, so it is worth asking again."""
     llm = fake([trailer(quotes=[]), trailer()])
     r = await make_trailer(llm)
-    assert "word for word" in llm.calls[1].messages[-1]["content"]
+    first, retry = (call.messages[-1]["content"] for call in llm.calls)
+    added = retry[len(first) :]
+    assert "best_lines was empty" in added
+    assert "not copied" not in added  # it copied nothing: that note would mislead it
     assert [x.turn for x in r.trailer.best_lines] == [0, 3, 5]
 
     llm = fake([trailer(quotes=[])] * 2)
