@@ -69,16 +69,15 @@ export function DateCardView({ step, children }: Props) {
   const removing = useRef<{ note: string; gone: boolean; polls: number } | null>(null);
 
   /**
-   * No new card is coming, or not soon. Notes are deleted by their place in the server's list,
-   * so the next delete is allowed only where that list is known: when the server said it took
-   * this one. Otherwise the note may or may not be gone, and only a fetched card can tell.
+   * No new card is coming, or not soon. A note the server took leaves the screen, but Delete
+   * stays off: notes are deleted by their place in the server's list, which it may have
+   * rewritten meanwhile, so only a fetched card brings it back.
    */
   const stopWaiting = useCallback(() => {
     setUpdating(false);
     const removed = removing.current;
     if (!removed?.gone) return;
-    removing.current = null;
-    setBlocked(false);
+    removed.gone = false; // from here any card will do, even one that has the note again
     setCard((c) => c && { ...c, style_notes: c.style_notes.filter((n) => n !== removed.note) });
   }, []);
 

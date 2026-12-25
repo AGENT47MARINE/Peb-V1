@@ -629,7 +629,7 @@ describe('date card', () => {
   }
   const deletable = () => !screen.getByTestId('delete-note-0').props.accessibilityState?.disabled;
 
-  test('a card that takes too long after a delete gives the buttons back', async () => {
+  test('a card that takes too long after a delete ends the wait, but Delete stays off', async () => {
     await deleteFirstNote(() => [404, { detail: 'x' }]);
     await tick(50_000);
     expect(screen.getByText('Updating your card…')).toBeTruthy();
@@ -637,9 +637,9 @@ describe('date card', () => {
     await tick(15_000);
     expect(screen.queryByText('Updating your card…')).toBeNull();
     expect(screen.getByText(/That's taking longer than usual/)).toBeTruthy();
-    expect(deletable()).toBe(true);
-    // Notes are deleted by place, so the deleted one must not still hold the first.
-    expect(screen.queryByText('Keep it short')).toBeNull();
+    expect(screen.getByText('Check again')).toBeTruthy();
+    expect(deletable()).toBe(false);
+    expect(screen.queryByText('Keep it short')).toBeNull(); // the server said it is gone
     expect(screen.getByText('No work talk')).toBeTruthy();
   });
 
@@ -649,7 +649,51 @@ describe('date card', () => {
     expect(screen.queryByText('Updating your card…')).toBeNull();
     expect(screen.getByText("We couldn't update your date card.")).toBeTruthy();
     expect(screen.queryByText('Keep it short')).toBeNull();
-    expect(deletable()).toBe(true);
+    expect(screen.getByText('Try again')).toBeTruthy();
+    expect(deletable()).toBe(false);
+  });
+
+  test.each([
+    ['is late', [404, { detail: 'x' }], 'Check again', ['C', 'B', 'D']],
+    ['failed', failed, 'Try again', ['C', 'B', 'D']],
+    // Learnt again meanwhile: not a reason to refuse the card, and wait for ever.
+    ['is late, and has the deleted note again', [404, { detail: 'x' }], 'Check again', ['C', 'A', 'B']],
+  ])('no old list can be deleted from when the new card %s', async (_name, none, way, rewritten) => {
+    let notes = ['A', 'B', 'C'];
+    let reply = (): [number, object] => [200, card(notes)];
+    const sent: number[] = [];
+    const remove = (i: number) => (): [number] => {
+      sent.push(i);
+      notes = notes.filter((_, at) => at !== i);
+      return [204];
+    };
+    serve({
+      'POST /me/date-card/build': [202, null],
+      'GET /me/date-card': () => reply(),
+      'DELETE /me/style-notes/0': () => {
+        reply = () => none as [number, object];
+        return remove(0)();
+      },
+      'DELETE /me/style-notes/1': remove(1),
+      'DELETE /me/style-notes/2': remove(2),
+    });
+    await start('/date-card');
+    await fireEvent.press(await screen.findByLabelText('Delete note: A'));
+    await tick(65_000);
+    notes = rewritten as string[]; // by the server, from what was marked on a date
+    expect(screen.queryByText('A')).toBeNull();
+    for (const button of screen.getAllByTestId(/^delete-note-/)) await fireEvent.press(button);
+    await tick(100);
+    expect(sent).toEqual([0]);
+
+    reply = () => [200, card(notes)];
+    await press(way as string);
+    await tick(3000);
+    await fireEvent.press(screen.getByLabelText('Delete note: B'));
+    await tick(100);
+    expect(sent).toEqual([0, (rewritten as string[]).indexOf('B')]);
+    expect(notes).not.toContain('B');
+    expect(notes).toContain('C');
   });
 
   test('after a delete, nothing is asked for while another screen is in front', async () => {
