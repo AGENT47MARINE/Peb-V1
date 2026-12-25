@@ -53,8 +53,10 @@ async def refresh_drop(user: CurrentUser, conn: Conn) -> Refreshed:
     drop_ids = [drop_id for (drop_id,) in await cur.fetchall()]
     for drop_id in drop_ids:
         # Each in its own transaction, the first apart from the preparation too: a delivery
-        # tells the user, and nothing may be locked after that (`locks`).
+        # tells the user, and nothing may be locked after that (`locks`). The commit gives up
+        # the user's row, which makes one user's refreshes take turns: take it again.
         await conn.commit()
+        await drops.lock_user(conn, user.id)
         await drops.deliver(conn, drop_id, now)
     return Refreshed(added=added)
 

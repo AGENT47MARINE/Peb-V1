@@ -182,6 +182,30 @@ async def test_dev_refresh_locks_nothing_after_telling(pool, db, make_users):
     assert told == [first, second]
 
 
+async def test_dev_refresh_holds_the_users_row_for_every_delivery(
+    pool, db, make_users, monkeypatch
+):
+    """A commit gives the lock up. Without it, two of one user's refreshes could each hold
+    rows the other waits for."""
+    [tess] = await make_users(1, ai_mode="scout", onboarding_complete=True)
+    for days in (2, 1):
+        await insert_drop(db, tess, day=date.today() - timedelta(days=days), delivered=False)
+    real, free = dev_routes.drops.deliver, []
+
+    async def deliver(conn, drop_id, now):
+        rows = await all_(
+            db, "SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE SKIP LOCKED", (tess,)
+        )
+        free.append(bool(rows))
+        return await real(conn, drop_id, now)
+
+    monkeypatch.setattr(dev_routes.drops, "deliver", deliver)
+    async with pool.connection() as api:
+        await dev_routes.refresh_drop(SimpleNamespace(id=tess), api)
+
+    assert free == [False, False, False]  # the two left over, and today's
+
+
 async def test_dev_reset_day(dev_client, db, make_users, dev_user, dev_token):
     persona = await make_person(make_users, db, "Arun", is_synthetic=True)
     today = await insert_drop(db, dev_user)

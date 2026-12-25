@@ -17,7 +17,13 @@ from pydantic import BaseModel
 
 from pebblin_core.activity import push_all
 from pebblin_core.dates.editor_models import Trailer, TrailerResult
-from pebblin_core.dates.runner import DONE_HANDLERS, cards_by_id, load_turns, release_items
+from pebblin_core.dates.runner import (
+    DONE_HANDLERS,
+    NO_TRAILER_COMING,
+    cards_by_id,
+    load_turns,
+    release_items,
+)
 from pebblin_core.guards.output import mask_never_share
 from pebblin_core.jobs import DEAD_HOOKS, Priority, enqueue
 from pebblin_core.locks import lock_pair
@@ -37,7 +43,17 @@ TRAILER_LABEL = "AI-generated from your agents' date"
 
 
 async def enqueue_trailer(conn: AsyncConnection, date_id: int) -> None:
-    """Queue the date's `trailer.write` job, unless it is queued already. Does not commit."""
+    """Queue the date's `trailer.write` job, unless it ever had one. Does not commit.
+
+    One job per date, retries included. Once that has ended without a trailer the cards are
+    plain, and an Ask-me-first Like on them is interest (`act`): a second job could bring a
+    trailer that its giver never answered."""
+    cur = await conn.execute(
+        "SELECT 1 FROM jobs WHERE kind = 'trailer.write' AND payload->>'date_id' = %s::text",
+        (date_id,),
+    )
+    if await cur.fetchone() is not None:
+        return
     await enqueue(
         conn,
         "trailer.write",
@@ -129,8 +145,9 @@ RETURNING i.id, i.user_id
 async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResult) -> int | None:
     """Store the editor's trailer and show it, all in one transaction. Returns the trailer's
     id, or None when nothing was stored: the date is no longer done (a mode change withdrew
-    it while the editor wrote), the pair blocked or unmatched, another job stored it, or no
-    best line was left to quote: then the items waiting on it become plain cards.
+    it while the editor wrote), the pair blocked or unmatched, another job stored it, its
+    job was given up as lost meanwhile (the cards are plain, and may have been answered), or
+    no best line was left to quote: then the items waiting on it become plain cards.
 
     - The turns the editor flagged are marked, for "not confirmed: ask them".
     - Each drop item still linked to the date and open becomes a trailer card: one still
@@ -153,6 +170,12 @@ async def save_trailer(conn: AsyncConnection, date_id: int, result: TrailerResul
         await cur.execute("SELECT status FROM dates WHERE id = %s FOR NO KEY UPDATE", (date_id,))
         row = await cur.fetchone()
         if row is None or row[0] != "done" or await pair_ended(conn, a, b):
+            return None
+        await cur.execute(
+            f"SELECT 1 FROM dates d WHERE id = %s AND {NO_TRAILER_COMING}", (date_id,)
+        )
+        if await cur.fetchone() is not None:
+            log.warning("date %s: its trailer came after its job had ended", date_id)
             return None
         if not result.trailer.best_lines:
             await release_items(conn, date_id)

@@ -294,7 +294,9 @@ async def test_a_second_trailer_job_changes_nothing(pool, db, person, deps):
     assert await run_all(pool, deps) == 1
 
     async with pool.connection() as conn:
-        await enqueue_trailer(conn, d)  # e.g. queued again by the drop's batch
+        await enqueue_trailer(conn, d)  # one job per date: no second
+        assert await trailer_jobs(conn) == []
+        await enqueue(conn, "trailer.write", {"date_id": d}, Priority.TRAILER)
     again = FakeLLM([])
     assert await run_all(pool, worker(again)) == 1
 
@@ -339,6 +341,26 @@ async def test_a_dead_trailer_job_leaves_plain_cards(pool, db, person):
     assert await item_of(db, mirror) == ("plain", d)
     assert await trailer_row(db, d) is None
     assert await activity(db, a) == [] and await activity(db, b) == []
+
+
+@pytest.mark.parametrize("status", ["dead", "queued"])
+async def test_a_trailer_written_after_its_job_died_is_not_stored(pool, db, person, status):
+    """The laptop slept while the editor wrote, and the job was taken for lost. If that was
+    its last attempt the cards are plain and may have been answered; if not, it is stored."""
+    a, b = await person("Asha", ai_mode="ask"), await person("Ravi")
+    d = await done_short_date(db, a, b)
+    await set_intent(db, a, b, "sent_agent")
+    sent = await insert_item(db, a, b, "plain", d)
+    await short_done(pool, d)
+
+    async def job_is_lost() -> None:
+        await db.execute("UPDATE jobs SET status = %s WHERE kind = 'trailer.write'", (status,))
+
+    await run_once(pool, worker(EditorMeanwhile([DRAFT], job_is_lost)), "test")
+
+    stored = status != "dead"
+    assert (await trailer_row(db, d) is not None) == stored
+    assert await item_of(db, sent) == ("trailer" if stored else "plain", d)
 
 
 async def test_a_trailer_without_a_line_is_not_published(pool, db, person):
