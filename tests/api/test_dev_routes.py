@@ -3,6 +3,7 @@
 import asyncio
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -25,6 +26,7 @@ from drops_helpers import (
 )
 from helpers import TEST_DSN, all_
 from pebblin_api.routes import dev as dev_routes
+from pebblin_core.activity import push
 from pebblin_core.deletion import delete_user_data, remove_photo_files
 from pebblin_core.photos.store import save_photo
 
@@ -153,6 +155,31 @@ async def test_dev_refresh_delivers_now(dev_client, db, make_users, dev_user, de
 
     again = await dev_client.post("/dev/drop/refresh", headers=auth(dev_token))
     assert again.json() == {"added": 0}  # no AI persona left to add
+
+
+async def test_dev_refresh_locks_nothing_after_telling(pool, db, make_users):
+    """Each left-over drop is delivered in its own transaction: having told the user of one,
+    it held their activity lock while it waited for a card of the next, against `locks`."""
+    tess, a, b = await make_users(3, ai_mode="scout", onboarding_complete=True)
+    first = await insert_drop(db, tess, day=date.today() - timedelta(days=2), delivered=False)
+    await insert_item(db, tess, a, drop_id=first)
+    second = await insert_drop(db, tess, day=date.today() - timedelta(days=1), delivered=False)
+    d = await insert_date(db, tess, b, status="running")
+    card = await insert_item(db, tess, b, "preparing", drop_id=second, date_id=d)
+
+    async with pool.connection() as holder, pool.connection() as api:
+        async with holder.transaction():
+            await holder.execute("SELECT 1 FROM drop_items WHERE id = %s FOR UPDATE", (card,))
+            refreshing = asyncio.create_task(
+                dev_routes.refresh_drop(SimpleNamespace(id=tess), api)
+            )
+            assert await blocked(db, api, refreshing)
+            await asyncio.wait_for(push(holder, tess, "liked_you", {}), 5)
+        await refreshing
+
+    told = [payload["drop_id"] for kind, payload in await activity(db, tess)
+            if kind == "drop_ready"]
+    assert told == [first, second]
 
 
 async def test_dev_reset_day(dev_client, db, make_users, dev_user, dev_token):
