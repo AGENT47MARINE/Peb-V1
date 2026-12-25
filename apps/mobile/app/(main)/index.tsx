@@ -2,29 +2,30 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
 
+import { failureOf } from '../../src/api/result';
 import { go, loadMe, resumeStep } from '../../src/onboarding/flow';
 
 /** Sends an unfinished user back into onboarding, and everyone else to the drop. */
 export default function Home() {
-  const [status, setStatus] = useState<'loading' | 'offline'>('loading');
+  const [problem, setProblem] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    setStatus('loading');
+    setProblem(null);
     loadMe().then(
       ({ me, state }) => {
         if (me.onboarding_complete) router.replace('/drop');
         else go(resumeStep(me.onboarding_step, state));
       },
-      () => setStatus('offline'),
+      (error) => setProblem(failureOf(error).message),
     );
   }, []);
   useEffect(load, [load]);
 
   return (
     <View style={styles.page}>
-      {status === 'offline' && (
+      {problem && (
         <>
-          <Text>Can't reach the server</Text>
+          <Text>{problem}</Text>
           <Button title="Retry" onPress={load} />
         </>
       )}

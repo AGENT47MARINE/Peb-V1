@@ -2,6 +2,7 @@
 import { router, type Href } from 'expo-router';
 
 import { api } from '../api/client';
+import { unwrap } from '../api/result'; // not from submit.ts, which imports this file
 import type { components } from '../api/schema';
 
 export const ONBOARDING_STEPS = [
@@ -38,8 +39,7 @@ export type Me = components['schemas']['Me'];
 
 /** `GET /me`, with what the flow needs to know about the user's choices. */
 export async function loadMe(): Promise<{ me: Me; state: FlowState }> {
-  const { data: me } = await api.GET('/me');
-  if (!me) throw new Error('GET /me failed');
+  const me = unwrap(await api.GET('/me'));
   return { me, state: { photo_analysis: me.photo_analysis, ai_mode: me.ai_mode } };
 }
 

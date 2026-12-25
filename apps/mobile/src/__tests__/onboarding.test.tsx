@@ -101,6 +101,36 @@ describe('steps', () => {
   });
 });
 
+describe('when GET /me fails', () => {
+  test.each([
+    ['its own words', [503, { detail: 'Back in a minute' }], 'Back in a minute'],
+    ['no words', [500, {}], 'Something went wrong. Try again.'],
+    ['nothing at all', null, "Can't reach the server"],
+  ])('with %s, home and Continue say what is true', async (_name, reply, message) => {
+    let down = true;
+    serve({
+      'GET /me': () => {
+        if (!down) return me({ onboarding_step: 'basics' });
+        if (!reply) throw new TypeError('Network request failed');
+        return reply as [number, object];
+      },
+      'PUT /me/basics': [200, { removed_notice: [] }],
+      'GET /cities': [200, []],
+    });
+    const home = await start('/');
+    expect(await screen.findByText(message as string)).toBeTruthy();
+    down = false;
+    await press('Retry');
+    await at('/location');
+    await home.unmount();
+
+    down = true;
+    await start('/basics');
+    await fillBasics();
+    expect(await screen.findByText(message as string)).toBeTruthy();
+  });
+});
+
 test('consents are all chosen before they are sent', async () => {
   serve({ 'PUT /me/consents': [200, {}], 'GET /me': me({ ai_mode: 'off' }) });
   await start('/consents');

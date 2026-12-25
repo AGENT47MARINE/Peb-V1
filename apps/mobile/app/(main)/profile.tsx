@@ -6,8 +6,9 @@ import { api } from '../../src/api/client';
 import type { components } from '../../src/api/schema';
 import { DateCardView } from '../../src/components/DateCardView';
 import { InterestTags } from '../../src/components/InterestTags';
+import { loadMe } from '../../src/onboarding/flow';
 import { consentStore } from '../../src/onboarding/store';
-import { unwrap, useSubmit } from '../../src/onboarding/submit';
+import { failureOf, unwrap, useSubmit } from '../../src/onboarding/submit';
 import { Choices, ErrorText, Heading, Page } from '../../src/onboarding/ui';
 import { useForegroundEffect } from '../../src/realtime/foreground';
 
@@ -20,7 +21,7 @@ const MODES = [['scout', 'Scout for me'], ['ask', 'Ask me first'], ['off', 'Off'
 /** Modes and consents, which can change at any time (spec 5.3). */
 export default function Profile() {
   const [me, setMe] = useState<Me>();
-  const [offline, setOffline] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [showCard, setShowCard] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const { tags } = useLocalSearchParams<{ tags?: string }>(); // from "Your photo tags are ready"
@@ -32,12 +33,12 @@ export default function Profile() {
   const { busy, failure, submit } = useSubmit();
 
   const load = useCallback(() => {
-    api.GET('/me').then(
-      ({ data }) => {
-        if (data) setMe(data);
-        setOffline(!data);
+    loadMe().then(
+      (loaded) => {
+        setMe(loaded.me);
+        setProblem(null);
       },
-      () => setOffline(true),
+      (error) => setProblem(failureOf(error).message),
     );
   }, []);
   useForegroundEffect(load);
@@ -45,9 +46,9 @@ export default function Profile() {
   if (!me) {
     return (
       <Page>
-        {offline && (
+        {problem && (
           <>
-            <ErrorText>Can't reach the server</ErrorText>
+            <ErrorText>{problem}</ErrorText>
             <Button title="Retry" onPress={load} />
           </>
         )}

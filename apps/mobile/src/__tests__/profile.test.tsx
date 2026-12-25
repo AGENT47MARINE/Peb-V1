@@ -49,6 +49,24 @@ const press = (testID: string) => fireEvent.press(screen.getByTestId(testID));
 const sent = () => requests().filter((r) => r === 'PUT /me/consents');
 const selected = (testID: string) => screen.getByTestId(testID).props.accessibilityState.selected;
 
+test.each([
+  ['its own words', [503, { detail: 'Back in a minute' }], 'Back in a minute'],
+  ['no words', [500, {}], 'Something went wrong. Try again.'],
+  ['nothing at all', null, "Can't reach the server"],
+])('a first load that fails with %s says what is true', async (_name, reply, message) => {
+  serve({
+    'GET /me': () => {
+      if (!reply) throw new TypeError('Network request failed');
+      return reply as [number, object];
+    },
+  });
+  await renderRouter('./app', { initialUrl: '/profile' });
+  expect(await screen.findByText(message as string)).toBeTruthy();
+  account();
+  await fireEvent.press(screen.getByText('Retry'));
+  expect(await screen.findByText('AI dates')).toBeTruthy();
+});
+
 test('photo analysis off asks before deleting', async () => {
   account();
   await open();
