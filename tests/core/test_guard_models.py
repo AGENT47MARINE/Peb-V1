@@ -62,6 +62,7 @@ def test_real_detector_keeps_public_places_and_cuts_an_address(detector, injecti
         "Weekends are for Marine Drive and cutting chai.",
         "Long walks on 5th Avenue in New York are my cardio",
         "Dosa at 100 Feet Road is my cardio.",
+        "I love live music on Church Street.",
     ):
         r = check_entry(text, detector, injection, toxicity, kind="profile")
         assert (r.clean, r.removed, r.rejected) == (text, [], None)
@@ -97,11 +98,11 @@ async def test_real_checks_accept_ordinary_first_names():
     names = (
         "Asha Prashant Vasant Hemant Shital Ashit Lakshit Rakshit Kshitij Shubhra Mayank Naman "
         "Parag Raman Shashank Dikshit Love Lucky Sai Om Mohammed Fatima Gurpreet Jyoti Vicky "
-        "Imran Karthik Meenakshi Farhan Pooja"
+        "Imran Karthik Meenakshi Farhan Pooja Sanket sanket ankit sumit virat suresh Basant SANKET"
     ).split()
     for name in [*names, "Asha K.", "Sai Krishna", "D'Souza", "Jose\u0301", "\u0906\u0936\u093e"]:
         assert await _check_first_name(guards, name) == name
-    for typed in ("I'm Asha Kulkarni", "I'm with Rahul", "call me  ASHA", "You idiot", "Idiot"):
+    for typed in ("I'm Asha Kulkarni", "I'm with Rahul", "call me  ASHA", "You idiot", "Idiot", "Chutiya"):
         with pytest.raises(EntryRejected):
             await _check_first_name(guards, typed)
 
@@ -117,8 +118,11 @@ async def test_real_checks_accept_ordinary_first_names():
         "I live in Sea View Apartments, Carter Road, Bandra.",
         "I live in a small flat on Carter Road.",
         "We stay near Carter Road.",
+        "mera ghar Carter Road mein hai",
+        "My PG is on Carter Road.",
+        "I live in Mumbai and it's on Carter Road.",
     ],
 )
 def test_real_detector_cuts_where_the_writer_lives(detector, text):
-    """C3, the review's sentences."""
+    """C3 and D1, the reviews' sentences."""
     assert "address" in {s.kind for s in detector.find(text) if s.kind in CONTACT_KINDS}

@@ -181,7 +181,7 @@ async def test_one_notice_per_kind_across_answers(client, consented):
     body = prompts("Rain. 9876543210", "Chai. 9123456780", "Trains. mail a@b.co")
     r = await put(client, consented, "prompts", body)
     assert r.json()["removed_notice"] == [
-        "We removed the sentence with your phone number from what your agent knows",
+        "We removed the sentences with your phone number from what your agent knows",
         "We removed the sentence with your email from what your agent knows",
     ]
 
@@ -371,27 +371,53 @@ async def test_a_first_name_is_saved_as_typed(
     assert await stored(db) == []
 
 
-async def test_a_name_the_abuse_model_misreads_is_saved(app, client, db, consented):
-    """The real model scores "Prashant" 0.62 and "Rakshit" 0.97, as it does an insult."""
+REFUSED_BY_THE_MODEL = (
+    "Sanket Basant Subhra Arshit Ankshit Shubhrajit Ramanan Kshitish Ankit Sumit Virat Suresh "
+    "Chetan Nishant Sushant Ankur Parul Sankalp Shreyas Paras Tenzin Dushyant Prashant Vasant "
+    "Rakshit Kshitij Shital Naman Parag Raman Shashank"
+).split()
+
+
+@pytest.fixture
+def abuse_model_hates_all(app):
+    """An abuse model that refuses whatever it is asked about."""
     from pebblin_api.entry_guards import get_guards
     from pebblin_core.guards.pii import RegexPiiDetector
 
-    class Never:
-        def score(self, text: str) -> float:
-            return 0.0
+    class Always:
+        def __init__(self, score):
+            self.score = lambda text: score
 
-    class Misreads:
-        def score(self, text: str) -> float:
-            return 0.9 if any(w in text.lower() for w in ("prashant", "shit", "idiot")) else 0.0
-
-    guards = EntryGuards(lambda: (RegexPiiDetector(), Never(), Misreads()))
+    guards = EntryGuards(lambda: (RegexPiiDetector(), Always(0.0), Always(0.9)))
     app.dependency_overrides[get_guards] = lambda: guards
-    for name in ("Prashant", "rakshit", "Kshitij", "Shital"):
+
+
+@pytest.mark.parametrize("case", [str, str.lower, str.upper], ids=["typed", "lower", "upper"])
+async def test_the_abuse_model_does_not_judge_a_first_name(
+    client, db, consented, abuse_model_hates_all, case
+):
+    """It refuses "Sanket" and "ankit", and lets "Chutiya" through (D3)."""
+    for name in map(case, [*REFUSED_BY_THE_MODEL, "Sanket Patil"]):
         assert (await put_name(client, consented, name)).status_code == 200, name
         assert await all_(db, "SELECT first_name FROM users") == [(name,)]
-    for name in ("Idiot", "Prashant idiot", "Shithead"):
+
+
+async def test_an_insult_is_refused_as_a_first_name(client, db, consented):
+    for name in (
+        "Chutiya", "Whore", "Randi", "MADARCHOD", "gandu", "Idiot", "Prashant idiot", "Shithead",
+        "Chuuutiyaaa", "C h u t i y a", "Chu tiya", "c.h.u.t.i.y.a", "Wh\u00f3re", "Chut\u200biya",
+        "\u0930\u0902\u0921\u0940",
+    ):
         r = await put_name(client, consented, name)
-        assert (r.status_code, r.json()["message"]) == (422, ABUSE), name
+        assert (r.status_code, r.json()) == (422, {"field": "first_name", "message": ABUSE}), name
+    assert await all_(db, "SELECT first_name FROM users") == [(None,)]
+
+
+async def test_the_abuse_model_still_judges_every_other_answer(
+    client, consented, abuse_model_hates_all
+):
+    r = await put(client, consented, "prompts", p3())
+    assert (r.status_code, r.json()["message"]) == (422, ABUSE)
 
 
 async def test_a_listed_full_name_survives_every_first_name(

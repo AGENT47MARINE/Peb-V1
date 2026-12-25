@@ -21,7 +21,7 @@ from pebblin_api import deps
 from pebblin_api.deps import BriefConsentedUser, Conn, ConsentedUser, CurrentUser, connection
 from pebblin_api.entry_guards import EntryGuards, get_guards
 from pebblin_core.geo import City, load_cities, snap
-from pebblin_core.guards.entry import contact_refusal, removal_notice
+from pebblin_core.guards.entry import refusal, removal_notice
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan
 from pebblin_core.jobs import Priority, enqueue
 from pebblin_core.matching.modes import Consents, on_consent_change
@@ -173,13 +173,13 @@ _REJECTIONS = {
 class Checked:
     """Fields that passed the entry checks, and what was cut out of them."""
 
-    def __init__(self, clean: dict[str, str], removed: list):
-        self.clean, self.removed = clean, removed
+    def __init__(self, clean: dict[str, str], cuts: list[tuple[str, list]]):
+        self.clean, self._cuts = clean, cuts  # each typed text with its removed spans
 
     async def save_removed(self, conn, user_id: int) -> Saved:
         """Add what was cut out to the user's never-share list."""
-        await add_never_share(conn, user_id, self.removed)
-        return Saved(removed_notice=removal_notice(self.removed))
+        await add_never_share(conn, user_id, [s for _, spans in self._cuts for s in spans])
+        return Saved(removed_notice=removal_notice(self._cuts))
 
 
 async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
@@ -190,31 +190,20 @@ async def _check_texts(guards: EntryGuards, texts: dict[str, str]) -> Checked:
     C-I2): they read the session on a connection given back at once (`BriefConsentedUser`)
     and take another for their writes once the checks are done.
     """
-    clean, removed = {}, []
+    clean, cuts = {}, []
     for field, result in zip(texts, await guards.check(list(texts.values()), kind="profile")):
         if result.rejected:
             raise EntryRejected(field, _REJECTIONS[result.rejected])
         if result.removed and not any(c.isalnum() for c in result.clean):
-            if any(s.kind in CONTACT_KINDS for s in result.removed):
-                raise EntryRejected(field, contact_refusal(texts[field], result.removed))
-            raise EntryRejected(field, ". ".join(removal_notice(result.removed, refused=True)))
+            raise EntryRejected(field, refusal(texts[field], result.removed))
         clean[field] = result.clean
-        removed += result.removed
-    return Checked(clean, removed)
+        cuts.append((texts[field], result.removed))
+    return Checked(clean, cuts)
 
 
 _JUST_THE_NAME = "Type just your first name."
 _INTRODUCTION = re.compile(
     r"\b(?:call me|i'm|i am|my name is|this is|naam|with)\b", re.IGNORECASE
-)
-
-# Common first names the abuse model scores 0.4 to 0.99 on their own: it reads "shit" in
-# "Rakshit". It scores real insults no differently, so they are named here, and the checks
-# see another name in their place. Found by scoring some 470 Indian first names.
-_NOT_ABUSE = re.compile(
-    r"\b(?:prashanth?|vasant|hemant|parag|raman|naman|mayank|shashank|shubhra|shital(?:ben)?"
-    r"|kshitija?|(?:a|i|la|ak|lak|rak|dik|ni|ri)shit)\b",
-    re.IGNORECASE,
 )
 
 
@@ -228,15 +217,14 @@ async def _check_first_name(guards: EntryGuards, typed: str) -> str:
     employer beside other words is refused instead. The models may find a part of a name
     as well as the whole; the whole decides, and an emoji or a full stop is no other word."""
     name = " ".join(typed.split())
-    checked = _NOT_ABUSE.sub("Ravi", name)
-    [result] = await guards.check([checked], kind="profile")
+    [result] = await guards.check([name], kind="name")
     if result.rejected:
         raise EntryRejected("first_name", _REJECTIONS[result.rejected])
     names = [s for s in result.found if s.kind not in CONTACT_KINDS]
     if (
         len(names) < len(result.found)
-        or _INTRODUCTION.search(checked.replace("\u2019", "'"))
-        or (names and not any(_covers(s, checked) for s in names))
+        or _INTRODUCTION.search(name.replace("\u2019", "'"))
+        or (names and not any(_covers(s, name) for s in names))
     ):
         raise EntryRejected("first_name", _JUST_THE_NAME)
     return name

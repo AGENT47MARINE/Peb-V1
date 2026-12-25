@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
+from pebblin_core.guards.name_insults import is_insult
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, phone_digits, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
@@ -15,8 +16,9 @@ _PATTERN_FILES = {
     "base": ("entry_patterns.txt",),
     # Directives and role-play read as instructions only in a profile answer (A-I9).
     "profile": ("entry_patterns.txt", "entry_patterns_profile.txt"),
+    "name": ("entry_patterns.txt", "entry_patterns_profile.txt"),
 }
-EntryKind = Literal["base", "profile"]
+EntryKind = Literal["base", "profile", "name"]
 _WHAT = {
     "phone": "your phone number",
     "email": "your email",
@@ -103,28 +105,35 @@ def check_entry(
     text: str, detector, injection, toxicity, kind: EntryKind = "base"
 ) -> EntryResult:
     """`kind="profile"` for a profile answer, which is also checked for directives to the
-    agent and role-play; style notes and messages to personas use "base". A score that is
-    not a number (NaN) fails closed."""
+    agent and role-play; style notes and messages to personas use "base". "name" is a first
+    name: as a profile answer, but a list judges abuse, not the model (D3). A score that is not
+    a number (NaN) fails closed."""
     if any(p.search(text) for p in _instruction_patterns(kind)) or _injected(
         text, detector, injection
     ):
         return EntryResult("", [], "instruction")
-    if not toxicity.score(text) < TOXICITY_THRESHOLD:
+    if is_insult(text) if kind == "name" else not toxicity.score(text) < TOXICITY_THRESHOLD:
         return EntryResult("", [], "abuse")
     found = detector.find(text)
     removed = [s for s in found if s.kind in CONTACT_KINDS or s.self_ref]
     return EntryResult(_cut(text, removed), removed, None, found)
 
 
-def removal_notice(spans: list[PiiSpan], refused: bool = False) -> list[str]:
-    """One line per kind of thing removed. A contact took its sentence along, and the line
-    says so, except where the whole text was `refused`."""
-    whats = dict.fromkeys(
-        f"the sentence with {_WHAT[s.kind]}"
-        if s.kind in CONTACT_KINDS and not refused
-        else _WHAT[s.kind]
-        for s in spans
-    )
+def removal_notice(cuts: list[tuple[str, list[PiiSpan]]]) -> list[str]:
+    """One line per kind of thing removed from the texts in `cuts`, each with its spans. A
+    contact took its sentence along, and the line says so, and whether it was more than one."""
+    contacts: dict[str, set] = {}
+    names: dict[str, None] = {}
+    for i, (text, spans) in enumerate(cuts):
+        cut = [s for s in spans if s.kind in CONTACT_KINDS]
+        for span, sentence in zip(cut, _with_sentences(text, cut)):
+            contacts.setdefault(span.kind, set()).add((i, sentence))
+        names |= dict.fromkeys(s.kind for s in spans if s.kind not in CONTACT_KINDS)
+    whats = [
+        f"the sentence{'s' if len(sentences) > 1 else ''} with {_WHAT[kind]}"
+        for kind, sentences in contacts.items()
+    ]
+    whats += [_WHAT[kind] for kind in names]
     return [f"We removed {what} from what your agent knows" for what in whats]
 
 
@@ -134,16 +143,19 @@ _TAKE_OUT = {
     "handle": "social handle",
     "url": "link",
     "address": "address",
+    "person": "name",
+    "org": "workplace or college name",
 }
 _CONTACT_ONLY = "That answer was only contact details. Write something about yourself instead."
 
 
-def contact_refusal(text: str, spans: list[PiiSpan]) -> str:
-    """What to say when cutting the contacts in `spans` left nothing of a profile answer."""
+def refusal(text: str, spans: list[PiiSpan], *, answer: bool = True) -> str:
+    """What to say when cutting `spans` left nothing of a text, which is then not stored: so
+    never that something "was removed" (D4). `answer`: a profile answer, not a message."""
     contacts = [s for s in spans if s.kind in CONTACT_KINDS]
     inside = {i for s in contacts for i in range(s.start, s.end)}
-    if not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
+    if answer and not any(c.isalnum() for i, c in enumerate(text) if i not in inside):
         return _CONTACT_ONLY
-    kinds = {s.kind for s in contacts}
+    kinds = {s.kind for s in contacts or spans}
     what = _TAKE_OUT[kinds.pop()] if len(kinds) == 1 else "contact details"
     return f"Take out the {what} and try again."

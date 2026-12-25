@@ -10,11 +10,13 @@ from functools import lru_cache
 from rapidfuzz import fuzz, process
 
 from pebblin_core.guards.common_words import is_common
-from pebblin_core.guards.pii import CONTACT_KINDS
+from pebblin_core.guards.pii import CONTACT_KINDS, phone_digits, said_digits
 from pebblin_core.guards.places import PLACES
 
 _MIN_FUZZY_CHARS = 4
 _MIN_TOKEN_LETTERS = 4
+_MIN_PHONE_RUN = 6
+"""Digits of a listed phone number in a row that give it away: "nine eight seven! six five four"."""
 _GENERIC = frozenset(
     # Workplace endings, which say nothing on their own.
     "services service labs lab analytics technologies technology tech solutions pvt ltd "
@@ -196,6 +198,8 @@ class _Line:
         owned = own | {o + "s" for o in own}  # `_same` as a set
         self._said = [w.norm for w in self.words if len(w.norm) > 2 and w.norm not in owned]
         self._windows: dict[int, list[str]] = {}
+        self._digits: list[str] | None = None
+        self._text = text
 
     def at(self, token: str) -> list[int]:
         """Where `token` stands, possessive or plural "s" or not."""
@@ -214,6 +218,14 @@ class _Line:
             ):
                 return True
         return False
+
+    def says_digits(self, runs: frozenset[str]) -> bool:
+        """Whether one of `runs` is said, in digits or in words."""
+        if not runs:
+            return False
+        if self._digits is None:
+            self._digits = said_digits(self._text)
+        return any(run in digits for run in runs for digits in self._digits)
 
     def windows(self, n: int) -> list[str]:
         """The said words in windows of n - 1 (at least 1), n and n + 1 words."""
@@ -261,6 +273,18 @@ class _Plan:
     fuzzy: str | None
     """Rule 4's words, joined; None when there is nothing to compare."""
     fuzzy_words: int
+    phone_runs: frozenset[str]
+    """Each run of `_MIN_PHONE_RUN` digits of a phone number; none for any other value."""
+
+
+def _phone_runs(raw: str) -> frozenset[str]:
+    """Of the last ten digits: the country code is not the user's own."""
+    value = phone_digits(raw)
+    digits = "".join(str(unicodedata.decimal(c)) for c in value if c.isdecimal())
+    if len(digits) < 8 or any(c.isalpha() for c in value):
+        return frozenset()
+    own = digits[-10:]
+    return frozenset(own[i : i + _MIN_PHONE_RUN] for i in range(len(own) - _MIN_PHONE_RUN + 1))
 
 
 @lru_cache(maxsize=4096)
@@ -283,7 +307,7 @@ def _value_plan(raw: str, own: frozenset[str]) -> _Plan | None:
     value = " ".join(kept)
     if len(value) < _MIN_FUZZY_CHARS or (len(kept) == 1 and is_common(kept[0])):
         value = None
-    return _Plan(tuple(tokens), runs, distinctive, value, len(kept))
+    return _Plan(tuple(tokens), runs, distinctive, value, len(kept), _phone_runs(raw))
 
 
 def _fuzzy(line: _Line, plan: _Plan, threshold: int) -> bool:
@@ -311,7 +335,8 @@ def leaks(
        is not an everyday word (`is_common`), in any case ("zorvathi"), or when it is
        written with a capital mid-sentence ("works at Tata"); "the park" and "Coffee
        first?" do not;
-    4. nearly the value (fuzzy), word-aligned (see `_fuzzy`).
+    4. nearly the value (fuzzy), word-aligned (see `_fuzzy`);
+    5. six digits in a row of a phone number, written, in words or both (D5).
 
     Each word may carry a possessive or plural "s": "Zorvathi's", "TCS's", "Quillmark's".
     `own_names` are the first names the speaker may say, their own and their date's (A31c):
@@ -333,7 +358,7 @@ def leaks(
                 word = line.words[i]
                 if not common or (word.capital and not word.initial):
                     return True
-        if _fuzzy(line, plan, threshold):
+        if _fuzzy(line, plan, threshold) or line.says_digits(plan.phone_runs):
             return True
     return False
 

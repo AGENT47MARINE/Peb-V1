@@ -41,8 +41,8 @@ class EntryGuards:
 
     async def check(self, texts: list[str], *, kind: EntryKind) -> list[EntryResult]:
         """`kind="profile"` for a profile answer (basics, prompts, hot takes, share lines),
-        which is also checked for directives and role-play; `"base"` for a message to a
-        persona. No default, so a new route has to choose."""
+        which is also checked for directives and role-play; `"name"` for the first name;
+        `"base"` for a message to a persona. No default, so a new route has to choose."""
         return await asyncio.to_thread(self._check, texts, kind)
 
 
