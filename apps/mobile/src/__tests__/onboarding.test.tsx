@@ -210,6 +210,23 @@ test('a refused profile photo shows the server message', async () => {
   expect(await screen.findByText('That photo is too large. Try a smaller one.')).toBeTruthy();
 });
 
+test.each(['decode', 'save'])('a photo the phone cannot %s is not blamed on the server', async (step) => {
+  Object.assign(mockImage, { width: 100, height: 100 });
+  if (step === 'save') mockSave.mockRejectedValueOnce(new Error('no space'));
+  else {
+    jest.requireMock('expo-image-manipulator').ImageManipulator.manipulate.mockReturnValueOnce({
+      renderAsync: async () => {
+        throw new Error('unsupported format');
+      },
+    });
+  }
+  picker.launchImageLibraryAsync.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///a' }] });
+  await start('/profile-photos');
+  await press('Add photos');
+  expect(await screen.findByText("We couldn't read that photo. Try another one.")).toBeTruthy();
+  expect(requests()).not.toContain('POST /me/profile-photos');
+});
+
 test('interest photos are skipped when the server says analysis is off', async () => {
   Object.assign(mockImage, { width: 100, height: 100 });
   picker.launchImageLibraryAsync.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///a' }] });

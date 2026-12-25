@@ -24,9 +24,15 @@ export class ApiError extends Error {
   }
 }
 
-/** What to say about a request that failed. Only one with no answer is "Can't reach". */
-export const failureOf = (error: unknown): Failure =>
-  error instanceof ApiError ? error.failure : { message: "Can't reach the server" };
+/** A failure on the phone itself, before anything was sent. Its message is shown as it is. */
+export class PhoneError extends Error {}
+
+/** What to say about an action or load that failed. Only no answer is "Can't reach". */
+export function failureOf(error: unknown): Failure {
+  if (error instanceof ApiError) return error.failure;
+  if (error instanceof PhoneError) return { message: error.message };
+  return { message: "Can't reach the server" };
+}
 
 type Result<T> = { data?: T; error?: unknown; response: Response };
 
