@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
-from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, sentence_ends
+from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, phone_digits, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
 _DATA = Path(__file__).parents[4] / "data"
@@ -79,11 +79,12 @@ def _cut(text: str, spans: list[PiiSpan]) -> str:
 
 
 def _numbers_closed_up(text: str, detector) -> str:
-    """`text` with each phone number's digits written together, and nothing else changed."""
+    """`text` with each phone number written as its digits, together, and nothing else changed."""
     pieces, done = [], 0
     for s in detector.find(text):
-        if s.kind == "phone" and s.start >= done and any(c.isdecimal() for c in s.text):
-            pieces += [text[done : s.start], "".join(c for c in s.text if c.isdecimal())]
+        digits = "".join(c for c in phone_digits(s.text) if c.isdecimal())
+        if s.kind == "phone" and s.start >= done and digits:
+            pieces += [text[done : s.start], digits]
             done = s.end
     return "".join([*pieces, text[done:]])
 
