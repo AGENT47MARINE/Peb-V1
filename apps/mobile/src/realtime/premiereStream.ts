@@ -5,6 +5,8 @@ import { openStream } from './stream';
 type Handlers = {
   onSession(session: Session): void;
   onReaction(reaction: Reaction): void;
+  /** The recap was made or changed: read it again. */
+  onRecap(): void;
   /** The session is over, the premiere is gone, or the stream was refused. */
   onEnd(): void;
 };
@@ -15,12 +17,15 @@ export function openPremiereStream(dateId: number, after: number, handlers: Hand
     onData(data) {
       const event = data as
         | { type: 'session'; session: Session }
-        | ({ type: 'reaction' } & Reaction);
+        | ({ type: 'reaction' } & Reaction)
+        | { type: 'recap' };
       if (event.type === 'session') {
         handlers.onSession(event.session);
       } else if (event.type === 'reaction') {
         after = Math.max(after, event.id);
         handlers.onReaction(event);
+      } else if (event.type === 'recap') {
+        handlers.onRecap();
       }
     },
     onDone: handlers.onEnd,

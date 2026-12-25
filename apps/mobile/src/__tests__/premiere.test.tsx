@@ -214,6 +214,63 @@ test('the invited one joins, and both phones follow the server', async () => {
   noPercentages();
 });
 
+const asked = (text: string) => ({ ...recap, ask_in_person: text });
+
+test('a recap that changes shows on the other phone, once this one has finished', async () => {
+  let current = asked('Window or aisle?');
+  let saved = false;
+  const playing = session();
+  ready(() => premiere({ session: { ...playing, server_now: new Date().toISOString() } }), {
+    'POST /premieres/90/finished': () => (saved ? [200, current] : [500, {}]),
+    'GET /premieres/90/recap': () => [200, current],
+  });
+  await start();
+  await screen.findByText('Mountains, obviously');
+  await wait(1_000);
+  await stream({ type: 'recap' }); // the other one finished first
+  await wait(1_000);
+  expect(count('GET /premieres/90/recap')).toBe(0);
+  expect(screen.queryByTestId('recap')).toBeNull();
+
+  await wait(10_000); // the end, but the server could not save it
+  expect(count('POST /premieres/90/finished')).toBeGreaterThan(0);
+  await stream({ type: 'recap' });
+  expect(count('GET /premieres/90/recap')).toBe(0);
+  expect(screen.queryByTestId('recap')).toBeNull();
+  saved = true;
+  await wait(6_000);
+  expect(screen.getByText('Window or aisle?')).toBeTruthy();
+
+  current = asked('Tea or coffee?');
+  await stream({ type: 'recap' });
+  await wait(500);
+  expect(screen.getByText('Tea or coffee?')).toBeTruthy();
+
+  // One made after the session's end is not announced: `done` is the last cue.
+  current = asked('Hills or sea?');
+  await act(async () =>
+    lastStream().receive('event: done\ndata: {"you":"a","status":"done"}\n\n'),
+  );
+  await wait(500);
+  expect(screen.getByText('Hills or sea?')).toBeTruthy();
+});
+
+test('the end of the session is a cue too, though its frame closes the stream', async () => {
+  let current = asked('Window or aisle?');
+  const playing = session();
+  ready(() => premiere({ session: { ...playing, server_now: new Date().toISOString() } }), {
+    'GET /premieres/90/recap': () => [200, current],
+  });
+  await start();
+  await screen.findByText('Mountains, obviously');
+  await wait(11_000);
+  expect(screen.getByText('Window or aisle?')).toBeTruthy();
+  current = asked('Tea or coffee?');
+  await stream({ type: 'session', session: { ...playing, status: 'done' } });
+  await wait(500);
+  expect(screen.getByText('Tea or coffee?')).toBeTruthy();
+});
+
 test('back from the background, it rejoins at the server line with nothing twice', async () => {
   const startedAt = new Date(Date.now()).toISOString();
   let behind = 0;

@@ -44,6 +44,7 @@ export default function Premiere() {
   const [ended, setEnded] = useState(false);
   const [finished, setFinished] = useState(false);
   const [recap, setRecap] = useState<Recap>();
+  const [recapCue, setRecapCue] = useState(0); // raised when the stream says to read it again
   const [open, setOpen] = useState<number | null>(null);
   const [gone, setGone] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -124,7 +125,11 @@ export default function Premiere() {
           seen.current = Math.max(seen.current, reaction.id);
           addReactions([reaction]);
         },
-        onEnd: reload,
+        onRecap: () => setRecapCue((n) => n + 1),
+        onEnd: () => {
+          setRecapCue((n) => n + 1); // one made after this is not announced
+          reload();
+        },
       });
     }, [id, live, apply, addReactions, reload]),
   );
@@ -162,12 +167,14 @@ export default function Premiere() {
     return () => clearInterval(timer);
   }, [id, finished, recap, gone, fail]);
 
-  // The recap is recomputed as reactions arrive. It is read only once `finished` has been
-  // answered: until the server has saved that, moments come without their reactions.
+  // The recap is recomputed as reactions arrive, and when the other one finishes. It is read
+  // only once `finished` has been answered: until the server has saved that, moments come
+  // without their reactions, and showing them would end the retry above. `live` is here as
+  // the session's last frame closes the stream, perhaps before its cue is heard.
   const saved = recap !== undefined;
   useEffect(() => {
     if (finished && saved) getRecap(id).then(setRecap, () => {});
-  }, [id, finished, saved, reactions.length]);
+  }, [id, finished, saved, reactions.length, recapCue, live]);
 
   /** An action on the session. A refusal is shown, and the server asked how things stand. */
   const act = (work: () => Promise<Session>) =>
