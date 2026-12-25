@@ -177,15 +177,6 @@ _INTRODUCTION = re.compile(
     r"\b(?:call me|i'm|i am|my name is|this is|naam|with)\b", re.IGNORECASE
 )
 
-# Common first names the abuse model scores 0.4 to 0.99 on their own: it reads "shit" in
-# "Rakshit". It scores real insults no differently, so they are named here, and the checks
-# see another name in their place. Found by scoring some 470 Indian first names.
-_NOT_ABUSE = re.compile(
-    r"\b(?:prashanth?|vasant|hemant|parag|raman|naman|mayank|shashank|shubhra|shital(?:ben)?"
-    r"|kshitija?|(?:a|i|la|ak|lak|rak|dik|ni|ri)shit)\b",
-    re.IGNORECASE,
-)
-
 
 def _covers(span: PiiSpan, text: str) -> bool:
     return not any(c.isalnum() for c in text[: span.start] + text[span.end :])
@@ -197,15 +188,14 @@ async def _check_first_name(guards: EntryGuards, typed: str) -> str:
     employer beside other words is refused instead. The models may find a part of a name
     as well as the whole; the whole decides, and an emoji or a full stop is no other word."""
     name = " ".join(typed.split())
-    checked = _NOT_ABUSE.sub("Ravi", name)
-    [result] = await guards.check([checked], kind="profile")
+    [result] = await guards.check([name], kind="name")
     if result.rejected:
         raise EntryRejected("first_name", _REJECTIONS[result.rejected])
     names = [s for s in result.found if s.kind not in CONTACT_KINDS]
     if (
         len(names) < len(result.found)
-        or _INTRODUCTION.search(checked.replace("\u2019", "'"))
-        or (names and not any(_covers(s, checked) for s in names))
+        or _INTRODUCTION.search(name.replace("\u2019", "'"))
+        or (names and not any(_covers(s, name) for s in names))
     ):
         raise EntryRejected("first_name", _JUST_THE_NAME)
     return name

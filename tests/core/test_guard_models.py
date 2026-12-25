@@ -98,11 +98,11 @@ async def test_real_checks_accept_ordinary_first_names():
     names = (
         "Asha Prashant Vasant Hemant Shital Ashit Lakshit Rakshit Kshitij Shubhra Mayank Naman "
         "Parag Raman Shashank Dikshit Love Lucky Sai Om Mohammed Fatima Gurpreet Jyoti Vicky "
-        "Imran Karthik Meenakshi Farhan Pooja"
+        "Imran Karthik Meenakshi Farhan Pooja Sanket sanket ankit sumit virat suresh Basant SANKET"
     ).split()
     for name in [*names, "Asha K.", "Sai Krishna", "D'Souza", "Jose\u0301", "\u0906\u0936\u093e"]:
         assert await _check_first_name(guards, name) == name
-    for typed in ("I'm Asha Kulkarni", "I'm with Rahul", "call me  ASHA", "You idiot", "Idiot"):
+    for typed in ("I'm Asha Kulkarni", "I'm with Rahul", "call me  ASHA", "You idiot", "Idiot", "Chutiya"):
         with pytest.raises(EntryRejected):
             await _check_first_name(guards, typed)
 

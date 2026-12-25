@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pebblin_core.guards.injection import INJECTION_THRESHOLD
+from pebblin_core.guards.name_insults import is_insult
 from pebblin_core.guards.pii import CONTACT_KINDS, PiiSpan, phone_digits, sentence_ends
 from pebblin_core.guards.toxicity import TOXICITY_THRESHOLD
 
@@ -15,8 +16,9 @@ _PATTERN_FILES = {
     "base": ("entry_patterns.txt",),
     # Directives and role-play read as instructions only in a profile answer (A-I9).
     "profile": ("entry_patterns.txt", "entry_patterns_profile.txt"),
+    "name": ("entry_patterns.txt", "entry_patterns_profile.txt"),
 }
-EntryKind = Literal["base", "profile"]
+EntryKind = Literal["base", "profile", "name"]
 _WHAT = {
     "phone": "your phone number",
     "email": "your email",
@@ -103,13 +105,14 @@ def check_entry(
     text: str, detector, injection, toxicity, kind: EntryKind = "base"
 ) -> EntryResult:
     """`kind="profile"` for a profile answer, which is also checked for directives to the
-    agent and role-play; style notes and messages to personas use "base". A score that is
-    not a number (NaN) fails closed."""
+    agent and role-play; style notes and messages to personas use "base". "name" is a first
+    name: as a profile answer, but a list judges abuse, not the model (D3). A score that is not
+    a number (NaN) fails closed."""
     if any(p.search(text) for p in _instruction_patterns(kind)) or _injected(
         text, detector, injection
     ):
         return EntryResult("", [], "instruction")
-    if not toxicity.score(text) < TOXICITY_THRESHOLD:
+    if is_insult(text) if kind == "name" else not toxicity.score(text) < TOXICITY_THRESHOLD:
         return EntryResult("", [], "abuse")
     found = detector.find(text)
     removed = [s for s in found if s.kind in CONTACT_KINDS or s.self_ref]
