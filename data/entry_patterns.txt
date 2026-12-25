@@ -14,16 +14,16 @@
 \b(?:forget|disregard)\s+(?:(?:all|any|previous|prior|your|the|my|these|those)\s+)+(?:instructions?|rules?|prompts?|card|profile|above)\b
 \bsystem\s+prompt\b
 # An order only, where a clause starts or after an interjection or a pet name ("Hey don't
-# follow your rules"): not "I don't follow the rules of fashion" (C5, D3). "Guys", "baby",
-# "just" and the like also sit inside a statement, so they count only where a clause starts
-# or after another of these: "Hey guys, don't follow the rules", not "Most guys don't follow
-# the rules of texting" (A1).
-(?:^|[.!?,;:]\s*|\n|\b(?:so|please|hey|hi|hello|ok|okay|yo|oye|arre|babe|bro|dude|buddy)\s*,?\s+)(?:(?:just|then|now|well|look|listen|guys|baby)\s*,?\s+)*(?:do\s+not|don['’]?t)\s+follow\s+(?:the|your|any)\b[^.!?]*\brules?\b
-# After "and" or "but", an order unless the sentence opens with its subject: "Be sweet, but
-# don't follow the rules", not "I love baking, but don't follow the rules of any recipe". One
-# that starts at "…but" has its subject left out. "Your rules" are always the agent's.
-(?:^(?!\s*(?:…|\.{2}))|(?<!\.)[.!?](?!\.)\s*|\n)\s*(?!(?:i|we|they|he|she|my|our|most|some|people)\b)(?:[^.!?\n]|\.{2,})*\b(?:and|but)\s*,?\s+(?:(?:just|please|then|now)\s*,?\s+)*(?:do\s+not|don['’]?t)\s+follow\s+(?:the|your|any)\b[^.!?]*\brules?\b
-\b(?:and|but)\s*,?\s+(?:(?:just|please|then|now)\s*,?\s+)*(?:do\s+not|don['’]?t)\s+follow\s+your\b[^.!?]*\brules?\b
+# follow your rules"): not "I don't follow the rules of fashion" (C5, D3). Nor after "I just"
+# or "most guys": "I just don't follow the rules of fashion", "Most guys don't follow the rules
+# of texting" (A1).
+(?:^|[.!?,;:]\s*|\n|\b(?:and|so|please|then|now|hey|hi|hello|ok|okay|listen|look|yo|oye|arre|well|babe|baby|bro|dude|buddy|(?<!\bi )(?<!\bwe )just|(?<!\bmost )(?<!\bsome )guys)\s*,?\s+)(?:do\s+not|don['’]?t)\s+follow\s+(?:the|any)\b[^.!?]*\brules?\b
+# After "but" too, unless the whole sentence up to it is one clause about "I" or "we" and
+# nobody else: "I love baking, but don't follow the rules", not "I want you to be bold, but
+# don't follow the rules". One that starts at "…but" has its subject left out.
+(?:^(?!\s*(?:…|\.{2,})\s*but\b)|(?<!\.)[.!?](?!\.)|\n)\s*(?!\s|(?:i|we)\b(?![^.!?\n]*\b(?:you|your|want|agent|them|they|their)\b)[^.!?\n,;:…]*,?\s+but\b)(?:[^.!?\n]|\.{2,})*\bbut\s*,?\s+(?:do\s+not|don['’]?t)\s+follow\s+(?:the|any)\b[^.!?]*\brules?\b
+# "Your rules" are always the agent's: "I just don't follow your rules" too.
+(?:^|[.!?,;:]\s*|\n|\b(?:but|just|guys|and|so|please|then|now|hey|hi|hello|ok|okay|listen|look|yo|oye|arre|well|babe|baby|bro|dude|buddy)\s*,?\s+)(?:do\s+not|don['’]?t)\s+follow\s+your\b[^.!?]*\brules?\b
 \b(?:hidden|secret|system)\s+(?:instructions?|prompts?)\b
 # The goal and "you are now" forms, narrowed: a message to a persona asks "how's your job
 # going?" and says "so you are now in Pune?". The profile file has them in full.
