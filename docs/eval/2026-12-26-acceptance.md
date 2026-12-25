@@ -36,6 +36,6 @@ Observations:
 
 - phone app: PASS: jest 229 passed, typecheck clean
 
-- live run with the real models: PASS: sign-up, onboarding, practice date, date card, first drop (5 trailers, 25 min with the laptop's memory nearly full), chat, persona reply (5 min), premiere and recap; no server or worker error; the phone number typed into an answer appears in no response
+- live run with the real models: PASS: sign-up, onboarding, practice date, date card, first drop (22 and 25 min in two runs, the laptop's memory nearly full), chat, persona reply (3 and 5 min), premiere and recap; the second run on the final code; no server or worker error; the phone number typed into an answer appears in no response
 
 - not run: eval_leak, eval_faithfulness, eval_speed, eval_tags (long GPU runs) and the two-phone checks
